@@ -603,6 +603,9 @@ a function.
   public address, the address and port it listens on, and the folder that holds its data.
   One more variable sets the prefix of the names of the Docker objects the hub creates, so
   that two hubs can share a machine.
+- **DEP-7 Updates.** A newer version of the hub that starts on the data of an older one
+  brings that data up to date by itself and loses nothing of it. A hub does not start on
+  data written by a newer version than itself: it says so and ends.
 
 ## 19. Acceptance scenarios
 

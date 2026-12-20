@@ -8,7 +8,11 @@ fs.mkdirSync(config.dataDir, { recursive: true });
 export const db = new DatabaseSync(path.join(config.dataDir, 'grimbox.db'));
 db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
 
-db.exec(`
+// The layout of the stored state, as steps in the order they were made. A hub that starts on
+// older data runs the steps that data has not seen (DEP-7). A step that was released is never
+// changed afterwards: what the layout needs next is added as a new step. The first step says
+// IF NOT EXISTS because data written before the steps were counted already has its tables.
+const STEPS: string[] = [`
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -148,7 +152,20 @@ CREATE TABLE IF NOT EXISTS approvals (
   expires_at INTEGER NOT NULL,
   ended_at INTEGER
 );
-`);
+`];
+
+// How many steps the data has seen is kept in the file itself.
+const seen = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+if (seen > STEPS.length) {
+  console.error(`The data in ${config.dataDir} was written by a newer version of grimbox than this one. Start that version, or give this one another data folder.`);
+  process.exit(1);
+}
+for (let step = seen; step < STEPS.length; step++) {
+  tx(() => {
+    db.exec(STEPS[step]);
+    db.exec(`PRAGMA user_version = ${step + 1}`);
+  });
+}
 
 export function all<T = any>(sql: string, ...params: any[]): T[] {
   return db.prepare(sql).all(...params) as T[];

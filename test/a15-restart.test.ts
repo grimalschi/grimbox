@@ -3,6 +3,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { startHub, mcpClient, setupNotes, setupFunction, setRules, textOf, waitFor, ROOT } from './helpers.ts';
 
 const hub = await startHub('a15');
@@ -71,4 +72,37 @@ test('AD-3: the password is a deployment parameter; the hub started with another
   const without = spawnSync(process.execPath, [path.join(ROOT, 'src/main.ts')], { env: { ...process.env, GRIMBOX_ADMIN_PASSWORD: '' }, encoding: 'utf8' });
   assert.equal(without.status, 1, 'the hub does not start without a password');
   assert.match(without.stderr, /GRIMBOX_ADMIN_PASSWORD/);
+});
+
+test('DEP-7: a hub brings older data up to date and does not start on newer data', async () => {
+  await hub.stop();
+  const file = path.join(hub.dataDir, 'grimbox.db');
+  const layout = (set?: number) => {
+    const db = new DatabaseSync(file);
+    try {
+      if (set !== undefined) db.exec(`PRAGMA user_version = ${set}`);
+      return (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+    } finally {
+      db.close();
+    }
+  };
+  const current = layout();
+  assert.ok(current >= 1, 'the data says which layout it has');
+
+  // Data of the time before the layout was counted: the hub takes it over as it is.
+  layout(0);
+  await hub.start('another-password');
+  await hub.signIn();
+  assert.deepEqual((await hub.op('endpoint_list')).map((e: any) => e.name), ['admin', 'main'], 'nothing is lost');
+  await hub.stop();
+  assert.equal(layout(), current);
+
+  // Data of a version that does not exist yet: this hub leaves it alone.
+  layout(current + 1);
+  const newer = spawnSync(process.execPath, [path.join(ROOT, 'src/main.ts')], {
+    env: { ...process.env, GRIMBOX_ADMIN_PASSWORD: 'x', GRIMBOX_DATA: hub.dataDir, GRIMBOX_PORT: String(hub.port), GRIMBOX_DOCKER_PREFIX: hub.prefix }, encoding: 'utf8',
+  });
+  assert.equal(newer.status, 1);
+  assert.match(newer.stderr, /written by a newer version of grimbox/);
+  layout(current);
 });
