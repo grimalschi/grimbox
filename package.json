@@ -1,0 +1,33 @@
+{
+  "name": "grimbox",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@fontsource/inter": "^5.3.2",
+    "@fontsource/jetbrains-mono": "^5.3.1",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@pydantic/monty": "^1.7.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "ajv": "^8.20.0",
+    "htm": "^3.1.1",
+    "preact": "^11.3.0",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
+    "playwright": "^1.65.0",
+    "typescript": "^7.1.2"
+  },
+  "description": "grimbox: a self-hosted hub for AI agents",
+  "scripts": {
+    "start": "node src/main.ts",
+    "test": "node --test --test-concurrency=1 test/*.test.ts",
+    "typecheck": "tsc -p ."
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
