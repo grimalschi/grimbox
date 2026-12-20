@@ -6,21 +6,29 @@ import htm from 'htm';
 export const html = htm.bind(h);
 export { useState, useEffect, useCallback, useRef, render };
 
-// ---------- API ----------
+// ---------- operations ----------
 
 export const events = new EventTarget();
 
-export async function api(method, path, body) {
-  const res = await fetch(path, {
-    method,
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+async function post(path, body) {
+  const res = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) });
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && !path.startsWith('/api/login')) events.dispatchEvent(new Event('signed-out'));
+  if (res.status === 401 && path !== '/api/login') events.dispatchEvent(new Event('signed-out'));
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
 }
+
+// Calls one operation of the hub by its name. Everything the interface does is an operation.
+export const op = (name, input) => post(`/api/${name}`, input);
+
+export const session = {
+  state: () => fetch('/api/session').then((r) => r.json()),
+  open: (password) => post('/api/login', { password }),
+  close: () => post('/api/logout'),
+};
+
+// What the hub returns in place of a secret value or a key.
+export const MASK = '********';
 
 export function useLoad(fn, deps = []) {
   const [state, setState] = useState({ data: undefined, error: undefined, loading: true });
@@ -142,12 +150,43 @@ export function Field({ label, hint, children }) {
   return html`<label class="field"><span>${label}</span>${children}${hint && html`<div class="hint">${hint}</div>`}</label>`;
 }
 
-export function SecretInput({ value, onInput, placeholder, name }) {
+// An input for a secret. A stored secret arrives masked; `reveal` fetches it when the admin asks to see it.
+export function SecretInput({ value, onInput, placeholder, name, reveal }) {
   const [shown, setShown] = useState(false);
+  const toggle = async () => {
+    if (!shown && value === MASK && reveal) {
+      const real = await attempt(reveal);
+      if (real === false) return;
+      onInput(real.value);
+    }
+    setShown(!shown);
+  };
   return html`<div class="secret-input">
     <input type=${shown ? 'text' : 'password'} class="mono" name=${name} value=${value} placeholder=${placeholder} autocomplete="off"
       onInput=${(e) => onInput(e.target.value)} />
-    <button type="button" class="btn ghost small" onClick=${() => setShown(!shown)}>${shown ? 'Hide' : 'Show'}</button>
+    <button type="button" class="btn ghost small" onClick=${toggle}>${shown ? 'Hide' : 'Show'}</button>
+  </div>`;
+}
+
+// The files of a files server or of a function: a list of paths, and the content of the chosen one.
+export function FilesEditor({ files, setFiles }) {
+  const [current, setCurrent] = useState(0);
+  const i = Math.min(current, files.length - 1);
+  const f = files[i];
+  const set = (k, v) => setFiles(files.map((x, j) => (j === i ? { ...x, [k]: v } : x)));
+  const add = () => { setFiles([...files, { path: `file${files.length}.txt`, content: '' }]); setCurrent(files.length); };
+  return html`<div class="files">
+    <div>
+      ${files.map((x, j) => html`<div class="file-tab ${j === i ? 'on' : ''}" onClick=${() => setCurrent(j)}><span>${x.path || '(no name)'}</span></div>`)}
+      <button type="button" class="btn small" style="margin-top:8px" onClick=${add}>Add file</button>
+    </div>
+    ${f && html`<div>
+      <div class="row" style="margin-bottom:8px">
+        <input type="text" class="mono" name="file-path" value=${f.path} onInput=${(e) => set('path', e.target.value)} />
+        ${files.length > 1 && html`<button type="button" class="btn ghost small fixed" onClick=${() => { setFiles(files.filter((_, j) => j !== i)); setCurrent(0); }}>Remove file</button>`}
+      </div>
+      <${CodeArea} key=${i} name="file-content" value=${f.content} onInput=${(v) => set('content', v)} rows="16" />
+    </div>`}
   </div>`;
 }
 
@@ -210,7 +249,7 @@ export function periodText(s) {
   return `${s} seconds`;
 }
 
-export const STATE_BADGE = {
+const STATE_BADGE = {
   asleep: ['', 'Asleep'],
   starting: ['info', 'Starting'],
   running: ['ok', 'Running'],
@@ -218,7 +257,8 @@ export const STATE_BADGE = {
   'signing in': ['info', 'Signing in'],
 };
 
-export function ConnectionState({ state, error, signinNeeded }) {
+// The state of the container of a connection or of a function.
+export function RunState({ state, error, signinNeeded }) {
   if (signinNeeded) return html`<${Badge} kind="warn">Sign-in needed<//>`;
   if (error) return html`<${Badge} kind="bad">Failed<//>`;
   const [kind, label] = STATE_BADGE[state] || ['', state];
@@ -226,7 +266,7 @@ export function ConnectionState({ state, error, signinNeeded }) {
 }
 
 export function KindBadge({ kind }) {
-  const label = { image: 'Image', files: 'Files', remote: 'Remote' }[kind] || kind;
+  const label = { image: 'Image', files: 'Files', remote: 'Remote', hub: 'The hub itself' }[kind] || kind;
   return html`<${Badge} kind=${kind === 'remote' ? 'warn' : kind === 'files' ? 'info' : ''}>${label}<//>`;
 }
 

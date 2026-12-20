@@ -1,12 +1,12 @@
 // Connections: the list, creating one, and the page of one connection with values, tools and rules.
 import {
-  html, useState, useEffect, api, useLoad, attempt, toast, Badge, PageHead, Loading, LoadError, Field, SecretInput, CodeArea,
-  plural, navigate, confirmAction, ConnectionState, KindBadge, periodText, useInterval,
+  html, useState, useEffect, op, useLoad, attempt, Badge, PageHead, Loading, LoadError, Field, SecretInput, CodeArea,
+  plural, navigate, confirmAction, RunState, KindBadge, periodText, useInterval,
 } from './lib.js';
 import { SignInTerminal } from './terminal.js';
 
 export function ConnectionsPage() {
-  const { data, error } = useLoad(() => api('GET', '/api/connections'));
+  const { data, error } = useLoad(() => op('connection_list'));
   return html`
     <${PageHead} title="Connections" sub="A connection is a server plus everything of one use of it: values and secrets, its own data, which tools are enabled and the rules on them. Connections are attached to endpoints."
       actions=${html`<a class="btn primary" href="#/connections/new">New connection</a>`} />
@@ -18,8 +18,8 @@ export function ConnectionsPage() {
         <thead><tr><th>Connection</th><th>Server</th><th>State</th><th>Tools</th><th>Rules</th><th>In endpoints</th></tr></thead>
         <tbody>${data.map((c) => html`<tr>
           <td><a href="#/connections/${c.id}">${c.name}</a>${c.error && html`<div class="line2" style="color:var(--red)">${c.error.split('\n')[0].slice(0, 90)}</div>`}</td>
-          <td>${c.server.name} <${KindBadge} kind=${c.server.kind} /><div class="line2 mono">${c.server.source}</div></td>
-          <td><${ConnectionState} state=${c.state} error=${c.error} signinNeeded=${c.signin_needed} /></td>
+          <td>${c.server ? html`${c.server.name} <${KindBadge} kind=${c.server.kind} /><div class="line2 mono">${c.server.source}</div>` : html`<${KindBadge} kind="hub" /><div class="line2">Its tools are the operations of the hub.</div>`}</td>
+          <td><${RunState} state=${c.state} error=${c.error} signinNeeded=${c.signin_needed} /></td>
           <td class="nowrap">${c.tools_available} of ${c.tools_total} enabled
             ${c.tools_to_review > 0 && html`<div><${Badge} kind="warn">${c.tools_to_review} to review<//></div>`}</td>
           <td>${c.rules ? plural(c.rules, 'tool') + ' with rules' : html`<span class="muted">none</span>`}</td>
@@ -27,30 +27,32 @@ export function ConnectionsPage() {
         </tr>`)}</tbody></table></div>`}`;
 }
 
-function ValueInputs({ fields, values, setValues }) {
+// `reveal` fetches a stored secret, which arrives masked, when the admin asks to see it.
+function ValueInputs({ fields, values, setValues, reveal }) {
   if (!fields.length) return html`<p class="muted">This server declares no fields.</p>`;
   const set = (name, v) => setValues({ ...values, [name]: v });
   return fields.map((f) => html`<${Field} label=${html`${f.name}${f.required ? html` <span style="color:var(--red)">*</span>` : ''}${f.secret ? html` <${Badge} kind="warn">secret<//>` : ''}`}
     hint=${f.description}>
     ${f.secret
-      ? html`<${SecretInput} name=${`value-${f.name}`} value=${values[f.name] ?? ''} placeholder=${f.default ? `default: ${f.default}` : ''} onInput=${(v) => set(f.name, v)} />`
+      ? html`<${SecretInput} name=${`value-${f.name}`} value=${values[f.name] ?? ''} placeholder=${f.default ? `default: ${f.default}` : ''} onInput=${(v) => set(f.name, v)}
+          reveal=${reveal && (() => reveal(f.name))} />`
       : html`<input type="text" class="mono" name=${`value-${f.name}`} value=${values[f.name] ?? ''} placeholder=${f.default ? `default: ${f.default}` : ''} onInput=${(e) => set(f.name, e.target.value)} />`}
   <//>`);
 }
 
 export function NewConnectionPage() {
-  const { data: servers } = useLoad(() => api('GET', '/api/servers'));
+  const { data: servers } = useLoad(() => op('server_list'));
   const preselect = new URLSearchParams(location.hash.split('?')[1] || '').get('server');
   const [serverId, setServerId] = useState(preselect || '');
   const [name, setName] = useState('');
   const [values, setValues] = useState({});
   const [busy, setBusy] = useState(false);
   const server = (servers || []).find((s) => String(s.id) === String(serverId));
-  const suggest = (s) => s.name.toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40);
+  const suggest = (s) => s.name.toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^[^a-z]+|_+$/g, '').slice(0, 40) || 'connection';
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true);
-    const r = await attempt(() => api('POST', '/api/connections', { name: name || suggest(server), server_id: Number(serverId), values }));
+    const r = await attempt(() => op('connection_create', { name: name || suggest(server), server_id: Number(serverId), values }));
     setBusy(false);
     if (r) navigate(`#/connections/${r.id}`);
   };
@@ -66,7 +68,7 @@ export function NewConnectionPage() {
         </select>
       <//>
       ${server && html`
-        <${Field} label="Name" hint="Letters, digits, _ and -. Endpoints show its tools as <name>_<tool> unless you choose another prefix.">
+        <${Field} label="Name" hint="Lowercase letters, digits, _ and -. Endpoints show its tools as <name>_<tool> unless you choose another prefix.">
           <input type="text" class="mono" name="name" value=${name} placeholder=${suggest(server)} onInput=${(e) => setName(e.target.value.trim())} />
         <//>
         <h3 style="margin-top:20px">Values</h3>
@@ -86,13 +88,12 @@ function OAuthCard({ c, reload }) {
   const [clientSecret, setClientSecret] = useState(c.oauth.client_secret);
   const [manual, setManual] = useState(!!c.oauth.client_id);
   const signIn = async () => {
-    const r = await attempt(() => api('POST', `/api/connections/${c.id}/oauth/start`));
-    if (r && r.authorization_url) window.location.href = r.authorization_url;
-    else if (r) { toast('Signed in'); reload(); }
+    const r = await attempt(() => op('connection_oauth_start', { id: c.id }));
+    if (r) window.location.href = r.authorization_url;
   };
   const saveClient = async (e) => {
     e.preventDefault();
-    if (await attempt(() => api('PUT', `/api/connections/${c.id}/oauth/client`, { client_id: clientId, client_secret: clientSecret }), 'Client saved')) reload();
+    if (await attempt(() => op('connection_oauth_client_set', { id: c.id, client_id: clientId, client_secret: clientSecret }), 'Client saved')) reload();
   };
   return html`<div class="card">
     <div class="card-head"><div><h2>Sign-in to the remote server</h2>
@@ -106,9 +107,10 @@ function OAuthCard({ c, reload }) {
     ${manual && html`<form onSubmit=${saveClient} style="margin-top:12px">
       <div class="grid2">
         <${Field} label="Client ID"><input type="text" class="mono" value=${clientId} onInput=${(e) => setClientId(e.target.value)} /><//>
-        <${Field} label="Client secret (if any)"><${SecretInput} value=${clientSecret} onInput=${setClientSecret} /><//>
+        <${Field} label="Client secret (if any)"><${SecretInput} value=${clientSecret} onInput=${setClientSecret}
+          reveal=${() => op('secret_show', { kind: 'connection_oauth_client_secret', id: c.id })} /><//>
       </div>
-      <div class="hint">Register the redirect address <code>${location.origin}/oauth/callback</code> with the authorization server.</div>
+      <div class="hint">Register the redirect address <code>${c.oauth.redirect_url}</code> with the authorization server.</div>
       <div class="row-actions"><button class="btn" type="submit">Save client</button></div>
     </form>`}
   </div>`;
@@ -120,12 +122,13 @@ function ValuesCard({ c, reload }) {
   useEffect(() => { setValues(c.values); setName(c.name); }, [c.id]);
   const save = async (e) => {
     e.preventDefault();
-    if (await attempt(() => api('PUT', `/api/connections/${c.id}`, { name, values }), 'Saved')) reload();
+    if (await attempt(() => op('connection_update', { id: c.id, name, values }), 'Saved')) reload();
   };
   return html`<form class="card" onSubmit=${save}>
     <div class="card-head"><div><h2>Values</h2><div class="sub">Secrets are never shown to agents. Saving changed values stops the running server; the next call starts it with them.</div></div></div>
     <${Field} label="Connection name"><input type="text" class="mono" name="connection-name" value=${name} onInput=${(e) => setName(e.target.value)} /><//>
-    <${ValueInputs} fields=${c.fields} values=${values} setValues=${setValues} />
+    <${ValueInputs} fields=${c.fields} values=${values} setValues=${setValues}
+      reveal=${(field) => op('secret_show', { kind: 'connection_value', id: c.id, name: field })} />
     <div class="row-actions"><button class="btn primary" type="submit">Save values</button></div>
   </form>`;
 }
@@ -149,14 +152,16 @@ function ruleTags(t) {
 function ToolList({ c, selected, select, reload }) {
   const toReview = c.tools.filter((t) => !t.missing && (!t.confirmed || t.pending)).length;
   const enabled = c.tools.filter((t) => t.enabled && !t.missing).length;
-  const bulk = async (path, body, msg) => { if (await attempt(() => api('POST', `/api/connections/${c.id}/tools/${path}`, body), msg)) reload(); };
-  const toggle = async (t, on) => bulk('enable', { names: [t.name], enabled: on }, on ? `${t.name} enabled` : `${t.name} disabled`);
+  const bulk = async (name, names, msg) => { if (await attempt(() => op(name, names ? { connection_id: c.id, names } : { connection_id: c.id }), msg)) reload(); };
+  const toggle = async (t, on) => bulk(on ? 'tool_enable' : 'tool_disable', [t.name], on ? `${t.name} enabled` : `${t.name} disabled`);
+  // A confirmation says which definitions were on the page; if the server has reported others since, the page shows them.
+  const confirmAll = async () => { await attempt(() => op('tool_confirm', { connection_id: c.id, review: c.review }), 'All definitions confirmed'); reload(); };
   return html`<div class="card">
     <div class="card-head"><h2>Tools</h2><span class="muted small">${enabled} of ${c.tools.filter((t) => !t.missing).length} enabled</span></div>
     ${c.tools.length > 0 && html`<div class="bulk">
-      ${toReview > 0 && html`<button class="btn small primary" onClick=${() => bulk('confirm', {}, 'All definitions confirmed')}>Confirm all (${toReview})</button>`}
-      <button class="btn small" onClick=${() => bulk('enable', { enabled: true }, 'Confirmed tools enabled')}>Enable all</button>
-      <button class="btn small" onClick=${() => bulk('enable', { enabled: false }, 'All tools disabled')}>Disable all</button>
+      ${toReview > 0 && html`<button class="btn small primary" onClick=${confirmAll}>Confirm all (${toReview})</button>`}
+      <button class="btn small" onClick=${() => bulk('tool_enable', null, 'Confirmed tools enabled')}>Enable all</button>
+      <button class="btn small" onClick=${() => bulk('tool_disable', null, 'All tools disabled')}>Disable all</button>
     </div>`}
     ${!c.tools.length && html`<p class="muted">No tools known yet. They are read when the server starts.</p>`}
     <div class="tool-list">${c.tools.map((t) => {
@@ -201,7 +206,7 @@ function Parameters({ t }) {
 
 const PERIODS = [[60, 'per minute'], [3600, 'per hour'], [86400, 'per day']];
 
-function RulesForm({ t, reload }) {
+function RulesForm({ c, t, reload }) {
   const [schema, setSchema] = useState(t.rule_schema ? JSON.stringify(t.rule_schema, null, 2) : '');
   const [code, setCode] = useState(t.rule_code || '');
   const [count, setCount] = useState(t.rate_count ?? '');
@@ -210,8 +215,12 @@ function RulesForm({ t, reload }) {
   const periods = PERIODS.some(([s]) => s === period) ? PERIODS : [...PERIODS, [period, `per ${periodText(period)}`]];
   const save = async (e) => {
     e.preventDefault();
-    const body = { rule_schema: schema, rule_code: code, rate_count: count === '' ? null : Number(count), rate_period_s: Number(period), approval };
-    if (await attempt(() => api('PUT', `/api/tools/${t.id}/rules`, body), `Rules of ${t.name} saved`)) reload();
+    let narrowed = null;
+    if (schema.trim()) {
+      try { narrowed = JSON.parse(schema); } catch { return attempt(() => { throw new Error('The narrowed schema is not valid JSON.'); }); }
+    }
+    const rules = { rule_schema: narrowed, rule_code: code.trim() ? code : null, rate_count: count === '' ? null : Number(count), rate_period_s: Number(period), approval };
+    if (await attempt(() => op('tool_rules_set', { connection_id: c.id, name: t.name, ...rules }), `Rules of ${t.name} saved`)) reload();
   };
   return html`<form onSubmit=${save} data-testid="rules-form">
     <div class="rule-block">
@@ -223,9 +232,9 @@ function RulesForm({ t, reload }) {
     </div>
     <div class="rule-block">
       <h3>Restriction by code</h3>
-      <p class="muted small">Python that gets <code>tool</code> and <code>arguments</code> (fixed values included). The value of the last line decides: <code>None</code> or <code>True</code> allows the call; a text refuses it, and the agent receives that text. Errors and limits (2 s, 32 MB) refuse.</p>
+      <p class="muted small">Python that sees <code>tool</code> and <code>arguments</code> (fixed values included). To refuse a call, <code>return</code> a text: the agent receives it. Returning nothing allows the call. Errors and limits (2 s, 32 MB) refuse.</p>
       <${CodeArea} name="rule-code" value=${code} onInput=${setCode} rows="6"
-        placeholder=${'"@all is not allowed" if "@all" in arguments.get("text", "") else None'} />
+        placeholder=${'if "@all" in arguments.get("text", ""):\n    return "@all is not allowed."'} />
     </div>
     <div class="rule-block">
       <h3>Rate limit</h3>
@@ -243,6 +252,7 @@ function RulesForm({ t, reload }) {
         <label class="radio-card ${!approval ? 'on' : ''}"><input type="radio" name="approval" checked=${!approval} onChange=${() => setApproval(false)} /> Not needed</label>
         <label class="radio-card ${approval ? 'on' : ''}"><input type="radio" name="approval" checked=${approval} onChange=${() => setApproval(true)} /> Required for every call</label>
       </div>
+      <div class="hint">Who is asked is set for the whole connection, under Approvals on this page.</div>
     </div>
     <div class="row-actions"><button class="btn primary" type="submit">Save rules</button></div>
   </form>`;
@@ -262,8 +272,9 @@ function DefinitionDiff({ before, after }) {
 }
 
 function ToolDetail({ c, t, reload }) {
-  const confirm = async () => { if (await attempt(() => api('POST', `/api/connections/${c.id}/tools/confirm`, { names: [t.name] }), `${t.name} confirmed`)) reload(); };
-  const enable = async (on) => { if (await attempt(() => api('POST', `/api/connections/${c.id}/tools/enable`, { names: [t.name], enabled: on }), on ? `${t.name} enabled` : `${t.name} disabled`)) reload(); };
+  const one = { connection_id: c.id, names: [t.name] };
+  const confirm = async () => { await attempt(() => op('tool_confirm', { ...one, review: c.review }), `${t.name} confirmed`); reload(); };
+  const enable = async (on) => { if (await attempt(() => op(on ? 'tool_enable' : 'tool_disable', one), on ? `${t.name} enabled` : `${t.name} disabled`)) reload(); };
   const st = toolStatus(t);
   const d = t.definition;
   const p = t.pending;
@@ -286,12 +297,32 @@ function ToolDetail({ c, t, reload }) {
     <${Parameters} t=${t} />
     <details style="margin-top:10px"><summary class="small muted" style="cursor:pointer">Definition as stored (JSON)</summary>
       <pre class="code light" style="margin-top:8px">${JSON.stringify(d, null, 2)}</pre></details>
-    <${RulesForm} key=${t.id + ':' + JSON.stringify([t.rule_schema, t.rule_code, t.rate_count, t.rate_period_s, t.approval])} t=${t} reload=${reload} />
+    <${RulesForm} key=${t.id + ':' + JSON.stringify([t.rule_schema, t.rule_code, t.rate_count, t.rate_period_s, t.approval])} c=${c} t=${t} reload=${reload} />
+  </div>`;
+}
+
+// CON-11: one function receives the approval requests for all tools of the connection.
+function ApprovalCard({ c, reload }) {
+  const { data: functions } = useLoad(() => op('function_list'));
+  const choose = async (value) => {
+    const approval_function_id = value === '' ? null : Number(value);
+    if (await attempt(() => op('connection_update', { id: c.id, approval_function_id }), 'Saved')) reload();
+  };
+  return html`<div class="card">
+    <h2 style="margin-bottom:6px">Approvals</h2>
+    <p class="muted small">A call of a tool that requires approval waits on the Approvals page until someone decides it. A function can be told about each request as well: it decides itself or asks a person, for example in a messenger.</p>
+    <${Field} label="Approval function">
+      <select name="approval-function" value=${c.approval_function_id ?? ''} onChange=${(e) => choose(e.target.value)}>
+        <option value="">None</option>
+        ${(functions || []).map((f) => html`<option value=${f.id}>${f.name}</option>`)}
+      </select>
+    <//>
   </div>`;
 }
 
 export function ConnectionPage({ id, refreshSummary }) {
-  const { data: c, error, reload: load } = useLoad(() => api('GET', `/api/connections/${id}`), [id]);
+  const connectionId = Number(id);
+  const { data: c, error, reload: load } = useLoad(() => op('connection_get', { id: connectionId }), [id]);
   const reload = () => { load(); refreshSummary?.(); };
   const [selected, setSelected] = useState(null);
   const [terminal, setTerminal] = useState(false);
@@ -302,20 +333,23 @@ export function ConnectionPage({ id, refreshSummary }) {
   const current = c.tools.find((t) => t.name === selected) || c.tools.find((t) => !t.missing && (!t.confirmed || t.pending)) || c.tools[0];
   const start = async () => {
     setBusy(true);
-    await attempt(() => api('POST', `/api/connections/${id}/start`));
+    await attempt(() => op('connection_restart', { id: connectionId }));
     setBusy(false);
     reload();
   };
   const remove = async () => {
     if (!confirmAction(`Remove the connection ${c.name}? Its server is stopped and its data folder is deleted.`)) return;
-    if (await attempt(() => api('DELETE', `/api/connections/${id}`), 'Connection removed')) navigate('#/connections');
+    if (await attempt(() => op('connection_remove', { id: connectionId }), 'Connection removed')) navigate('#/connections');
   };
+  const inEndpoints = c.endpoints.length ? html` · in ${c.endpoints.map((e, i) => html`${i ? ', ' : ''}<a href="#/endpoints/${e.id}">${e.name}</a>`)}` : ' · not in any endpoint';
+  // AD-9: the hub's own connection has no server; its tools are the operations.
+  const server = c.server;
   return html`
     <${PageHead} crumbs=${[{ label: 'Connections', href: '#/connections' }, { label: c.name }]} title=${c.name}
-      badge=${html`<${ConnectionState} state=${c.state} error=${c.error} signinNeeded=${c.signin_needed} />`}
-      sub=${html`Server <a href="#/servers/${c.server.id}">${c.server.name}</a> <${KindBadge} kind=${c.server.kind} />
-        ${c.endpoints.length ? html` · in ${c.endpoints.map((e, i) => html`${i ? ', ' : ''}<a href="#/endpoints/${e.id}">${e.name}</a>`)}` : ' · not in any endpoint'}`}
-      actions=${html`<button class="btn" onClick=${start} disabled=${busy}>${busy ? html`<span class="spinner"></span> Starting…` : 'Restart and read tools'}</button>`} />
+      badge=${html`<${RunState} state=${c.state} error=${c.error} signinNeeded=${c.signin_needed} />`}
+      sub=${server ? html`Server <a href="#/servers/${server.id}">${server.name}</a> <${KindBadge} kind=${server.kind} />${inEndpoints}`
+        : html`<${KindBadge} kind="hub" /> Its tools are the operations of the hub: whatever this page lets an agent call, the agent can do to the hub.${inEndpoints}`}
+      actions=${server && html`<button class="btn" onClick=${start} disabled=${busy}>${busy ? html`<span class="spinner"></span> Starting…` : 'Restart and read tools'}</button>`} />
     ${c.error && !c.signin_needed && html`<div class="alert bad" data-testid="connection-error"><b>The server could not be started or reached.</b> Correct the values and try again.
       <pre>${c.error}</pre><div class="row-actions"><button class="btn small" onClick=${start} disabled=${busy}>Try again</button></div></div>`}
     ${c.oauth && (c.oauth.needed || c.oauth.signed_in || c.oauth.client_id || c.error) && html`<${OAuthCard} c=${c} reload=${reload} />`}
@@ -323,18 +357,19 @@ export function ConnectionPage({ id, refreshSummary }) {
     <div class="split">
       <div>
         <${ToolList} c=${c} selected=${current?.name} select=${setSelected} reload=${reload} />
-        ${c.server.signin && html`<div class="card">
+        ${server?.signin && html`<div class="card">
           <h2 style="margin-bottom:6px">Sign-in to the service</h2>
           <p class="muted small">Runs the server's sign-in command in this connection's container, instead of the server. What it keeps in the connection's data stays after the server sleeps. Calls wait meanwhile.</p>
           ${!terminal && html`<button class="btn primary" onClick=${() => setTerminal(true)}>Open sign-in terminal</button>`}
         </div>`}
-        <${ValuesCard} c=${c} reload=${reload} />
-        <div class="card">
-          <h2 style="margin-bottom:6px">Data</h2>
+        <${ApprovalCard} c=${c} reload=${reload} />
+        ${server && html`<${ValuesCard} c=${c} reload=${reload} />`}
+        ${server && html`<div class="card">
+          ${c.data_folder && html`<h2 style="margin-bottom:6px">Data</h2>
           <p class="muted small">The container sees this folder at <code>/data</code>. It is the only thing that survives while the server sleeps.</p>
-          <code class="mono small">${c.data_folder}</code>
+          <code class="mono small">${c.data_folder}</code>`}
           <div class="row-actions" style="justify-content:flex-start;margin-top:14px"><button class="btn danger small" onClick=${remove}>Remove connection</button></div>
-        </div>
+        </div>`}
       </div>
       <div>
         ${terminal && html`<div class="card"><h2 style="margin-bottom:10px">Sign-in terminal</h2>

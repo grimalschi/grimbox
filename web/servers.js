@@ -1,11 +1,11 @@
 // Servers: the list, and one form for adding and changing a server of any kind.
 import {
-  html, useState, useEffect, api, useLoad, attempt, Badge, PageHead, Loading, LoadError, Field, CodeArea, ListArea,
+  html, useState, useEffect, op, useLoad, attempt, Badge, PageHead, Loading, LoadError, Field, ListArea, FilesEditor,
   navigate, confirmAction, KindBadge, toast,
 } from './lib.js';
 
 export function ServersPage() {
-  const { data, error } = useLoad(() => api('GET', '/api/servers'));
+  const { data, error } = useLoad(() => op('server_list'));
   return html`
     <${PageHead} title="Servers" sub="A server is a way to reach an MCP server: a container image, a set of files the hub builds into an image, or the address of a remote server. It holds nothing of one account; that belongs to connections."
       actions=${html`<a class="btn primary" href="#/servers/new">New server</a>`} />
@@ -59,52 +59,32 @@ function FieldsEditor({ fields, setFields }) {
   </div>`;
 }
 
-function FilesEditor({ files, setFiles }) {
-  const [current, setCurrent] = useState(0);
+// SRV-4: the hub produces a Dockerfile for a package; the admin uses it as it is or edits it.
+function PackageGenerator({ files, setFiles }) {
   const [manager, setManager] = useState('npm');
   const [pkg, setPkg] = useState('');
-  const i = Math.min(current, files.length - 1);
-  const f = files[i];
-  const set = (k, v) => setFiles(files.map((x, j) => (j === i ? { ...x, [k]: v } : x)));
-  const add = () => { setFiles([...files, { path: `file${files.length}.txt`, content: '' }]); setCurrent(files.length); };
   const generate = async () => {
-    const r = await attempt(() => api('POST', '/api/servers/package', { manager, package: pkg }));
+    const r = await attempt(() => op('server_files_from_package', { manager, package: pkg }));
     if (!r) return;
     const others = files.filter((x) => x.path !== 'Dockerfile');
     if (files.some((x) => x.path === 'Dockerfile' && x.content.trim() && x.content !== BLANK.files[0].content) && !confirmAction('Replace the current Dockerfile?')) return;
     setFiles([...r.files, ...others]);
-    setCurrent(0);
     toast('Dockerfile generated. Use it as it is or edit it.');
   };
-  return html`<div>
-    <div class="alert info" style="margin-bottom:14px">
-      <div class="label">Generate from a package</div>
-      <div class="row">
-        <select class="fixed" style="width:110px" value=${manager} onChange=${(e) => setManager(e.target.value)}><option value="npm">npm</option><option value="pypi">PyPI</option></select>
-        <input type="text" class="mono" placeholder=${manager === 'npm' ? '@modelcontextprotocol/server-everything' : 'mcp-server-fetch'} value=${pkg} onInput=${(e) => setPkg(e.target.value.trim())} />
-        <button type="button" class="btn fixed" onClick=${generate} disabled=${!pkg}>Generate Dockerfile</button>
-      </div>
-      <div class="hint">For servers published as a package and started with npx or uvx. The hub writes a Dockerfile that installs and starts it.</div>
+  return html`<div class="alert info" style="margin-bottom:14px">
+    <div class="label">Generate from a package</div>
+    <div class="row">
+      <select class="fixed" style="width:110px" value=${manager} onChange=${(e) => setManager(e.target.value)}><option value="npm">npm</option><option value="pypi">PyPI</option></select>
+      <input type="text" class="mono" placeholder=${manager === 'npm' ? '@modelcontextprotocol/server-everything' : 'mcp-server-fetch'} value=${pkg} onInput=${(e) => setPkg(e.target.value.trim())} />
+      <button type="button" class="btn fixed" onClick=${generate} disabled=${!pkg}>Generate Dockerfile</button>
     </div>
-    <div class="files">
-      <div>
-        ${files.map((x, j) => html`<div class="file-tab ${j === i ? 'on' : ''}" onClick=${() => setCurrent(j)}><span>${x.path || '(no name)'}</span></div>`)}
-        <button type="button" class="btn small" style="margin-top:8px" onClick=${add}>Add file</button>
-      </div>
-      ${f && html`<div>
-        <div class="row" style="margin-bottom:8px">
-          <input type="text" class="mono" name="file-path" value=${f.path} onInput=${(e) => set('path', e.target.value)} />
-          ${files.length > 1 && html`<button type="button" class="btn ghost small fixed" onClick=${() => { setFiles(files.filter((_, j) => j !== i)); setCurrent(0); }}>Remove file</button>`}
-        </div>
-        <${CodeArea} key=${i} name="file-content" value=${f.content} onInput=${(v) => set('content', v)} rows="16" />
-      </div>`}
-    </div>
+    <div class="hint">For servers published as a package and started with npx or uvx. The hub writes a Dockerfile that installs and starts it.</div>
   </div>`;
 }
 
 export function ServerPage({ id }) {
   const isNew = id === 'new';
-  const { data, error } = useLoad(() => (isNew ? Promise.resolve(BLANK) : api('GET', `/api/servers/${id}`)), [id]);
+  const { data, error } = useLoad(() => (isNew ? Promise.resolve(BLANK) : op('server_get', { id: Number(id) })), [id]);
   const [s, setS] = useState(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => { if (data) setS(structuredClone({ ...BLANK, ...data, files: data.files?.length ? data.files : BLANK.files })); }, [data]);
@@ -115,13 +95,16 @@ export function ServerPage({ id }) {
   const save = async (e) => {
     e.preventDefault();
     setBusy(true);
-    const r = await attempt(() => (isNew ? api('POST', '/api/servers', s) : api('PUT', `/api/servers/${id}`, s)), isNew ? 'Server added' : 'Server saved. Its connections use the change at their next start.');
+    // What the server is, without what the hub added for the page.
+    const { id: _id, created_at, source, connections, ...server } = s;
+    for (const f of server.fields) if (f.default === '') delete f.default;
+    const r = await attempt(() => (isNew ? op('server_create', server) : op('server_update', { id: Number(id), ...server })), isNew ? 'Server added' : 'Server saved. Its connections use the change at their next start.');
     setBusy(false);
     if (r && isNew) navigate(`#/servers/${r.id}`);
   };
   const remove = async () => {
     if (!confirmAction(`Remove the server ${s.name}?`)) return;
-    if (await attempt(() => api('DELETE', `/api/servers/${id}`), 'Server removed')) navigate('#/servers');
+    if (await attempt(() => op('server_remove', { id: Number(id) }), 'Server removed')) navigate('#/servers');
   };
   return html`
     <${PageHead} crumbs=${[{ label: 'Servers', href: '#/servers' }, { label: isNew ? 'New' : data.name }]} title=${isNew ? 'New server' : data.name}
@@ -145,6 +128,7 @@ export function ServerPage({ id }) {
           <${NameValueRows} testid="headers" rows=${s.headers} setRows=${(v) => set('headers', v)} nameLabel="Header" valuePlaceholder="Bearer \${API_KEY}" />`}
       </div>
       ${s.kind === 'files' && html`<div class="card"><div class="card-head"><div><h2>Files</h2><div class="sub">One of them must be <code>Dockerfile</code>. The hub builds the image itself (no BuildKit needed) when a connection first starts.</div></div></div>
+        <${PackageGenerator} files=${s.files} setFiles=${(v) => set('files', v)} />
         <${FilesEditor} files=${s.files} setFiles=${(v) => set('files', v)} /></div>`}
 
       <div class="card">

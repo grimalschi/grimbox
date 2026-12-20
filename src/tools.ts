@@ -1,4 +1,5 @@
 // Discovery and review of tools (section 7) and what agents are shown (R-2, R-3).
+import crypto from 'node:crypto';
 import { all, run, tx, parseTool, type Tool, type ToolDef } from './db.ts';
 
 function canonical(v: unknown): string {
@@ -54,14 +55,24 @@ export function refreshTools(connectionId: number, reported: any[]): void {
   });
 }
 
-// Accepts the latest reported definition of each named tool (TL-7, first step).
-export function confirmTools(connectionId: number, names: string[] | 'all'): void {
-  tx(() => {
+// A mark of everything the server of a connection reports now. It changes when any definition
+// changes, so a confirmation can say which definitions the admin looked at (TL-7).
+export function reviewMark(connectionId: number): string {
+  const reported = toolsOf(connectionId).map((t) => [t.name, t.pending ?? t.definition, t.missing]);
+  return crypto.createHash('sha256').update(canonical(reported)).digest('hex').slice(0, 16);
+}
+
+// Accepts the reported definition of each named tool (TL-7, first step), provided the server has
+// reported nothing else since the review that `mark` comes from. Returns whether it did.
+export function confirmTools(connectionId: number, names: string[] | 'all', mark: string): boolean {
+  return tx(() => {
+    if (reviewMark(connectionId) !== mark) return false;
     for (const t of toolsOf(connectionId)) {
       if (names !== 'all' && !names.includes(t.name)) continue;
       if (t.pending) run('UPDATE tools SET definition = pending, pending = NULL, confirmed = 1 WHERE id = ?', t.id);
       else run('UPDATE tools SET confirmed = 1 WHERE id = ?', t.id);
     }
+    return true;
   });
 }
 

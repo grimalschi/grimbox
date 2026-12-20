@@ -9,14 +9,6 @@ export const db = new DatabaseSync(path.join(config.dataDir, 'grimbox.db'));
 db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
 
 db.exec(`
-CREATE TABLE IF NOT EXISTS admin (
-  id INTEGER PRIMARY KEY CHECK (id = 1),
-  password_hash TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS sessions (
-  token TEXT PRIMARY KEY,
-  created_at INTEGER NOT NULL
-);
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -38,13 +30,29 @@ CREATE TABLE IF NOT EXISTS servers (
   stop_s INTEGER,
   created_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS connections (
-  id INTEGER PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS functions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL UNIQUE,
-  server_id INTEGER NOT NULL REFERENCES servers(id),
+  kind TEXT NOT NULL CHECK (kind IN ('image', 'files')),
+  image TEXT NOT NULL DEFAULT '',
+  files TEXT NOT NULL DEFAULT '[]',
+  env TEXT NOT NULL DEFAULT '[]',
+  idle_s INTEGER,
+  stop_s INTEGER,
+  error TEXT,
+  output TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+-- A connection without a server is the hub itself (AD-9). Identifiers are never used again,
+-- so a new connection cannot inherit the data folder of a removed one.
+CREATE TABLE IF NOT EXISTS connections (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  server_id INTEGER REFERENCES servers(id),
   vals TEXT NOT NULL DEFAULT '{}',
   error TEXT,
   oauth TEXT NOT NULL DEFAULT '{}',
+  approval_function_id INTEGER REFERENCES functions(id),
   created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS tools (
@@ -96,11 +104,19 @@ CREATE TABLE IF NOT EXISTS oauth_clients (
   redirect_uris TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
+-- Access an application obtained to one endpoint through OAuth (EP-5).
+CREATE TABLE IF NOT EXISTS oauth_grants (
+  id INTEGER PRIMARY KEY,
+  endpoint_id INTEGER NOT NULL REFERENCES endpoints(id) ON DELETE CASCADE,
+  client_id TEXT NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  last_used_at INTEGER,
+  UNIQUE (endpoint_id, client_id)
+);
 CREATE TABLE IF NOT EXISTS oauth_tokens (
   token TEXT PRIMARY KEY,
   kind TEXT NOT NULL CHECK (kind IN ('access', 'refresh')),
-  endpoint_id INTEGER NOT NULL REFERENCES endpoints(id) ON DELETE CASCADE,
-  client_id TEXT NOT NULL,
+  grant_id INTEGER NOT NULL REFERENCES oauth_grants(id) ON DELETE CASCADE,
   expires_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS journal (
@@ -126,8 +142,10 @@ CREATE TABLE IF NOT EXISTS approvals (
   reject_token TEXT NOT NULL UNIQUE,
   request TEXT NOT NULL,
   status TEXT NOT NULL,
-  code_error TEXT,
+  function TEXT,
+  function_error TEXT,
   created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
   ended_at INTEGER
 );
 `);
@@ -157,7 +175,6 @@ export function tx<T>(fn: () => T): T {
 // ---------- settings (AD-5) ----------
 
 export type Settings = {
-  approval_code: string;
   approval_wait_s: number;
   idle_s: number;
   stop_s: number;
@@ -165,7 +182,6 @@ export type Settings = {
 };
 
 export const DEFAULT_SETTINGS: Settings = {
-  approval_code: '',
   approval_wait_s: 15 * 60,
   idle_s: 5 * 60,
   stop_s: 10,
@@ -227,19 +243,20 @@ export function getServer(id: number): Server | undefined {
 export type OAuthState = {
   client?: any;          // client information (registered, or entered by the admin)
   tokens?: any;          // tokens obtained from the authorization server
-  verifier?: string;     // PKCE code verifier of the sign-in in progress
-  state?: string;        // OAuth state of the sign-in in progress
+  verifier?: string;     // PKCE code verifier of the sign-in the admin started
+  state?: string;        // OAuth state of the sign-in the admin started
   discovery?: any;       // cached discovery result
-  authorization_url?: string; // set when the remote server asks for sign-in
+  needed?: boolean;      // the remote server asked for sign-in and has not got it yet
 };
 
 export type Connection = {
   id: number;
   name: string;
-  server_id: number;
+  server_id: number | null;   // null: the hub itself (AD-9)
   vals: Record<string, string>;
   error: string | null;
   oauth: OAuthState;
+  approval_function_id: number | null;
   created_at: number;
 };
 
@@ -252,6 +269,33 @@ export function parseConnection(row: any): Connection {
 export function getConnection(id: number): Connection | undefined {
   const row = get('SELECT * FROM connections WHERE id = ?', id);
   return row ? parseConnection(row) : undefined;
+}
+
+export type EnvVar = { name: string; value: string; secret: boolean };
+
+export type Fn = {
+  id: number;
+  name: string;
+  kind: 'image' | 'files';
+  image: string;
+  files: FileEntry[];
+  env: EnvVar[];
+  idle_s: number | null;
+  stop_s: number | null;
+  error: string | null;
+  output: string;
+  created_at: number;
+};
+
+export function parseFunction(row: any): Fn {
+  row.files = JSON.parse(row.files);
+  row.env = JSON.parse(row.env);
+  return row;
+}
+
+export function getFunction(id: number): Fn | undefined {
+  const row = get('SELECT * FROM functions WHERE id = ?', id);
+  return row ? parseFunction(row) : undefined;
 }
 
 export type ToolDef = {

@@ -13,23 +13,28 @@ export class DockerError extends Error {
   }
 }
 
-function raw(method: string, path: string, body?: Buffer | string, headers: Record<string, string> = {}): Promise<{ status: number; body: Buffer }> {
+// How long Docker may take to answer: a minute for ordinary requests, half an hour for a pull or a build.
+const QUICK_MS = 60_000;
+const SLOW_MS = 30 * 60_000;
+
+function raw(method: string, path: string, opts: { body?: Buffer | string; headers?: Record<string, string>; timeoutMs?: number } = {}): Promise<{ status: number; body: Buffer }> {
   return new Promise((resolve, reject) => {
-    const req = http.request({ socketPath: SOCKET, method, path: API + path, headers }, (res) => {
+    const req = http.request({ socketPath: SOCKET, method, path: API + path, headers: opts.headers ?? {} }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks) }));
       res.on('error', reject);
     });
+    req.setTimeout(opts.timeoutMs ?? QUICK_MS, () => req.destroy(new Error('Docker did not answer in time.')));
     req.on('error', reject);
-    if (body !== undefined) req.write(body);
+    if (opts.body !== undefined) req.write(opts.body);
     req.end();
   });
 }
 
-async function call(method: string, path: string, json?: unknown): Promise<any> {
+async function call(method: string, path: string, json?: unknown, timeoutMs?: number): Promise<any> {
   const body = json === undefined ? undefined : JSON.stringify(json);
-  const res = await raw(method, path, body, body ? { 'Content-Type': 'application/json' } : {});
+  const res = await raw(method, path, { body, headers: body ? { 'Content-Type': 'application/json' } : {}, timeoutMs });
   const text = res.body.toString('utf8');
   if (res.status >= 400) {
     let message = text;
@@ -46,7 +51,8 @@ function parseProgress(text: string): string {
     if (!line.trim()) continue;
     let msg: any;
     try { msg = JSON.parse(line); } catch { continue; }
-    if (msg.error) throw new DockerError(500, (log + msg.error).trim());
+    // The end of the log is where the reason is.
+    if (msg.error) throw new DockerError(500, (log + msg.error).trim().split('\n').slice(-30).join('\n'));
     if (msg.stream) log += msg.stream;
   }
   return log;
@@ -69,7 +75,7 @@ export async function pullImage(ref: string): Promise<void> {
   const colon = ref.lastIndexOf(':');
   if (at >= 0) { name = ref.slice(0, at); tag = ref.slice(at + 1); }
   else if (colon > ref.lastIndexOf('/')) { name = ref.slice(0, colon); tag = ref.slice(colon + 1); }
-  const res = await raw('POST', `/images/create?fromImage=${encodeURIComponent(name)}&tag=${encodeURIComponent(tag)}`);
+  const res = await raw('POST', `/images/create?fromImage=${encodeURIComponent(name)}&tag=${encodeURIComponent(tag)}`, { timeoutMs: SLOW_MS });
   const text = res.body.toString('utf8');
   if (res.status >= 400) throw new DockerError(res.status, safeMessage(text));
   parseProgress(text);
@@ -109,7 +115,7 @@ export function tar(files: { path: string; content: string }[]): Buffer {
 // Builds an image with the classic builder (no BuildKit needed).
 export async function buildImage(files: { path: string; content: string }[], tag: string, labels: Record<string, string>): Promise<string> {
   const q = `t=${encodeURIComponent(tag)}&rm=1&forcerm=1&labels=${encodeURIComponent(JSON.stringify(labels))}`;
-  const res = await raw('POST', `/build?${q}`, tar(files), { 'Content-Type': 'application/x-tar' });
+  const res = await raw('POST', `/build?${q}`, { body: tar(files), headers: { 'Content-Type': 'application/x-tar' }, timeoutMs: SLOW_MS });
   const text = res.body.toString('utf8');
   if (res.status >= 400) throw new DockerError(res.status, safeMessage(text));
   return parseProgress(text);
@@ -132,7 +138,7 @@ export async function startContainer(id: string): Promise<void> {
 
 // Stops with the image's stop signal, then kills after `seconds` (what `docker stop -t` does).
 export async function stopContainer(id: string, seconds: number): Promise<void> {
-  try { await call('POST', `/containers/${id}/stop?t=${seconds}`); } catch (e) {
+  try { await call('POST', `/containers/${id}/stop?t=${seconds}`, undefined, (seconds + 30) * 1000); } catch (e) {
     if (!(e instanceof DockerError && (e.status === 404 || e.status === 304))) throw e;
   }
 }
@@ -143,8 +149,21 @@ export async function removeContainer(id: string): Promise<void> {
   }
 }
 
+// A resize can arrive after the container has ended; that is not an error.
 export async function resizeContainer(id: string, rows: number, cols: number): Promise<void> {
   await call('POST', `/containers/${id}/resize?h=${rows}&w=${cols}`).catch(() => {});
+}
+
+export async function inspectContainer(id: string): Promise<any> {
+  return call('GET', `/containers/${encodeURIComponent(id)}/json`);
+}
+
+// The address of a running container on the given network (the first one it has when none is given).
+export async function containerAddress(id: string, network?: string): Promise<string> {
+  const networks = (await inspectContainer(id)).NetworkSettings?.Networks ?? {};
+  const address = (network ? networks[network] : Object.values<any>(networks)[0])?.IPAddress;
+  if (!address) throw new DockerError(500, 'The container has no network address.');
+  return address;
 }
 
 export async function listContainers(label: string): Promise<{ Id: string; Names: string[] }[]> {
@@ -152,13 +171,13 @@ export async function listContainers(label: string): Promise<{ Id: string; Names
   return call('GET', `/containers/json?all=1&filters=${filters}`);
 }
 
-// Attaches to a created container's stdin/stdout/stderr. Returns the raw two-way stream.
-export function attachContainer(id: string): Promise<Duplex> {
+// Attaches to a created container's output, and to its input when asked. Returns the raw two-way stream.
+export function attachContainer(id: string, stdin: boolean): Promise<Duplex> {
   return new Promise((resolve, reject) => {
     const req = http.request({
       socketPath: SOCKET,
       method: 'POST',
-      path: `${API}/containers/${id}/attach?stream=1&stdin=1&stdout=1&stderr=1`,
+      path: `${API}/containers/${id}/attach?stream=1&stdin=${stdin ? 1 : 0}&stdout=1&stderr=1`,
       headers: { Connection: 'Upgrade', Upgrade: 'tcp' },
     });
     req.on('upgrade', (_res, socket, head) => {

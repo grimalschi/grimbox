@@ -1,19 +1,19 @@
 // Endpoints: the list, and the page of one endpoint with its connections and keys.
 import {
-  html, useState, api, useLoad, attempt, Modal, Badge, CopyButton, PageHead, Loading, LoadError, Field,
-  ago, plural, navigate, confirmAction, KindBadge,
+  html, useState, op, useLoad, attempt, copy, Modal, Badge, CopyButton, PageHead, Loading, LoadError, Field,
+  ago, plural, navigate, confirmAction, KindBadge, periodText,
 } from './lib.js';
 
 function NewEndpointModal({ onClose }) {
   const [name, setName] = useState('');
   const submit = async (e) => {
     e.preventDefault();
-    const r = await attempt(() => api('POST', '/api/endpoints', { name }), 'Endpoint created');
+    const r = await attempt(() => op('endpoint_create', { name }), 'Endpoint created');
     if (r) navigate(`#/endpoints/${r.id}`);
   };
   return html`<${Modal} title="New endpoint" onClose=${onClose}>
     <form onSubmit=${submit}>
-      <${Field} label="Name" hint=${html`The address will be <code>${location.origin}/mcp/${name || 'name'}</code>. Letters, digits, _ and -.`}>
+      <${Field} label="Name" hint=${html`The address will end in <code>/mcp/${name || 'name'}</code>. Lowercase letters, digits, _ and -.`}>
         <input type="text" class="mono" name="name" autofocus required value=${name} onInput=${(e) => setName(e.target.value.trim())} placeholder="support" />
       <//>
       <div class="row-actions"><button type="button" class="btn" onClick=${onClose}>Cancel</button><button class="btn primary" type="submit">Create endpoint</button></div>
@@ -22,7 +22,7 @@ function NewEndpointModal({ onClose }) {
 }
 
 export function EndpointsPage() {
-  const { data, error } = useLoad(() => api('GET', '/api/endpoints'));
+  const { data, error } = useLoad(() => op('endpoint_list'));
   const [creating, setCreating] = useState(false);
   return html`
     <${PageHead} title="Endpoints" sub="Each endpoint is an MCP server of its own: its own address, its own keys and its own set of connections. Agents connect to an endpoint like to any MCP server."
@@ -37,14 +37,14 @@ export function EndpointsPage() {
           <td><a href="#/endpoints/${e.id}">${e.name}</a>${e.eval_code && html`<div class="line2">eval_code on</div>`}</td>
           <td><span class="address"><code class="mono">/mcp/${e.name}</code><${CopyButton} text=${e.url} /></span></td>
           <td>${plural(e.connections, 'connection')} · ${plural(e.tools, 'tool')}</td>
-          <td>${plural(e.keys, 'key')}</td>
+          <td>${plural(e.keys, 'key')}${e.oauth_access ? html` · ${e.oauth_access} through OAuth` : ''}</td>
           <td>${e.enabled ? html`<${Badge} kind="ok">Active<//>` : html`<${Badge}>Off<//>`}</td>
         </tr>`)}</tbody></table></div>`}
     ${creating && html`<${NewEndpointModal} onClose=${() => setCreating(false)} />`}`;
 }
 
 function AttachModal({ endpoint, onClose, onDone }) {
-  const { data } = useLoad(() => api('GET', '/api/connections'));
+  const { data } = useLoad(() => op('connection_list'));
   const attached = new Set(endpoint.attachments.map((a) => a.connection_id));
   const options = (data || []).filter((c) => !attached.has(c.id));
   const [connectionId, setConnectionId] = useState('');
@@ -53,7 +53,7 @@ function AttachModal({ endpoint, onClose, onDone }) {
   const effectivePrefix = prefix ?? (chosen ? `${chosen.name}_` : '');
   const submit = async (e) => {
     e.preventDefault();
-    if (await attempt(() => api('POST', `/api/endpoints/${endpoint.id}/attachments`, { connection_id: Number(connectionId), prefix: effectivePrefix }), 'Connection attached')) {
+    if (await attempt(() => op('endpoint_attach', { endpoint_id: endpoint.id, connection_id: Number(connectionId), prefix: effectivePrefix }), 'Connection attached')) {
       onDone();
       onClose();
     }
@@ -65,7 +65,7 @@ function AttachModal({ endpoint, onClose, onDone }) {
       <${Field} label="Connection">
         <select name="connection" required value=${connectionId} onChange=${(e) => { setConnectionId(e.target.value); setPrefix(null); }}>
           <option value="">Choose a connection…</option>
-          ${options.map((c) => html`<option value=${c.id}>${c.name} (${c.server.name})</option>`)}
+          ${options.map((c) => html`<option value=${c.id}>${c.name} (${c.server ? c.server.name : 'the hub itself'})</option>`)}
         </select>
       <//>
       <${Field} label="Prefix" hint=${html`Agents see each tool as the prefix followed by its name, for example <code>${effectivePrefix}${'search'}</code>.`}>
@@ -81,7 +81,7 @@ function IssueKeyModal({ endpoint, onClose, onDone }) {
   const [issued, setIssued] = useState(null);
   const submit = async (e) => {
     e.preventDefault();
-    const r = await attempt(() => api('POST', `/api/endpoints/${endpoint.id}/keys`, { label }));
+    const r = await attempt(() => op('key_issue', { endpoint_id: endpoint.id, label }));
     if (r) { setIssued(r.key); onDone(); }
   };
   if (issued) {
@@ -104,12 +104,21 @@ function IssueKeyModal({ endpoint, onClose, onDone }) {
   <//>`;
 }
 
+// A key arrives masked; the hub shows it when the admin asks.
 function KeyRow({ k, onRevoke }) {
-  const [shown, setShown] = useState(false);
+  const [shown, setShown] = useState(null);
+  const reveal = () => attempt(() => op('secret_show', { kind: 'key', id: k.id }));
+  const toggle = async () => {
+    if (shown) return setShown(null);
+    const r = await reveal();
+    if (r) setShown(r.value);
+  };
+  const copyKey = async () => { const r = await reveal(); if (r) copy(r.value); };
   return html`<tr>
     <td>${k.label}</td>
-    <td class="nowrap"><span class="address"><code class="mono">${shown ? k.key : `${k.key.slice(0, 6)}…${k.key.slice(-4)}`}</code>
-      <button class="btn ghost small" onClick=${() => setShown(!shown)}>${shown ? 'Hide' : 'Show'}</button><${CopyButton} text=${k.key} /></span></td>
+    <td class="nowrap"><span class="address"><code class="mono">${shown ?? k.key}</code>
+      <button class="btn ghost small" onClick=${toggle}>${shown ? 'Hide' : 'Show'}</button>
+      <button class="btn ghost small" onClick=${copyKey}>Copy</button></span></td>
     <td class="muted nowrap">${k.last_used_at ? ago(k.last_used_at) : 'never'}</td>
     <td style="text-align:right"><button class="btn danger small" onClick=${onRevoke}>Revoke</button></td>
   </tr>`;
@@ -120,7 +129,7 @@ function PrefixCell({ endpointId, a, onDone }) {
   const [value, setValue] = useState(a.prefix);
   const save = async (e) => {
     e.preventDefault();
-    if (await attempt(() => api('PUT', `/api/endpoints/${endpointId}/attachments/${a.connection_id}`, { prefix: value }), 'Prefix changed')) {
+    if (await attempt(() => op('endpoint_prefix_set', { endpoint_id: endpointId, connection_id: a.connection_id, prefix: value }), 'Prefix changed')) {
       setEditing(false);
       onDone();
     }
@@ -132,24 +141,38 @@ function PrefixCell({ endpointId, a, onDone }) {
   </form>`;
 }
 
+function ruleText(r) {
+  const parts = [];
+  if (r.approval) parts.push('approval');
+  if (r.schema) parts.push('schema');
+  if (r.code) parts.push('code');
+  if (r.rate_count) parts.push(`${r.rate_count}/${periodText(r.rate_period_s)}`);
+  return `${r.tool}: ${parts.join(', ')}`;
+}
+
 export function EndpointPage({ id }) {
-  const { data: e, error, reload } = useLoad(() => api('GET', `/api/endpoints/${id}`), [id]);
+  const endpointId = Number(id);
+  const { data: e, error, reload } = useLoad(() => op('endpoint_get', { id: endpointId }), [id]);
   const [modal, setModal] = useState('');
   const [name, setName] = useState(null);
   if (error) return html`<${LoadError} error=${error} />`;
   if (!e) return html`<${Loading} />`;
-  const update = async (body, msg) => { if (await attempt(() => api('PUT', `/api/endpoints/${id}`, body), msg)) reload(); };
+  const update = async (body, msg) => { if (await attempt(() => op('endpoint_update', { id: endpointId, ...body }), msg)) reload(); };
   const detach = async (a) => {
     if (!confirmAction(`Detach ${a.name}? Agents of this endpoint lose its tools.`)) return;
-    if (await attempt(() => api('DELETE', `/api/endpoints/${id}/attachments/${a.connection_id}`), 'Connection detached')) reload();
+    if (await attempt(() => op('endpoint_detach', { endpoint_id: endpointId, connection_id: a.connection_id }), 'Connection detached')) reload();
   };
   const revoke = async (k) => {
     if (!confirmAction(`Revoke the key "${k.label}"? Agents using it lose access at once.`)) return;
-    if (await attempt(() => api('DELETE', `/api/keys/${k.id}`), 'Key revoked')) reload();
+    if (await attempt(() => op('key_revoke', { id: k.id }), 'Key revoked')) reload();
+  };
+  const revokeAccess = async (g) => {
+    if (!confirmAction(`Revoke the access of "${g.application}"? It is refused at once.`)) return;
+    if (await attempt(() => op('oauth_access_revoke', { id: g.id }), 'Access revoked')) reload();
   };
   const remove = async () => {
     if (!confirmAction(`Remove the endpoint ${e.name}? Its keys stop working. Connections are not affected.`)) return;
-    if (await attempt(() => api('DELETE', `/api/endpoints/${id}`), 'Endpoint removed')) navigate('#/endpoints');
+    if (await attempt(() => op('endpoint_remove', { id: endpointId }), 'Endpoint removed')) navigate('#/endpoints');
   };
   return html`
     <${PageHead} crumbs=${[{ label: 'Endpoints', href: '#/endpoints' }, { label: e.name }]} title=${e.name}
@@ -158,7 +181,7 @@ export function EndpointPage({ id }) {
         ${e.enabled ? 'Turn off endpoint' : 'Turn on endpoint'}</button>`} />
     <div class="address" style="margin:-8px 0 22px"><code class="mono" data-testid="endpoint-url">${e.url}</code><${CopyButton} text=${e.url} label="Copy" /></div>
     ${!e.enabled && html`<div class="alert warn">This endpoint is turned off. Agents cannot use it until it is turned on again.</div>`}
-    ${e.clashes.length > 0 && html`<div class="alert warn">Some tools share a name, so only the first of each is offered: ${e.clashes.join('; ')}. Change a prefix.</div>`}
+    ${e.clashes.length > 0 && html`<div class="alert warn">Some tools share a name, so only the first of each is offered: ${e.clashes.map((c) => `${c.name} (of ${c.kept}, not of ${c.hidden})`).join('; ')}. Change a prefix.</div>`}
 
     <div class="section-title">
       <div><h2>Connections</h2><div class="sub">Agents see the enabled tools of these connections. Which tools are enabled, and their rules, are set on each connection.</div></div>
@@ -168,10 +191,10 @@ export function EndpointPage({ id }) {
       <thead><tr><th>Connection</th><th>Server</th><th>Prefix</th><th>Tools</th><th>Rules on tools</th><th></th></tr></thead>
       <tbody>${e.attachments.map((a) => html`<tr>
         <td><a href="#/connections/${a.connection_id}">${a.name}</a></td>
-        <td>${a.server_name} <${KindBadge} kind=${a.server_kind} /></td>
-        <td><${PrefixCell} endpointId=${id} a=${a} onDone=${reload} /></td>
+        <td>${a.server_name ?? ''} <${KindBadge} kind=${a.server_kind ?? 'hub'} /></td>
+        <td><${PrefixCell} endpointId=${endpointId} a=${a} onDone=${reload} /></td>
         <td class="nowrap">${a.tools_available} of ${a.tools_total}</td>
-        <td>${a.rules.length ? a.rules.map((r) => html`<div class="small mono">${r}</div>`) : html`<span class="muted">none</span>`}</td>
+        <td>${a.rules.length ? a.rules.map((r) => html`<div class="small mono">${ruleText(r)}</div>`) : html`<span class="muted">none</span>`}</td>
         <td style="text-align:right"><button class="btn small" onClick=${() => detach(a)}>Detach</button></td>
       </tr>`)}</tbody></table>` : html`<div class="empty">No connections attached yet.</div>`}</div>
 
@@ -182,6 +205,15 @@ export function EndpointPage({ id }) {
         <thead><tr><th>Label</th><th>Key</th><th>Last used</th><th></th></tr></thead>
         <tbody>${e.keys.map((k) => html`<${KeyRow} k=${k} onRevoke=${() => revoke(k)} />`)}</tbody></table></div>`
         : html`<p class="muted">No keys yet.</p>`}
+      ${e.oauth_access.length > 0 && html`<h3 style="margin:18px 0 8px">Access through OAuth</h3>
+        <div class="table-wrap" style="margin:0" data-testid="oauth-access"><table>
+        <thead><tr><th>Application</th><th>Granted</th><th>Last used</th><th></th></tr></thead>
+        <tbody>${e.oauth_access.map((g) => html`<tr>
+          <td>${g.application}</td>
+          <td class="muted nowrap">${ago(g.created_at)}</td>
+          <td class="muted nowrap">${g.last_used_at ? ago(g.last_used_at) : 'never'}</td>
+          <td style="text-align:right"><button class="btn danger small" onClick=${() => revokeAccess(g)}>Revoke</button></td>
+        </tr>`)}</tbody></table></div>`}
     </div>
 
     <div class="grid2">

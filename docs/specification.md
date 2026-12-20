@@ -18,8 +18,10 @@ the admin can let an agent administer the hub.
 Principles:
 
 - **One admin.** There are no users and no roles.
-- **An agent does not receive a secret.** The only way a secret reaches an agent is the
-  hub's own tool that shows secrets, which is off until the admin turns it on.
+- **An agent does not receive a secret unless the admin lets it.** Whatever the hub tells
+  an agent has secret values masked. The one tool that shows them is off until the admin
+  turns it on. An agent that the admin allows to change the hub can reach whatever the
+  admin can (AD-10).
 - **The admin decides what agents see.** An agent sees only tools the admin has enabled
   and reviewed.
 - **Everything agents do is recorded.**
@@ -193,6 +195,9 @@ grimbox consists of:
 - **TL-7 Confirming and enabling are two steps.** Confirming accepts a definition.
   Enabling makes a confirmed tool available to agents. The admin enables and disables each
   tool of a connection; both steps can be applied to all tools of a connection at once.
+  A confirmation says which definitions were looked at. If the server has reported
+  anything else since, nothing is confirmed and the definitions are looked at again, so a
+  server cannot get a definition confirmed that the admin never saw.
 
 ## 8. Rules on tools
 
@@ -242,8 +247,8 @@ Rules are set per tool of a connection.
   may be empty. Attaching a connection, or changing a prefix, is refused when two tools
   would get the same name; every tool the hub knows of the connection counts, enabled or
   not. When a server later reports a tool whose name on an endpoint is already taken, the
-  endpoint keeps offering the earlier tool and its page shows the clash until the admin
-  changes a prefix.
+  endpoint keeps offering the tool the hub learnt of first, does not offer the other, and
+  its page shows the clash until the admin changes a prefix.
 - **EP-4 Keys.** An agent can use an endpoint with a key sent in the `Authorization`
   header. Keys are issued per endpoint and carry a label. The admin can see a key again
   at any time. A key can be revoked. The hub records when a key was last used. Revoking
@@ -255,7 +260,12 @@ Rules are set per tool of a connection.
   none is refused. An access token lasts one hour and is renewed with a refresh token.
   The admin can list the access obtained this way next to the keys of the endpoint, with
   the name of the application, when it was granted and when it was last used, and can
-  revoke it; a revoked application is refused at once.
+  revoke it; a revoked application is refused at once. The page on which the admin signs
+  in names the application and says where the access will be handed. That is an HTTPS
+  address, an address on the same machine, or the address of an application, which has a
+  scheme of its own; nothing else is accepted. Any application can register itself with
+  the hub, as that specification asks. The hub keeps the applications that obtained
+  access and the latest thousand of the others.
 - **EP-6 Turning off.** An endpoint can be turned off without being removed. An agent
   that uses it with a valid key is told that the endpoint is turned off.
 - **EP-7 `eval_code`.** An endpoint can have the `eval_code` tool turned on. It is offered
@@ -295,9 +305,11 @@ There is one mechanism.
 - **AP-7 An agent that stops waiting.** When the agent is no longer waiting for the call,
   the request is cancelled and the call is not made.
 - **AP-8 Every request is listed.** The admin sees every approval request, whether or not
-  its connection names an approval function: the waiting ones, each with its two addresses
-  and a way to decide it, and the ended ones with how each ended. Deciding there does the
-  same as a `POST` to the address. Ended requests are kept as long as the journal (J-5).
+  its connection names an approval function: the waiting ones, each with a way to decide
+  it, and the latest hundred of the ended ones with how each ended. Deciding there does
+  the same as a `POST` to the address. An address decides, so the hub shows the two
+  addresses of a waiting request the way it shows secrets (AD-11). Ended requests are
+  kept as long as the journal (J-5).
 - **AP-9 No record of who decided.** The hub records how a request ended: approved,
   rejected, timed out or cancelled. It does not record who or what decided.
 - **AP-10 Restart.** Requests that are waiting when the hub stops are cancelled.
@@ -312,9 +324,10 @@ There is one mechanism.
   2. `eval_code`, written by the agent.
 - **CODE-2 Limits.** Every run has a limit on time and on memory. The limits are fixed
   values, not settings: restriction by code 2 seconds and 32 MB; `eval_code` 30 seconds,
-  128 MB and at most 50 tool calls. Time means time spent running the code. Time spent
-  waiting for a tool or for an approval does not count. A tool call beyond the 50th
-  raises `PermissionError`.
+  128 MB and at most 50 tool calls. Time means time spent running the code or sleeping.
+  Time spent waiting for a tool or for an approval does not count. A tool call beyond the
+  50th raises `PermissionError`. The hub runs at most 8 pieces of agent code at a time; a
+  further run waits up to 30 seconds for a free place and is then refused.
 - **CODE-3 `eval_code`.** The agent sends Python source. Every tool of the endpoint is a
   function with the tool's name on the endpoint, called with keyword arguments and
   awaited: `await mail_search(query="invoice")`. A character of the name that Python does
@@ -351,7 +364,8 @@ alike. A container is *used* by a tool call, for a connection, or by an HTTP req
 a function.
 
 - **RUN-1 Asleep by default.** A container is not running until something uses it. The
-  first use starts it. Uses that arrive while it starts wait for it.
+  first use starts it. Uses that arrive while it starts wait for it, and a start that
+  fails has failed for all of them.
 - **RUN-2 Sleep after idle time.** When no use has been in progress for the idle time, the
   hub stops the container.
 - **RUN-3 Stopping gives time to save.** The hub stops the container the way Docker does:
@@ -368,7 +382,8 @@ a function.
 - **RUN-7 Start and stop of the hub.** When the hub starts it removes containers left over
   from an earlier run. When the hub stops it stops the containers it started.
 - **RUN-8 Not the hub's neighbours.** The hub never stops or removes a container it did
-  not start, and never removes an image it did not build.
+  not start, and never removes an image it did not build. When such a container holds a
+  name the hub needs, the start fails with the reason.
 - **RUN-9 Limits of a container.** A container is limited to 1 processor and 2 GB of
   memory.
 - **RUN-10 Waiting for an answer.** The hub waits for the answer to a call or a request
@@ -384,12 +399,15 @@ a function.
   hub does not know the steps of any particular sign-in. The terminal works through
   operations (section 17): one starts the sign-in, one returns what the command has
   printed since it was last asked and waits when there is nothing new, one passes on what
-  was typed, one ends it. The web interface shows them as a terminal on the page of the
-  connection; an agent can use the same operations as tools.
+  was typed, one tells the command the size of the terminal, one ends it. The web
+  interface shows them as a terminal on the page of the connection; an agent can use the
+  same operations as tools. Whoever uses them has a terminal inside the container, and
+  with it the secrets of the connection.
 - **SI-3 Instead of the server.** During sign-in the container of the connection runs the
   sign-in command instead of the server: the command is the whole command line and
   replaces the image's entry point. The server is stopped first, and calls that arrive
-  meanwhile wait. Ending the sign-in stops the command.
+  meanwhile wait. Ending the sign-in stops the command. A sign-in that nobody has read
+  from or typed into for ten minutes is ended by the hub.
 - **SI-4 Result.** The command keeps the outcome of the sign-in in the connection's data,
   so that it does not have to be repeated after the server sleeps.
 - **SI-5 The hub does not track sign-in.** The hub does not know whether a connection is
@@ -435,7 +453,10 @@ a function.
   `X-Forwarded-Prefix`.
 - **FN-5 The address is public.** A request to a function needs no key, because the
   services that call it, such as the webhook of a messenger, cannot send one. A function
-  decides itself whom it answers.
+  decides itself whom it answers. The session of the web interface is not sent to a
+  function. A page that a function serves stands on the hub's own address, so a script on
+  it can use the web interface when the signed-in admin opens that page: a function is
+  the admin's own code and is trusted like the admin.
 - **FN-6 Values.** A function has environment variables. Each has a name, a value and a
   flag saying whether it is a secret. A secret value is treated like the secret of a
   connection (CON-2).
@@ -462,12 +483,14 @@ a function.
   waiting; the function, or whoever it passed the addresses to, decides later by calling
   an address. The function may keep the request open for as long as the approval request
   waits. The hub sends the request to the container directly, not through the function's
-  public address.
+  public address, and refuses a request to that address which carries this `ce-type`: a
+  function can trust that an approval request comes from the hub.
 - **FN-12 Removal.** Removing a function stops its container and deletes its data. A
   function that a connection names as its approval function cannot be removed.
 - **FN-13 Output.** The hub keeps the last 200 lines the container of a function printed
   and shows them on the page of the function, so that the admin can see why a function
-  misbehaves.
+  misbehaves. A secret value of the function that appears in a line is replaced by a
+  mask.
 
 ## 16. Journal
 
@@ -477,7 +500,8 @@ a function.
   is not stored. The arguments are the ones the server receives, which are what the agent
   sent plus the fixed values; for a call refused before that, they are what the agent
   sent. A call of a tool the endpoint does not offer is recorded as refused. A request
-  without a valid key is not recorded.
+  without a valid key is not recorded. Arguments, source code or a reason longer than
+  20,000 characters are recorded cut.
 - **J-2 Code.** A run of `eval_code` is recorded with its source and with the tool calls
   it made.
 - **J-3 Approvals.** The journal shows how each approval request ended.
@@ -501,12 +525,15 @@ a function.
   rules on tools; choose the approval function of a connection; attach and detach
   connections and set prefixes; issue, see and revoke keys; list and revoke access
   obtained through OAuth; list approval requests and decide the waiting ones; see what a
-  function printed; sign in to the service behind a connection (SI-2); start the OAuth sign-in to a remote server; read the
-  journal; read and change the settings.
+  function printed; sign in to the service behind a connection (SI-2); start the OAuth
+  sign-in to a remote server; read the journal; read and change the settings.
 - **AD-3 Password.** The admin's password is a deployment parameter (DEP-6). The hub does
   not start without one. Changing the password means changing the parameter and starting
-  the hub again, which ends the open sessions of the web interface. The same password is
-  what the admin enters to sign in for OAuth (EP-5).
+  the hub again. The sessions of the web interface end whenever the hub stops. The same
+  password is what the admin enters to sign in for OAuth (EP-5). After ten wrong passwords
+  within a minute the hub refuses every sign-in, the right password included, until a
+  minute has passed since the first of them, so that guessing over the network is slow
+  however many requests arrive at once.
 - **AD-4 Sections.** The web interface has these sections: Endpoints, Connections,
   Servers, Functions, Approvals, Journal, Settings. The first three stand together under
   the heading MCP.
@@ -516,8 +543,8 @@ a function.
   see DEP-6.
 - **AD-6 HTTP API.** The web interface calls operations through an HTTP API of the hub:
   one request calls one operation by its name, with the input as JSON. The API needs the
-  admin's password: a request with the password opens a session, kept in a cookie. The
-  admin's own scripts use the API in the same way.
+  admin's password: a request with the password opens a session, kept in a cookie that
+  the browser sends to the API only. The admin's own scripts use the API in the same way.
 - **AD-7 Look.** A light theme. Page background `#F6F6F3`, primary colour `#2F4AB8`. Inter
   for text; JetBrains Mono for names of tools, addresses, keys and code. Navigation in a
   sidebar on the left. Made for desktop screens from 1280 pixels wide.
@@ -535,11 +562,19 @@ a function.
 - **AD-10 The `admin` endpoint.** A new hub has one endpoint, `admin`, with the connection
   `grimbox` attached under an empty prefix. The admin's agent connects to it through OAuth
   with the admin's password (EP-5) or with a key. The admin can change or remove this
-  endpoint like any other.
+  endpoint like any other. An agent with the tools that change the hub can do whatever
+  the admin can: turn on any tool, the one that shows secrets included, change a server
+  or a function and so run its own code next to their secrets, decide approval requests.
+  Access to such tools is worth the admin's password. An agent that should only look is
+  given the tools that only read, with the rest turned off.
 - **AD-11 Secrets and operations.** An operation that returns connections, functions or
-  keys gives a mask in place of each secret value and each key. Issuing a key returns the
-  new key. One operation returns a real value. As a tool it is turned off in a new hub;
-  every other tool of the connection `grimbox` is turned on.
+  keys gives a mask in place of each secret value and each key, and the list of approval
+  requests does not carry their addresses. Issuing a key returns the new key. One
+  operation returns a real value: a secret, a key or an address of an approval request.
+  As a tool it is turned off in a new hub; every other tool of the connection `grimbox`
+  is turned on. A value sent back as the mask is left as it is. The journal and approval
+  requests show the input of an operation with its secret values masked; input that the
+  operation refuses is not shown at all.
 
 ## 18. Deployment
 
@@ -560,6 +595,8 @@ a function.
 - **DEP-6 Deployment parameters.** What the hub has to know before it can serve anything
   is given to it in environment variables when it is started: the admin's password, its
   public address, the address and port it listens on, and the folder that holds its data.
+  One more variable sets the prefix of the names of the Docker objects the hub creates, so
+  that two hubs can share a machine.
 
 ## 19. Acceptance scenarios
 

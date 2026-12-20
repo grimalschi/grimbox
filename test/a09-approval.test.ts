@@ -1,115 +1,182 @@
-// A-9 Approval: addresses approve and reject, timeout, approval code, another program, cancellation.
+// A-9 Approval: the two addresses, the waiting time, the approval function of a connection, cancellation, progress.
 import { test, after, before } from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
-import { startHub, mcpClient, setupNotes, textOf, toolId, waitFor, port } from './helpers.ts';
+import fs from 'node:fs';
+import path from 'node:path';
+import { startHub, mcpClient, setupNotes, setupFunction, setRules, textOf, waitFor, sleep, dockerHostAddress, approvalAddresses } from './helpers.ts';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 
-const hub = await startHub('a09');
+// The hub listens where its containers can reach it, so that a function can call an address of a request.
+const hub = await startHub('a09', { host: dockerHostAddress() });
 let client: Client;
 let s: Awaited<ReturnType<typeof setupNotes>>;
-
-// "Another program": receives the two addresses and decides a moment later by calling one.
-const relayPort = port();
-const relayed: any[] = [];
-const relay = http.createServer(async (req, res) => {
-  const chunks: Buffer[] = [];
-  for await (const c of req) chunks.push(c as Buffer);
-  const msg = JSON.parse(Buffer.concat(chunks).toString());
-  relayed.push(msg);
-  res.end('ok');
-  setTimeout(() => { fetch(msg.approve_url, { method: 'POST' }); }, 300);
-});
+let approver: number;
 
 before(async () => {
-  await new Promise<void>((r) => relay.listen(relayPort, '127.0.0.1', () => r()));
-  await hub.setup();
+  await hub.signIn();
   s = await setupNotes(hub);
   client = await mcpClient(s.endpointUrl, s.key);
-  const id = await toolId(hub, s.connectionId, 'add_note');
-  await hub.api.put(`/api/tools/${id}/rules`, { approval: true });
+  await setRules(hub, s.connectionId, 'add_note', { approval: true });
+  approver = await setupFunction(hub, 'approver');
 });
-after(async () => { await client.close(); relay.close(); await hub.cleanup(); });
+after(async () => { await client.close(); await hub.cleanup(); });
 
-const waiting = () => waitFor('a waiting request', async () => (await hub.api.get('/api/approvals'))[0]);
-const settings = (s: object) => hub.api.put('/api/settings', s);
+const approvals = () => hub.op('approval_list');
+// The first waiting request, with its two addresses.
+const waiting = () => waitFor('a waiting request', async () => {
+  const req = (await approvals()).waiting[0];
+  return req && { ...req, ...(await approvalAddresses(hub, req.id)) };
+});
+const add = (text: string, c = client) => c.callTool({ name: 'notes_add_note', arguments: { text } });
+const journalEntry = async (q: string) => (await hub.op('journal_read', { q }))[0];
+const eventsOf = (functionId: number) => {
+  const file = path.join(hub.dataDir, 'functions', String(functionId), 'events.jsonl');
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+};
 
 test('A-9: approved through its address', async () => {
-  const call = client.callTool({ name: 'notes_add_note', arguments: { text: 'approved note' } });
+  const call = add('approved note');
   const req = await waiting();
   assert.equal(req.request.tool, 'add_note');
   assert.deepEqual(req.request.arguments, { text: 'approved note' });
   assert.match(req.approve_url, new RegExp(`^${hub.url}/approval/[A-Za-z0-9_-]{20,}$`));
   assert.notEqual(req.approve_url, req.reject_url);
+  // AD-11: an address decides, so the listing does not carry it.
+  assert.doesNotMatch(JSON.stringify(await approvals()), /\/approval\//);
+  assert.equal(req.function, null, 'the connection names no approval function: the request waits for a person');
 
-  // Opening the address in a browser shows the request and a button; it does not decide.
+  // AP-3: opening the address the way a browser or a link previewer does shows the request and a button; it decides nothing.
   const page = await fetch(req.approve_url, { headers: { Accept: 'text/html' } });
   const html = await page.text();
   assert.match(html, /Approve this call\?/);
   assert.match(html, /approved note/);
-  assert.equal((await hub.api.get('/api/approvals')).length, 1, 'still waiting after a GET');
+  await fetch(req.approve_url);
+  assert.equal((await approvals()).waiting.length, 1, 'still waiting after two GET requests');
 
   const decided = await fetch(req.approve_url, { method: 'POST' });
   assert.deepEqual(await decided.json(), { status: 'approved' });
   const r = await call;
   assert.ok(!r.isError);
   assert.equal(textOf(r), 'Saved note 1.');
-  const entry = (await hub.api.get('/api/journal?q=approved note'))[0];
+  const entry = await journalEntry('approved note');
   assert.equal(entry.approval, 'approved');
   assert.equal(entry.outcome, 'ok');
+
+  // AP-8: the request stays listed after it ended, with how it ended.
+  const list = await approvals();
+  assert.equal(list.waiting.length, 0);
+  assert.equal(list.ended[0].status, 'approved');
+  assert.deepEqual(list.ended[0].request.arguments, { text: 'approved note' });
 });
 
 test('A-9: rejected through its address', async () => {
-  const call = client.callTool({ name: 'notes_add_note', arguments: { text: 'rejected note' } });
+  const call = add('rejected note');
   const req = await waiting();
   await fetch(req.reject_url, { method: 'POST' });
   const r = await call;
   assert.ok(r.isError);
   assert.match(textOf(r), /Rejected/);
-  const entry = (await hub.api.get('/api/journal?q=rejected note'))[0];
-  assert.equal(entry.approval, 'rejected');
+  assert.equal((await journalEntry('rejected note')).approval, 'rejected');
+  assert.equal((await approvals()).ended[0].status, 'rejected');
+});
+
+test('A-9: decided where the requests are listed, which does the same as the address', async () => {
+  const call = add('decided in the list');
+  const req = await waiting();
+  assert.deepEqual(await hub.op('approval_decide', { id: req.id, decision: 'approve' }), { status: 'approved' });
+  assert.ok(!(await call).isError);
+  assert.deepEqual(await hub.op('approval_decide', { id: req.id, decision: 'reject' }), { status: 'approved' }, 'a second decision changes nothing');
 });
 
 test('A-9: fails after the waiting time when nobody decides', async () => {
-  await settings({ approval_wait_s: 2 });
+  await hub.op('settings_update', { approval_wait_s: 2 });
   const started = Date.now();
-  const r = await client.callTool({ name: 'notes_add_note', arguments: { text: 'nobody decides' } });
+  const r = await add('nobody decides');
   assert.ok(r.isError);
   assert.match(textOf(r), /Timed out/);
   assert.ok(Date.now() - started >= 1900);
-  const entry = (await hub.api.get('/api/journal?q=nobody decides'))[0];
-  assert.equal(entry.approval, 'timed out');
-  await settings({ approval_wait_s: 900 });
+  assert.equal((await journalEntry('nobody decides')).approval, 'timed out');
+  assert.equal((await approvals()).ended[0].status, 'timed out');
+  await hub.op('settings_update', { approval_wait_s: 900 });
 });
 
-test('A-9: the approval code receives the request and the two addresses and decides by returning', async () => {
-  await settings({
-    approval_code: [
-      'assert request["tool"] == "add_note"',
-      'assert request["approve_url"] == approve_url and request["reject_url"] == reject_url',
-      '"approve" if request["arguments"]["text"].startswith("auto") else "reject"',
-    ].join('\n'),
-  });
-  const ok = await client.callTool({ name: 'notes_add_note', arguments: { text: 'auto approved' } });
+test('A-9: the approval function of the connection receives the request and decides in its answer', async () => {
+  await hub.op('connection_update', { id: s.connectionId, approval_function_id: approver });
+  const ok = await add('auto approved');
   assert.ok(!ok.isError, textOf(ok));
-  const no = await client.callTool({ name: 'notes_add_note', arguments: { text: 'something else' } });
+  const no = await add('deny this one');
   assert.match(textOf(no), /Rejected/);
+
+  // FN-11: the function received the request as a CloudEvent, with the two addresses.
+  const [first] = eventsOf(approver);
+  assert.equal(first.method, 'POST');
+  assert.equal(first.path, '/');
+  assert.deepEqual(first.headers, { id: String(first.id), source: hub.url, specversion: '1.0' });
+  assert.equal(first.endpoint, 'main');
+  assert.equal(first.key, 'test agent');
+  assert.equal(first.connection, 'notes');
+  assert.equal(first.tool, 'add_note');
+  assert.deepEqual(first.arguments, { text: 'auto approved' });
+  assert.match(first.approve_url, /\/approval\//);
+  assert.match(first.reject_url, /\/approval\//);
+  assert.ok(Date.parse(first.expires_at) > Date.now());
+
+  // AP-8, AP-11: requests sent to a function are listed like the others.
+  const ended = (await approvals()).ended;
+  assert.deepEqual(ended.slice(0, 2).map((a: any) => [a.request.arguments.text, a.status, a.function]),
+    [['deny this one', 'rejected', 'approver'], ['auto approved', 'approved', 'approver']]);
+
+  // FN-12: a function that decides approvals for a connection cannot be removed.
+  await assert.rejects(hub.op('function_remove', { id: approver }), /decides approvals for notes/);
 });
 
-test('A-9: the approval code passes the addresses to another program, which decides', async () => {
-  await settings({
-    approval_code: [
-      `r = await http_request("http://127.0.0.1:${relayPort}/notify", method="POST",`,
-      '    body={"tool": request["tool"], "approve_url": approve_url, "reject_url": reject_url})',
-      'r["status"]',
-    ].join('\n'),
-  });
-  const r = await client.callTool({ name: 'notes_add_note', arguments: { text: 'relayed' } });
+test('A-9: the function decides later by calling an address', async () => {
+  const r = await add('later, after asking someone');
   assert.ok(!r.isError, textOf(r));
-  assert.equal(relayed.length, 1);
-  assert.equal(relayed[0].tool, 'add_note');
-  assert.match(relayed[0].reject_url, /\/approval\//);
-  await settings({ approval_code: '' });
+  assert.equal((await approvals()).ended[0].status, 'approved');
+});
+
+test('A-9: a function that gives no decision leaves the request waiting, listed, for a person', async () => {
+  const call = add('for a person to decide');
+  const req = await waiting();
+  assert.equal(req.function, 'approver');
+  await sleep(500);
+  assert.equal((await approvals()).waiting.length, 1, 'the function answered without a decision and the request still waits');
+  await fetch(req.approve_url, { method: 'POST' });
+  assert.ok(!(await call).isError);
+});
+
+test('A-9: when the function fails the request keeps waiting, and the failure is shown with it', async () => {
+  const call = add('fail in the function');
+  const req = await waitFor('the failure to be shown', async () => (await approvals()).waiting.find((a: any) => a.function_error));
+  assert.match(req.function_error, /status 500/);
+  await fetch((await approvalAddresses(hub, req.id)).reject_url, { method: 'POST' });
+  assert.match(textOf(await call), /Rejected/);
+});
+
+test('A-9: a function may keep the request open; when the request ends the function is let go', async () => {
+  const call = add('hold until someone decides');
+  const req = await waiting();
+  await sleep(700);
+  assert.equal((await approvals()).waiting.length, 1);
+  await hub.op('approval_decide', { id: req.id, decision: 'approve' });
+  assert.ok(!(await call).isError);
+  await waitFor('the function to notice', async () => /the held request was let go/.test((await hub.op('function_get', { id: approver })).output));
+});
+
+test('A-9: two connections with different approval functions each reach their own', async () => {
+  const second = await setupFunction(hub, 'second-approver');
+  const other = await setupNotes(hub, { connection: 'other', endpoint: 'other' });
+  await setRules(hub, other.connectionId, 'add_note', { approval: true });
+  await hub.op('connection_update', { id: other.connectionId, approval_function_id: second });
+  const otherClient = await mcpClient(other.endpointUrl, other.key);
+  const before = eventsOf(approver).length;
+  assert.ok(!(await otherClient.callTool({ name: 'other_add_note', arguments: { text: 'auto, through the second function' } })).isError);
+  assert.ok(!(await add('auto, through the first function')).isError);
+  await otherClient.close();
+  assert.deepEqual(eventsOf(second).map((e) => e.connection), ['other']);
+  assert.deepEqual(eventsOf(approver).slice(before).map((e) => e.connection), ['notes']);
+  await hub.op('connection_update', { id: s.connectionId, approval_function_id: null });
 });
 
 test('A-9: a request whose agent stopped waiting is cancelled', async () => {
@@ -118,29 +185,53 @@ test('A-9: a request whose agent stopped waiting is cancelled', async () => {
   const req = await waiting();
   ac.abort();
   await assert.rejects(call);
-  await waitFor('cancellation', async () => (await hub.api.get('/api/approvals')).length === 0);
-  const entry = (await hub.api.get('/api/journal?q=abandoned'))[0];
-  assert.equal(entry.approval, 'cancelled');
+  await waitFor('cancellation', async () => (await approvals()).waiting.length === 0);
+  assert.equal((await journalEntry('abandoned')).approval, 'cancelled');
   const late = await fetch(req.approve_url, { method: 'POST' });
   assert.deepEqual(await late.json(), { status: 'cancelled' }, 'a late decision changes nothing');
   const notes = await client.callTool({ name: 'notes_list_notes', arguments: {} });
   assert.ok(!(notes.structuredContent as any).notes.includes('abandoned'), 'the call was not made');
 });
 
+test('EP-8: a cancellation reaches only the call of the agent that sent it, also with a shared key', async () => {
+  // Two agents with the same key number their requests alike.
+  const twin = await mcpClient(s.endpointUrl, s.key);
+  const ac = new AbortController();
+  const mine = client.callTool({ name: 'notes_add_note', arguments: { text: 'call of the first agent' } }, undefined, { signal: ac.signal });
+  const theirs = twin.callTool({ name: 'notes_add_note', arguments: { text: 'call of the second agent' } });
+  await waitFor('two waiting requests', async () => (await approvals()).waiting.length === 2);
+  ac.abort();
+  await assert.rejects(mine);
+  await waitFor('one cancellation', async () => (await approvals()).waiting.length === 1);
+  const left = (await approvals()).waiting[0];
+  assert.equal(left.request.arguments.text, 'call of the second agent');
+  await hub.op('approval_decide', { id: left.id, decision: 'approve' });
+  assert.ok(!(await theirs).isError);
+  await twin.close();
+});
+
 test('A-9: a request whose agent closed its connection is cancelled', async () => {
   const headers: Record<string, string> = { Authorization: `Bearer ${s.key}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
-  const init = await fetch(s.endpointUrl, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'raw', version: '1' } } }) });
-  const sid = init.headers.get('mcp-session-id')!;
-  await init.text();
   const ac = new AbortController();
   const call = fetch(s.endpointUrl, {
-    method: 'POST', signal: ac.signal, headers: { ...headers, 'Mcp-Session-Id': sid, 'Mcp-Protocol-Version': '2025-06-18' },
+    method: 'POST', signal: ac.signal, headers: { ...headers, 'Mcp-Protocol-Version': '2025-06-18' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'notes_add_note', arguments: { text: 'connection closed' } } }),
   }).then((r) => r.text()).catch(() => 'aborted');
   await waiting();
   ac.abort();
   assert.equal(await call, 'aborted');
-  await waitFor('cancellation', async () => (await hub.api.get('/api/approvals')).length === 0);
-  const entry = (await hub.api.get('/api/journal?q=connection closed'))[0];
-  assert.equal(entry.approval, 'cancelled');
+  await waitFor('cancellation', async () => (await approvals()).waiting.length === 0);
+  assert.equal((await journalEntry('connection closed')).approval, 'cancelled');
+});
+
+test('AP-5: a waiting call tells an agent that asked for progress that it is still in progress', async () => {
+  let notifications = 0;
+  // The agent gives up 20 seconds after the last sign of life; the decision comes after 24.
+  const call = client.callTool({ name: 'notes_add_note', arguments: { text: 'slow decision' } }, undefined,
+    { timeout: 20_000, resetTimeoutOnProgress: true, onprogress: () => { notifications++; } });
+  const req = await waiting();
+  await sleep(24_000);
+  await hub.op('approval_decide', { id: req.id, decision: 'approve' });
+  assert.ok(!(await call).isError, 'the agent was still waiting');
+  assert.ok(notifications >= 1, `the agent received ${notifications} progress notification(s)`);
 });

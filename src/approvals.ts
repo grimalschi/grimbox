@@ -1,11 +1,14 @@
-// Approvals: one request per call, two unguessable addresses, one piece of approval code (section 10).
+// Approvals: one request per call and two unguessable addresses; the approval function of the
+// connection, if it names one, is told about the request as well (section 10).
 import crypto from 'node:crypto';
 import { config } from './config.ts';
-import { all, get, run, getSettings } from './db.ts';
-import { runCode, LIMITS, toJson, pythonError, kwargsOf } from './sandbox.ts';
+import { all, get, run, getSettings, getFunction } from './db.ts';
+import { requestFunction, functionSecrets, APPROVAL_EVENT } from './functions.ts';
+import { mask, cut } from './mask.ts';
 
 export type ApprovalEnd = 'approved' | 'rejected' | 'timed out' | 'cancelled';
 
+// What is approved (AP-1): the call as the server will receive it.
 export type ApprovalRequest = {
   endpoint: string;
   key: string;
@@ -16,21 +19,25 @@ export type ApprovalRequest = {
 
 const waiting = new Map<number, (end: ApprovalEnd) => void>();
 
-export function addressOf(token: string): string {
+function addressOf(token: string): string {
   return `${config.publicUrl}/approval/${token}`;
 }
 
 // Creates a request and waits until it ends (AP-2, AP-5, AP-7).
-export function requestApproval(req: ApprovalRequest, journalId: number, signal: AbortSignal): Promise<ApprovalEnd> {
+export function requestApproval(req: ApprovalRequest, functionId: number | null, journalId: number, signal: AbortSignal): Promise<ApprovalEnd> {
   const approveToken = crypto.randomBytes(24).toString('base64url');
   const rejectToken = crypto.randomBytes(24).toString('base64url');
+  const fn = functionId === null ? undefined : getFunction(functionId);
+  const created = Date.now();
+  const expires = created + getSettings().approval_wait_s * 1000;
   const { id } = run(
-    `INSERT INTO approvals (journal_id, approve_token, reject_token, request, status, created_at) VALUES (?, ?, ?, ?, 'waiting', ?)`,
-    journalId, approveToken, rejectToken, JSON.stringify(req), Date.now(),
+    `INSERT INTO approvals (journal_id, approve_token, reject_token, request, status, function, created_at, expires_at) VALUES (?, ?, ?, ?, 'waiting', ?, ?, ?)`,
+    journalId, approveToken, rejectToken, JSON.stringify(req), fn?.name ?? null, created, expires,
   );
   run(`UPDATE journal SET approval = 'waiting' WHERE id = ?`, journalId);
   return new Promise((resolve) => {
-    const timer = setTimeout(() => end('timed out'), getSettings().approval_wait_s * 1000);
+    const ended = new AbortController();
+    const timer = setTimeout(() => end('timed out'), expires - created);
     const onAbort = () => end('cancelled');
     function end(how: ApprovalEnd) {
       if (!waiting.has(id)) return;
@@ -39,23 +46,59 @@ export function requestApproval(req: ApprovalRequest, journalId: number, signal:
       signal.removeEventListener('abort', onAbort);
       run('UPDATE approvals SET status = ?, ended_at = ? WHERE id = ?', how, Date.now(), id);
       run('UPDATE journal SET approval = ? WHERE id = ?', how, journalId);
+      // A function that still holds the request open is let go.
+      ended.abort();
       resolve(how);
     }
     waiting.set(id, end);
     if (signal.aborted) return end('cancelled');
     signal.addEventListener('abort', onAbort);
-    runApprovalCode(id, req, addressOf(approveToken), addressOf(rejectToken));
+    if (fn) {
+      const event = { id, ...req, approve_url: addressOf(approveToken), reject_url: addressOf(rejectToken), expires_at: new Date(expires).toISOString() };
+      tellFunction(fn.id, event, ended.signal).catch((e) => {
+        // The reason may quote what the function answered, so its secrets are masked like in its output.
+        if (waiting.has(id)) run('UPDATE approvals SET function_error = ? WHERE id = ?', mask(String(e.message), functionSecrets(fn)).slice(0, 2000), id);
+      });
+    }
   });
+}
+
+// AP-4, FN-11: the request goes to the function as a CloudEvent. Its answer may decide; anything
+// else leaves the request waiting for an address.
+async function tellFunction(functionId: number, event: { id: number }, signal: AbortSignal): Promise<void> {
+  const answer = await requestFunction(functionId, {
+    method: 'POST',
+    path: '/',
+    headers: {
+      'content-type': 'application/json',
+      'ce-specversion': '1.0',
+      'ce-type': APPROVAL_EVENT,
+      'ce-source': config.publicUrl,
+      'ce-id': String(event.id),
+    },
+    body: JSON.stringify(event),
+    signal,
+  });
+  if (answer.status < 200 || answer.status >= 300) throw new Error(`The approval function answered with status ${answer.status}: ${answer.body.slice(0, 500)}`);
+  let decision: unknown;
+  try { decision = JSON.parse(answer.body).decision; } catch { return; }
+  const end = waiting.get(event.id);
+  if (decision === 'approve') end?.('approved');
+  else if (decision === 'reject') end?.('rejected');
 }
 
 // Decides through an address (AP-3). Returns the state of the request after the attempt.
 export function decide(token: string): { status: string } | undefined {
-  const row = get<{ id: number; approve_token: string; status: string }>(
-    'SELECT id, approve_token, status FROM approvals WHERE approve_token = ? OR reject_token = ?', token, token);
+  const row = get<{ id: number; approve_token: string }>('SELECT id, approve_token FROM approvals WHERE approve_token = ? OR reject_token = ?', token, token);
   if (!row) return undefined;
-  const end = waiting.get(row.id);
-  if (end) end(row.approve_token === token ? 'approved' : 'rejected');
+  waiting.get(row.id)?.(row.approve_token === token ? 'approved' : 'rejected');
   return { status: get<{ status: string }>('SELECT status FROM approvals WHERE id = ?', row.id)!.status };
+}
+
+// Decides a request by its identifier (AP-8): the same as a POST to its address.
+export function decideById(id: number, decision: 'approve' | 'reject'): { status: string } | undefined {
+  const row = get<{ approve_token: string; reject_token: string }>('SELECT approve_token, reject_token FROM approvals WHERE id = ?', id);
+  return row && decide(decision === 'approve' ? row.approve_token : row.reject_token);
 }
 
 export function approvalForToken(token: string): any {
@@ -64,57 +107,39 @@ export function approvalForToken(token: string): any {
   return { ...row, request: JSON.parse(row.request), approves: row.approve_token === token };
 }
 
-export function waitingRequests(): any[] {
-  return all(`SELECT * FROM approvals WHERE status = 'waiting' ORDER BY id DESC`).map((r) => ({
+// One of the two addresses of a waiting request. An address decides, so it is shown like a secret (AD-11).
+export function approvalAddress(id: number, decision: 'approve' | 'reject'): string | undefined {
+  const row = get<{ approve_token: string; reject_token: string }>(`SELECT approve_token, reject_token FROM approvals WHERE id = ? AND status = 'waiting'`, id);
+  return row && addressOf(decision === 'approve' ? row.approve_token : row.reject_token);
+}
+
+// AP-8: every request: the waiting ones, and the latest of the ended ones with how they ended.
+export function listApprovals(): { waiting: unknown[]; ended: unknown[] } {
+  const view = (r: any) => ({
     id: r.id,
-    created_at: r.created_at,
+    status: r.status,
     request: JSON.parse(r.request),
-    approve_url: addressOf(r.approve_token),
-    reject_url: addressOf(r.reject_token),
-    code_error: r.code_error,
-  }));
+    function: r.function,
+    function_error: r.function_error,
+    created_at: r.created_at,
+    expires_at: r.expires_at,
+    ended_at: r.ended_at,
+  });
+  // What is left to decide is shown whole; of what ended, long arguments are cut as in the journal.
+  const ended = (r: any) => {
+    const v = view(r);
+    const text = JSON.stringify(v.request.arguments);
+    if (cut(text) !== text) v.request.arguments = cut(text);
+    return v;
+  };
+  return {
+    waiting: all(`SELECT * FROM approvals WHERE status = 'waiting' ORDER BY id DESC`).map(view),
+    ended: all(`SELECT * FROM approvals WHERE status != 'waiting' ORDER BY ended_at DESC, id DESC LIMIT 100`).map(ended),
+  };
 }
 
 // AP-10: whatever was waiting when the hub stopped is cancelled.
 export function cancelLeftovers(): void {
   run(`UPDATE journal SET approval = 'cancelled' WHERE approval = 'waiting'`);
   run(`UPDATE approvals SET status = 'cancelled', ended_at = ? WHERE status = 'waiting'`, Date.now());
-}
-
-// ---------- the approval code (AP-4) ----------
-
-// `await http_request(url, method="GET", headers=None, body=None)` → {"status": int, "body": str}
-async function httpRequest(...raw: unknown[]): Promise<unknown> {
-  const [pos, kw] = kwargsOf(raw);
-  const url = String(pos[0] ?? kw.url ?? '');
-  const method = String(pos[1] ?? kw.method ?? 'GET').toUpperCase();
-  const headers: Record<string, string> = {};
-  const h = toJson(pos[2] ?? kw.headers) as Record<string, unknown> | null;
-  if (h) for (const [k, v] of Object.entries(h)) headers[k] = String(v);
-  let body = pos[3] ?? kw.body;
-  if (body !== undefined && body !== null && typeof body !== 'string') {
-    body = JSON.stringify(toJson(body));
-    headers['Content-Type'] ??= 'application/json';
-  }
-  try {
-    const res = await fetch(url, { method, headers, body: (body ?? undefined) as string | undefined });
-    return { status: res.status, body: await res.text() };
-  } catch (e: any) {
-    throw pythonError('RuntimeError', `Request to ${url} failed: ${e?.cause?.message ?? e.message}`);
-  }
-}
-
-async function runApprovalCode(id: number, req: ApprovalRequest, approveUrl: string, rejectUrl: string): Promise<void> {
-  const code = getSettings().approval_code;
-  if (!code.trim()) return;
-  const request = { id, ...req, approve_url: approveUrl, reject_url: rejectUrl };
-  const r = await runCode(code, LIMITS.approval, { request, approve_url: approveUrl, reject_url: rejectUrl }, { http_request: httpRequest });
-  if (!r.ok) {
-    run('UPDATE approvals SET code_error = ? WHERE id = ?', r.error, id);
-    return;
-  }
-  const end = waiting.get(id);
-  if (!end) return;
-  if (r.value === 'approve') end('approved');
-  else if (r.value === 'reject') end('rejected');
 }

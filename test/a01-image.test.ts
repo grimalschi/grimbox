@@ -1,34 +1,34 @@
 // A-1 Image server: mcp/time from the Docker MCP Catalog, unchanged.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startHub, mcpClient, textOf, waitFor } from './helpers.ts';
+import { startHub, mcpClient, textOf, waitFor, confirmTools } from './helpers.ts';
 
 const hub = await startHub('a01');
 after(() => hub.cleanup());
 
 test('A-1: image server from adding to a journaled call', async () => {
-  await hub.setup();
-  const server = await hub.api.post('/api/servers', { name: 'Time', kind: 'image', image: 'mcp/time' });
-  const conn = await hub.api.post('/api/connections', { name: 'time', server_id: server.id, values: {} });
+  await hub.signIn();
+  const server = await hub.op('server_create', { name: 'Time', kind: 'image', image: 'mcp/time' });
+  const conn = await hub.op('connection_create', { name: 'time', server_id: server.id, values: {} });
 
-  let detail = await hub.api.get(`/api/connections/${conn.id}`);
+  let detail = await hub.op('connection_get', { id: conn.id });
   assert.equal(detail.error, null);
   const names = detail.tools.map((t: any) => t.name).sort();
   assert.deepEqual(names, ['convert_time', 'get_current_time']);
   assert.ok(detail.tools.every((t: any) => !t.confirmed && !t.enabled && !t.available), 'tools arrive turned off');
 
-  const ep = await hub.api.post('/api/endpoints', { name: 'assistant' });
-  await hub.api.post(`/api/endpoints/${ep.id}/attachments`, { connection_id: conn.id });
-  const { key } = await hub.api.post(`/api/endpoints/${ep.id}/keys`, { label: 'Claude Code' });
+  const ep = await hub.op('endpoint_create', { name: 'assistant' });
+  await hub.op('endpoint_attach', { endpoint_id: ep.id, connection_id: conn.id });
+  const { key } = await hub.op('key_issue', { endpoint_id: ep.id, label: 'Claude Code' });
 
   // Before review the agent sees nothing.
   const early = await mcpClient(`${hub.url}/mcp/assistant`, key);
   assert.equal((await early.listTools()).tools.length, 0);
   await early.close();
 
-  await hub.api.post(`/api/connections/${conn.id}/tools/confirm`, {});
-  await hub.api.post(`/api/connections/${conn.id}/tools/enable`, { enabled: true });
-  detail = await hub.api.get(`/api/connections/${conn.id}`);
+  await confirmTools(hub, conn.id);
+  await hub.op('tool_enable', { connection_id: conn.id });
+  detail = await hub.op('connection_get', { id: conn.id });
   assert.ok(detail.tools.every((t: any) => t.available));
 
   const client = await mcpClient(`${hub.url}/mcp/assistant`, key);
@@ -39,11 +39,7 @@ test('A-1: image server from adding to a journaled call', async () => {
   assert.match(textOf(result), /Europe\/Paris/);
   await client.close();
 
-  // Without a key nothing works.
-  const res = await fetch(`${hub.url}/mcp/assistant`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-  assert.equal(res.status, 401);
-
-  const journal = await hub.api.get('/api/journal');
+  const journal = await hub.op('journal_read');
   const entry = journal.find((e: any) => e.tool === 'get_current_time');
   assert.ok(entry, 'the call is in the journal');
   assert.equal(entry.outcome, 'ok');
@@ -51,16 +47,43 @@ test('A-1: image server from adding to a journaled call', async () => {
   assert.equal(entry.key_label, 'Claude Code');
   assert.equal(entry.connection, 'time');
   assert.deepEqual(entry.arguments, { timezone: 'Europe/Paris' });
-  const keys = (await hub.api.get(`/api/endpoints/${ep.id}`)).keys;
+  const keys = (await hub.op('endpoint_get', { id: ep.id })).keys;
   assert.ok(keys[0].last_used_at, 'the key records when it was last used');
-  await waitFor('container labelled', () => hub.containers().length === 1);
 
-  // EP-6: an endpoint that is turned off refuses; EP-4: a revoked key stops working.
-  await hub.api.put(`/api/endpoints/${ep.id}`, { enabled: false });
-  await assert.rejects(mcpClient(`${hub.url}/mcp/assistant`, key), /turned off/);
-  await hub.api.put(`/api/endpoints/${ep.id}`, { enabled: true });
+  // J-1: arguments an agent made very long are recorded cut.
   const again = await mcpClient(`${hub.url}/mcp/assistant`, key);
+  await again.callTool({ name: 'time_get_current_time', arguments: { timezone: 'x'.repeat(50_000) } });
   await again.close();
-  await hub.api.del(`/api/keys/${keys[0].id}`);
-  await assert.rejects(mcpClient(`${hub.url}/mcp/assistant`, key), /401|required/);
+  const long = (await hub.op('journal_read'))[0];
+  assert.equal(typeof long.arguments, 'string');
+  assert.ok(long.arguments.length < 21_000, `kept ${long.arguments.length} characters`);
+  assert.match(long.arguments, /cut; 50\d\d\d characters in all/);
+  await waitFor('the container to be labelled as the hub\'s', () => hub.containers().length === 1);
+});
+
+test('EP-4, EP-6: no key, another endpoint\'s key, a revoked key and a turned-off endpoint are refused', async () => {
+  const ep = (await hub.op('endpoint_list')).find((e: any) => e.name === 'assistant');
+  const { id: keyId, key } = await hub.op('key_issue', { endpoint_id: ep.id, label: 'to be revoked' });
+  const post = (name: string, bearer?: string) => fetch(`${hub.url}/mcp/${name}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}) },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  });
+
+  assert.equal((await post('assistant')).status, 401, 'without a key');
+  assert.equal((await post('assistant', 'gbk_not-a-key')).status, 401, 'with a key the hub never issued');
+  const other = await hub.op('endpoint_create', { name: 'other' });
+  const otherKey = (await hub.op('key_issue', { endpoint_id: other.id, label: 'other' })).key;
+  assert.equal((await post('assistant', otherKey)).status, 401, 'with the key of another endpoint');
+  assert.equal((await post('assistant', key)).status, 200, 'with its own key');
+
+  await hub.op('endpoint_update', { id: ep.id, enabled: false });
+  const off = await post('assistant', key);
+  assert.equal(off.status, 403);
+  assert.match((await off.json()).error.message, /turned off/);
+  await hub.op('endpoint_update', { id: ep.id, enabled: true });
+  await (await mcpClient(`${hub.url}/mcp/assistant`, key)).close();
+
+  await hub.op('key_revoke', { id: keyId });
+  assert.equal((await post('assistant', key)).status, 401, 'with a revoked key');
 });

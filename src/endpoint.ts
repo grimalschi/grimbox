@@ -9,35 +9,42 @@ import { all, get, run, parseTool, isAvailable, type Tool } from './db.ts';
 import { agentSchema } from './tools.ts';
 import { callTool, CallFailure, journalStart, journalEnd, type CallContext } from './calls.ts';
 import { runCode, LIMITS, toJson, pythonError, kwargsOf } from './sandbox.ts';
+import { readJson, LARGE_BODY } from './http.ts';
 
 export type Exposed = { name: string; tool: Tool; connection: string };
 
-// Every tool of the attached connections under its endpoint name, available or not.
+// Every tool of the attached connections under its endpoint name, available or not, in the order
+// in which the hub learnt of them.
 export function allEndpointTools(endpointId: number): Exposed[] {
   const rows = all(
     `SELECT t.*, a.prefix, c.name AS connection_name FROM attachments a
      JOIN connections c ON c.id = a.connection_id
      JOIN tools t ON t.connection_id = a.connection_id
-     WHERE a.endpoint_id = ? ORDER BY a.position, t.name`, endpointId);
+     WHERE a.endpoint_id = ? ORDER BY t.id`, endpointId);
   return rows.map((r) => ({ name: r.prefix + r.name, tool: parseTool(r), connection: r.connection_name }));
 }
 
-// What agents get (EP-2): tools that pass check 1. A name taken twice keeps its first owner (EP-3).
-export function endpointTools(endpointId: number): Exposed[] {
-  const seen = new Set<string>();
-  const out: Exposed[] = [];
-  for (const e of allEndpointTools(endpointId)) {
-    if (!isAvailable(e.tool) || seen.has(e.name)) continue;
-    seen.add(e.name);
-    out.push(e);
-  }
-  return out;
+// EP-3: a name that several tools of an endpoint share belongs to the one the hub learnt of first.
+export function nameOwners(tools: Exposed[]): Map<string, Exposed> {
+  const owners = new Map<string, Exposed>();
+  for (const e of tools) if (!e.tool.missing && !owners.has(e.name)) owners.set(e.name, e);
+  return owners;
 }
 
-export function pythonName(name: string): string {
+// What agents get (EP-2): the tools that pass check 1 and own their name.
+export function endpointTools(endpointId: number): Exposed[] {
+  const tools = allEndpointTools(endpointId);
+  const owners = nameOwners(tools);
+  return tools.filter((e) => isAvailable(e.tool) && owners.get(e.name) === e);
+}
+
+// CODE-3: a character Python does not allow in a name becomes `_`.
+function pythonName(name: string): string {
   const n = name.replace(/[^A-Za-z0-9_]/g, '_');
   return /^[0-9]/.test(n) ? `_${n}` : n;
 }
+
+const EVAL_CALLS = 50;
 
 function evalCodeDefinition(tools: Exposed[]): any {
   const list = tools.map((t) => `${pythonName(t.name)}(${Object.keys(agentSchema(t.tool)?.properties ?? {}).map((p) => `${p}=...`).join(', ')})`);
@@ -47,8 +54,9 @@ function evalCodeDefinition(tools: Exposed[]): any {
       'Runs Python code in a sandbox. Every tool of this endpoint is an async function called with keyword arguments ' +
       'and awaited, for example `r = await some_tool(arg="value")`. A tool returns its structured result, else its text ' +
       '(parsed as JSON when possible). A refused or rejected call raises PermissionError, an approval nobody decided ' +
-      'raises TimeoutError, a tool error raises RuntimeError. The value of the last expression is returned together ' +
-      'with what the code printed. No network access; at most 50 tool calls; 30 seconds of running time.' +
+      'raises TimeoutError, a tool error raises RuntimeError. What the code returns with `return`, or else the value of ' +
+      'its last expression, comes back as `result`, and what it printed as `printed`. No network access; at most ' +
+      `${EVAL_CALLS} tool calls; ${LIMITS.eval.seconds} seconds of running time.` +
       (list.length ? `\n\nFunctions: ${list.join(', ')}` : ''),
     inputSchema: {
       type: 'object',
@@ -58,31 +66,37 @@ function evalCodeDefinition(tools: Exposed[]): any {
   };
 }
 
+const textOf = (r: CallToolResult) => (r.content ?? []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n');
+
 // CODE-4: what a tool returns to code.
 function valueForCode(r: CallToolResult): unknown {
   if (r.structuredContent !== undefined) return r.structuredContent;
-  const text = (r.content ?? []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n');
+  const text = textOf(r);
   try { return JSON.parse(text); } catch { return text; }
-}
-
-function errorText(r: CallToolResult): string {
-  return (r.content ?? []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n') || 'The tool reported an error.';
 }
 
 async function evalCode(ctx: CallContext, endpointId: number, code: string): Promise<CallToolResult> {
   const started = Date.now();
   const jid = journalStart(ctx, null, 'eval_code', {}, code);
-  const tools = endpointTools(endpointId);
+  try {
+    return await runEval(ctx, endpointId, code, jid, started);
+  } catch (e: any) {
+    journalEnd(jid, started, 'failed', String(e?.message ?? e));
+    throw e;
+  }
+}
+
+async function runEval(ctx: CallContext, endpointId: number, code: string, jid: number, started: number): Promise<CallToolResult> {
   let calls = 0;
   const functions: Record<string, (...a: unknown[]) => Promise<unknown>> = {};
-  for (const t of tools) {
+  for (const t of endpointTools(endpointId)) {
     functions[pythonName(t.name)] = async (...raw: unknown[]) => {
-      const [pos, kw] = kwargsOf(raw);
-      if (pos.length) throw pythonError('TypeError', `${pythonName(t.name)}() takes keyword arguments only`);
-      if (++calls > 50) throw pythonError('RuntimeError', 'eval_code may make at most 50 tool calls');
+      const [positional, keywords] = kwargsOf(raw);
+      if (positional.length) throw pythonError('TypeError', `${pythonName(t.name)}() takes keyword arguments only`);
+      if (++calls > EVAL_CALLS) throw pythonError('PermissionError', `eval_code may make at most ${EVAL_CALLS} tool calls`);
       try {
-        const r = await callTool({ ...ctx, parentId: jid }, t.tool.id, t.name, toJson(kw) as Record<string, unknown>);
-        if (r.isError) throw pythonError('RuntimeError', errorText(r));
+        const r = await callTool({ ...ctx, parentId: jid }, t.tool.id, t.name, toJson(keywords) as Record<string, unknown>);
+        if (r.isError) throw pythonError('RuntimeError', textOf(r) || 'The tool reported an error.');
         return valueForCode(r);
       } catch (e) {
         if (!(e instanceof CallFailure)) throw e;
@@ -92,7 +106,7 @@ async function evalCode(ctx: CallContext, endpointId: number, code: string): Pro
       }
     };
   }
-  const r = await runCode(code, LIMITS.eval, {}, functions);
+  const r = await runCode('eval', code, LIMITS.eval, {}, functions);
   if (r.ok) {
     const out = { result: toJson(r.value), printed: r.output };
     journalEnd(jid, started, 'ok');
@@ -104,20 +118,22 @@ async function evalCode(ctx: CallContext, endpointId: number, code: string): Pro
 
 // ---------- authentication (EP-4, EP-5) ----------
 
-function authenticate(req: http.IncomingMessage, endpointId: number): { label: string; token: string } | undefined {
+// Who calls: the label the journal shows, and what tells this caller's requests from another's.
+function authenticate(req: http.IncomingMessage, endpointId: number): { label: string; credential: string } | undefined {
   const m = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? '');
   if (!m) return undefined;
   const token = m[1];
   const key = get<{ id: number; label: string }>('SELECT id, label FROM keys WHERE key = ? AND endpoint_id = ?', token, endpointId);
   if (key) {
     run('UPDATE keys SET last_used_at = ? WHERE id = ?', Date.now(), key.id);
-    return { label: key.label, token };
+    return { label: key.label, credential: `key:${key.id}` };
   }
-  const grant = get<{ name: string }>(
-    `SELECT c.name FROM oauth_tokens t JOIN oauth_clients c ON c.client_id = t.client_id
-     WHERE t.token = ? AND t.kind = 'access' AND t.endpoint_id = ? AND t.expires_at > ?`, token, endpointId, Date.now());
-  // An agent's refreshed token keeps its session: sessions are bound to the OAuth client, not the token.
-  return grant ? { label: `OAuth: ${grant.name}`, token: `oauth:${grant.name}` } : undefined;
+  const grant = get<{ id: number; name: string }>(
+    `SELECT g.id, c.name FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id JOIN oauth_clients c ON c.client_id = g.client_id
+     WHERE t.token = ? AND t.kind = 'access' AND g.endpoint_id = ? AND t.expires_at > ?`, token, endpointId, Date.now());
+  if (!grant) return undefined;
+  run('UPDATE oauth_grants SET last_used_at = ? WHERE id = ?', Date.now(), grant.id);
+  return { label: `OAuth: ${grant.name}`, credential: `grant:${grant.id}` };
 }
 
 function jsonError(res: http.ServerResponse, status: number, message: string, headers: Record<string, string> = {}): void {
@@ -125,14 +141,26 @@ function jsonError(res: http.ServerResponse, status: number, message: string, he
   res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message }, id: null }));
 }
 
-// What each HTTP request tells the shared session handler: who calls, and when they stop waiting.
-type RequestAuth = { token: string; clientId: string; scopes: string[]; extra: { label: string; gone: AbortSignal } };
+// ---------- calls in progress (AP-7, EP-8) ----------
 
-function mcpServer(endpointId: number, endpointName: string): Server {
-  const server = new Server({ name: `grimbox ${endpointName}`, version: '1.0.0' }, { capabilities: { tools: {} } });
-  const evalOn = () => !!get<{ eval_code: number }>('SELECT eval_code FROM endpoints WHERE id = ?', endpointId)?.eval_code;
+// An endpoint keeps no session, so a cancellation arrives in another HTTP request than the call it
+// cancels. The two are matched by the caller and the identifier of the request. What tells callers
+// apart is the Mcp-Session-Id the hub hands out at initialization and never checks, so that it
+// survives a restart; two agents with the same key each get their own.
+const inProgress = new Map<string, AbortController>();
+
+const callKey = (endpointId: number, caller: string, requestId: unknown) => `${endpointId} ${caller} ${JSON.stringify(requestId)}`;
+
+const isCancellation = (m: any) => m && typeof m === 'object' && m.method === 'notifications/cancelled';
+
+// How often a waiting call tells an agent that asked for progress that it is still in progress (AP-5).
+const PROGRESS_MS = 15_000;
+
+function mcpServer(endpoint: { id: number; name: string }, who: { label: string }, caller: string, gone: AbortSignal): Server {
+  const server = new Server({ name: `grimbox ${endpoint.name}`, version: '1.0.0' }, { capabilities: { tools: {} } });
+  const evalOn = () => !!get<{ eval_code: number }>('SELECT eval_code FROM endpoints WHERE id = ?', endpoint.id)?.eval_code;
   server.setRequestHandler(ListToolsRequestSchema, async () => {
-    const offered = endpointTools(endpointId);
+    const offered = endpointTools(endpoint.id);
     const tools: any[] = offered.map((e) => {
       const d = e.tool.definition;
       const t: any = { name: e.name, inputSchema: agentSchema(e.tool) };
@@ -146,82 +174,81 @@ function mcpServer(endpointId: number, endpointName: string): Server {
     return { tools };
   });
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-    const auth = extra.authInfo as unknown as RequestAuth;
     // AP-7: the agent stops waiting by cancelling the request or by closing its HTTP request.
-    const signal = AbortSignal.any([extra.signal, auth.extra.gone]);
-    const ctx: CallContext = { endpoint: endpointName, keyLabel: auth.extra.label, signal };
-    const args = (request.params.arguments ?? {}) as Record<string, unknown>;
-    if (request.params.name === 'eval_code' && evalOn()) {
-      if (typeof args.code !== 'string') return { content: [{ type: 'text', text: "Refused: 'code' must be a string." }], isError: true };
-      return evalCode(ctx, endpointId, args.code);
-    }
-    const named = (e: Exposed) => e.name === request.params.name;
-    const target = endpointTools(endpointId).find(named) ?? allEndpointTools(endpointId).find(named);
-    if (!target) {
-      const jid = journalStart(ctx, null, request.params.name, args);
-      const msg = `Refused: there is no tool named ${request.params.name} on this endpoint.`;
-      journalEnd(jid, Date.now(), 'refused', msg);
-      return { content: [{ type: 'text', text: msg }], isError: true };
-    }
+    const cancel = new AbortController();
+    const key = callKey(endpoint.id, caller, extra.requestId);
+    inProgress.set(key, cancel);
+    const progressToken = request.params._meta?.progressToken;
+    let ticks = 0;
+    const progress = progressToken === undefined ? undefined : setInterval(() => {
+      extra.sendNotification({ method: 'notifications/progress', params: { progressToken, progress: ++ticks, message: 'The call is in progress.' } }).catch(() => {});
+    }, PROGRESS_MS);
     try {
-      return await callTool(ctx, target.tool.id, target.name, args);
-    } catch (e) {
-      if (e instanceof CallFailure) return { content: [{ type: 'text', text: e.message }], isError: true };
-      throw e;
+      const ctx: CallContext = { endpoint: endpoint.name, keyLabel: who.label, signal: AbortSignal.any([extra.signal, gone, cancel.signal]) };
+      const args = (request.params.arguments ?? {}) as Record<string, unknown>;
+      // J-1: a call the hub refuses before it reaches a tool is recorded too.
+      const refuse = (message: string): CallToolResult => {
+        journalEnd(journalStart(ctx, null, request.params.name, args), Date.now(), 'refused', message);
+        return { content: [{ type: 'text', text: message }], isError: true };
+      };
+      if (request.params.name === 'eval_code' && evalOn()) {
+        if (typeof args.code !== 'string') return refuse("Refused: 'code' must be a text.");
+        return await evalCode(ctx, endpoint.id, args.code);
+      }
+      const named = (e: Exposed) => e.name === request.params.name;
+      const target = endpointTools(endpoint.id).find(named) ?? allEndpointTools(endpoint.id).find(named);
+      if (!target) return refuse(`Refused: there is no tool named ${request.params.name} on this endpoint.`);
+      try {
+        return await callTool(ctx, target.tool.id, target.name, args);
+      } catch (e) {
+        if (e instanceof CallFailure) return { content: [{ type: 'text', text: e.message }], isError: true };
+        throw e;
+      }
+    } finally {
+      clearInterval(progress);
+      if (inProgress.get(key) === cancel) inProgress.delete(key);
     }
   });
   return server;
 }
 
-type Session = { transport: StreamableHTTPServerTransport; endpointId: number; credential: string; seen: number; active: number };
-const sessions = new Map<string, Session>();
-
-// Sessions nobody used for an hour are closed.
-setInterval(() => {
-  for (const [id, s] of sessions) {
-    if (s.active === 0 && Date.now() - s.seen > 3600_000) { sessions.delete(id); s.transport.close().catch(() => {}); }
-  }
-}, 60_000).unref();
-
-export async function handleEndpoint(req: http.IncomingMessage, res: http.ServerResponse, name: string, body: unknown): Promise<void> {
-  const ep = get<{ id: number; name: string; enabled: number }>('SELECT * FROM endpoints WHERE name = ?', name);
-  if (!ep) return jsonError(res, 404, 'There is no such endpoint.');
-  const who = authenticate(req, ep.id);
+export async function handleEndpoint(req: http.IncomingMessage, res: http.ServerResponse, name: string): Promise<void> {
+  const endpoint = get<{ id: number; name: string; enabled: number }>('SELECT * FROM endpoints WHERE name = ?', name);
+  if (!endpoint) return jsonError(res, 404, 'There is no such endpoint.');
+  const who = authenticate(req, endpoint.id);
   if (!who) {
     return jsonError(res, 401, 'A key or an OAuth access token for this endpoint is required.', {
-      'WWW-Authenticate': `Bearer resource_metadata="${config.publicUrl}/.well-known/oauth-protected-resource/mcp/${ep.name}"`,
+      'WWW-Authenticate': `Bearer resource_metadata="${config.publicUrl}/.well-known/oauth-protected-resource/mcp/${endpoint.name}"`,
     });
   }
-  if (!ep.enabled) return jsonError(res, 403, 'This endpoint is turned off.');
+  if (!endpoint.enabled) return jsonError(res, 403, 'This endpoint is turned off.');
+  // The hub pushes nothing by itself and keeps no session to end.
+  if (req.method !== 'POST') return jsonError(res, 405, 'This endpoint answers POST requests only.', { Allow: 'POST' });
+  // The request is read only now that the hub knows who sent it.
+  const body = await readJson(req, LARGE_BODY);
+  if (body === undefined) return jsonError(res, 400, 'The request is empty.');
+
+  let caller = typeof req.headers['mcp-session-id'] === 'string' ? req.headers['mcp-session-id'] : who.credential;
+  if (isInitializeRequest(body)) {
+    caller = crypto.randomUUID();
+    res.setHeader('Mcp-Session-Id', caller);
+  }
+  const messages = Array.isArray(body) ? body : [body];
+  if (messages.length && messages.every(isCancellation)) {
+    for (const m of messages) inProgress.get(callKey(endpoint.id, caller, m.params?.requestId))?.abort();
+    res.writeHead(202);
+    res.end();
+    return;
+  }
 
   const gone = new AbortController();
-  res.on('close', () => { if (!res.writableFinished) gone.abort(); });
-  const auth: RequestAuth = { token: who.token, clientId: who.label, scopes: [], extra: { label: who.label, gone: gone.signal } };
-  (req as any).auth = auth;
-
-  const sid = req.headers['mcp-session-id'];
-  let session: Session | undefined;
-  if (typeof sid === 'string') {
-    session = sessions.get(sid);
-    if (!session || session.endpointId !== ep.id || session.credential !== who.token) return jsonError(res, 404, 'Session not found.');
-  } else if (req.method === 'POST' && isInitializeRequest(body)) {
-    const transport: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: () => crypto.randomUUID(),
-      onsessioninitialized: (id) => { sessions.set(id, s); },
-      onsessionclosed: (id) => { sessions.delete(id); },
-    });
-    const s: Session = { transport, endpointId: ep.id, credential: who.token, seen: Date.now(), active: 0 };
-    session = s;
-    await mcpServer(ep.id, ep.name).connect(transport);
-  } else {
-    return jsonError(res, 400, 'Start with an initialize request, or send the Mcp-Session-Id header.');
-  }
-  session.seen = Date.now();
-  session.active++;
-  try {
-    await session.transport.handleRequest(req, res, body);
-  } finally {
-    session.active--;
-    session.seen = Date.now();
-  }
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  const server = mcpServer(endpoint, who, caller, gone.signal);
+  res.on('close', () => {
+    if (!res.writableFinished) gone.abort();
+    transport.close().catch(() => {});
+    server.close().catch(() => {});
+  });
+  await server.connect(transport);
+  await transport.handleRequest(req, res, body);
 }

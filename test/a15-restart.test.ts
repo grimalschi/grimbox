@@ -1,53 +1,74 @@
 // A-15 Restart: configuration survives; no container of the earlier run is left behind.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startHub, mcpClient, setupNotes, textOf, toolId, waitFor } from './helpers.ts';
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+import { startHub, mcpClient, setupNotes, setupFunction, setRules, textOf, waitFor, ROOT } from './helpers.ts';
 
 const hub = await startHub('a15');
 after(() => hub.cleanup());
 
 test('A-15: after an abrupt stop and a start, everything is there and leftovers are removed', async () => {
-  await hub.setup();
+  await hub.signIn();
   const s = await setupNotes(hub);
-  const id = await toolId(hub, s.connectionId, 'send_message');
-  await hub.api.put(`/api/tools/${id}/rules`, { rate_count: 30, rate_period_s: 3600, approval: true });
-  await hub.api.put('/api/settings', { journal_days: 30, approval_wait_s: 600 });
+  await setRules(hub, s.connectionId, 'send_message', { rate_count: 30, rate_period_s: 3600, approval: true });
+  await hub.op('settings_update', { journal_days: 30, approval_wait_s: 600 });
+  const fn = await setupFunction(hub, 'kept');
+  assert.equal((await (await fetch(`${hub.url}/fn/kept/`)).json()).count, 1);
 
-  let client = await mcpClient(s.endpointUrl, s.key);
+  const client = await mcpClient(s.endpointUrl, s.key);
   await client.callTool({ name: 'notes_add_note', arguments: { text: 'before restart' } });
   const pending = client.callTool({ name: 'notes_send_message', arguments: { channel: 'a', text: 'b' } }).catch((e) => e);
-  await waitFor('a waiting request', async () => (await hub.api.get('/api/approvals')).length === 1);
-  assert.equal(hub.containers().length, 1);
+  await waitFor('a waiting request', async () => (await hub.op('approval_list')).waiting.length === 1);
+  assert.equal(hub.containers().length, 2, 'the server and the function run');
 
   await hub.kill(); // nothing gets cleaned up
   void pending;
-  assert.equal(hub.containers().length, 1, 'the container outlived the hub');
+  assert.equal(hub.containers().length, 2, 'the containers outlived the hub');
 
   await hub.start();
-  assert.match(hub.output(), /removed 1 container\(s\) left from an earlier run/);
+  assert.match(hub.output(), /removed 2 container\(s\) left from an earlier run/);
   assert.equal(hub.containers().length, 0, 'no container from the earlier run');
 
-  await hub.setup(); // signs in with the same password
-  const conn = await hub.api.get(`/api/connections/${s.connectionId}`);
+  // AD-3: the sessions of the web interface end with the hub; the admin signs in again.
+  await assert.rejects(hub.op('endpoint_list'), /401/);
+  await hub.signIn();
+  const conn = await hub.op('connection_get', { id: s.connectionId });
   const tool = conn.tools.find((t: any) => t.name === 'send_message');
   assert.equal(tool.approval, true);
   assert.equal(tool.rate_count, 30);
   assert.ok(conn.tools.every((t: any) => t.available));
-  const settings = await hub.api.get('/api/settings');
-  assert.equal(settings.journal_days, 30);
-  assert.equal((await hub.api.get('/api/approvals')).length, 0, 'waiting requests were cancelled (AP-10)');
-  const journal = await hub.api.get('/api/journal?q=send_message');
-  assert.equal(journal[0].approval, 'cancelled');
+  assert.equal((await hub.op('settings_get')).journal_days, 30);
+  const approvals = await hub.op('approval_list');
+  assert.equal(approvals.waiting.length, 0, 'waiting requests were cancelled (AP-10)');
+  assert.equal(approvals.ended[0].status, 'cancelled');
+  assert.equal((await hub.op('journal_read', { q: 'send_message' }))[0].approval, 'cancelled');
+  assert.equal((await hub.op('function_get', { id: fn })).state, 'asleep');
 
-  client = await mcpClient(s.endpointUrl, s.key);
+  // EP-8: the agent keeps working with the same address and key, without being set up again.
   const r = await client.callTool({ name: 'notes_add_note', arguments: { text: 'after restart' } });
   assert.ok(!r.isError, textOf(r));
-  assert.equal(hub.containers().length, 1);
+  assert.equal((await (await fetch(`${hub.url}/fn/kept/`)).json()).count, 2, 'the function kept its data');
+  assert.equal(hub.containers().length, 2);
+  await client.close();
 
-  // A graceful stop stops the servers the hub started.
+  // RUN-7: a graceful stop stops the containers the hub started.
   await hub.stop();
-  assert.equal(hub.containers().length, 0, 'stopping the hub stops its servers');
+  assert.equal(hub.containers().length, 0, 'stopping the hub stops its containers');
   await hub.start();
-  await hub.setup();
-  assert.equal((await hub.api.get('/api/endpoints')).length, 1);
+  await hub.signIn();
+  assert.deepEqual((await hub.op('endpoint_list')).map((e: any) => e.name), ['admin', 'main']);
+});
+
+test('AD-3: the password is a deployment parameter; the hub started with another one takes only that', async () => {
+  await hub.stop();
+  await hub.start('another-password');
+  await assert.rejects(hub.op('endpoint_list'), /401/, 'the session opened with the old password is over');
+  await assert.rejects(hub.signIn('test-password'), /401/);
+  await hub.signIn();
+  assert.equal((await hub.op('endpoint_list')).length, 2);
+
+  const without = spawnSync(process.execPath, [path.join(ROOT, 'src/main.ts')], { env: { ...process.env, GRIMBOX_ADMIN_PASSWORD: '' }, encoding: 'utf8' });
+  assert.equal(without.status, 1, 'the hub does not start without a password');
+  assert.match(without.stderr, /GRIMBOX_ADMIN_PASSWORD/);
 });

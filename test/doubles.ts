@@ -71,6 +71,34 @@ export async function startKeyServer(port: number, apiKey: string): Promise<{ ur
   return { url: `http://127.0.0.1:${port}/mcp`, close: () => { server.closeAllConnections(); server.close(); }, seenKeys };
 }
 
+// A remote server that keeps sessions and can lose them, as a server that was restarted does.
+export async function startSessionServer(port: number): Promise<{ url: string; close: () => void; forgetSessions: () => void }> {
+  const sessions = new Map<string, StreamableHTTPServerTransport>();
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const text = Buffer.concat(chunks).toString();
+    const sid = req.headers['mcp-session-id'];
+    let transport = typeof sid === 'string' ? sessions.get(sid) : undefined;
+    if (typeof sid === 'string' && !transport) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32001, message: 'Session not found' }, id: null }));
+      return;
+    }
+    if (!transport) {
+      const created: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: () => crypto.randomUUID(),
+        onsessioninitialized: (id) => { sessions.set(id, created); },
+      });
+      transport = created;
+      await mcpServer().connect(created);
+    }
+    await transport.handleRequest(req, res, text ? JSON.parse(text) : undefined);
+  });
+  await listen(server, port);
+  return { url: `http://127.0.0.1:${port}/mcp`, close: () => { server.closeAllConnections(); server.close(); }, forgetSessions: () => sessions.clear() };
+}
+
 // A remote server protected by OAuth. `autoApprove` skips the consent page (for tests).
 export async function startOAuthServer(port: number, opts: { accessTtlS: number; autoApprove?: boolean }) {
   const base = `http://127.0.0.1:${port}`;

@@ -1,11 +1,15 @@
 // Every tool call, from an agent or from code, passes the checks of R-1 and is journaled (J-1).
-import { Ajv } from 'ajv';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { get, run, parseTool, isAvailable, getConnection, type Tool } from './db.ts';
+import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
+import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { get, run, parseTool, isAvailable, type Tool } from './db.ts';
 import { fixedValues } from './tools.ts';
-import { runner, StartError } from './runtime.ts';
+import { runners, scrub, StartError } from './runtime.ts';
 import { runCode, LIMITS } from './sandbox.ts';
 import { requestApproval } from './approvals.ts';
+import { callHubTool, shownArguments } from './hub-connection.ts';
+import { validatorOf, describeErrors } from './schema.ts';
+import { cut } from './mask.ts';
 
 export type CallContext = {
   endpoint: string;
@@ -14,26 +18,16 @@ export type CallContext = {
   signal: AbortSignal;
 };
 
-// What the agent receives when a call does not go through. `kind` is also the journal outcome.
+// What the agent receives when a call does not go through. `kind` is also the journal outcome;
+// `detail` is what the journal keeps when that is more than the agent is told.
 export class CallFailure extends Error {
   kind: 'refused' | 'rejected' | 'timed out' | 'cancelled' | 'failed';
-  constructor(kind: CallFailure['kind'], message: string) {
+  detail?: string;
+  constructor(kind: CallFailure['kind'], message: string, detail?: string) {
     super(message);
     this.kind = kind;
+    this.detail = detail;
   }
-}
-
-const ajv = new Ajv({ allErrors: true, strict: false });
-
-function describeSchemaErrors(errors: any[]): string {
-  return errors.map((e) => {
-    const where = e.instancePath ? `'${e.instancePath.slice(1).replace(/\//g, '.')}'` : 'the arguments';
-    let msg = `${where} ${e.message}`;
-    if (e.keyword === 'additionalProperties') msg = `'${e.params.additionalProperty}' is not allowed`;
-    if (e.keyword === 'enum') msg += `: ${e.params.allowedValues.map((v: unknown) => JSON.stringify(v)).join(', ')}`;
-    if (e.keyword === 'const') msg += ` ${JSON.stringify(e.params.allowedValue)}`;
-    return msg;
-  }).join('; ');
 }
 
 export function periodText(seconds: number): string {
@@ -53,20 +47,17 @@ async function check(tool: Tool, label: string, args: Record<string, unknown>): 
     const fixed = fixedValues(tool.rule_schema);
     for (const [k, v] of Object.entries(fixed)) {
       if (k in args && JSON.stringify(args[k]) !== JSON.stringify(v)) {
-        throw new CallFailure('refused', `Refused: '${k}' is fixed to ${JSON.stringify(v)} and cannot be changed.`);
+        throw new CallFailure('refused', `Refused: '${k}' has a fixed value and cannot be set.`);
       }
     }
     args = { ...args, ...fixed };
-    let validate;
-    try { validate = ajv.compile(tool.rule_schema); } catch (e: any) {
-      throw new CallFailure('refused', `Refused: the restriction of ${label} is not a valid schema.`);
-    }
+    const validate = validatorOf(tool.rule_schema);
     if (!validate(args)) {
-      throw new CallFailure('refused', `Refused: the arguments are outside what is allowed for ${label}: ${describeSchemaErrors(validate.errors ?? [])}.`);
+      throw new CallFailure('refused', `Refused: the arguments are outside what is allowed for ${label}: ${describeErrors(validate.errors)}.`);
     }
   }
   if (tool.rule_code?.trim()) {
-    const r = await runCode(tool.rule_code, LIMITS.restriction, { tool: tool.name, arguments: args });
+    const r = await runCode('restriction', tool.rule_code, LIMITS.restriction, { tool: tool.name, arguments: args });
     if (!r.ok) throw new CallFailure('refused', `Refused: the restriction code of ${label} failed (${r.error}).`);
     if (r.value === null || r.value === undefined || r.value === true) { /* allowed */ }
     else if (typeof r.value === 'string') throw new CallFailure('refused', r.value);
@@ -87,66 +78,93 @@ async function check(tool: Tool, label: string, args: Record<string, unknown>): 
   return args;
 }
 
+// The arguments as the journal keeps them (J-1): whole, or cut when an agent sent very long ones.
+function kept(args: unknown): string {
+  const text = JSON.stringify(args ?? {});
+  const short = cut(text);
+  return short === text ? text : JSON.stringify(short);
+}
+
 export function journalStart(ctx: CallContext, connection: string | null, tool: string, args: unknown, code?: string): number {
   return run(
     `INSERT INTO journal (at, parent_id, endpoint, key_label, connection, tool, arguments, code, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running')`,
-    Date.now(), ctx.parentId ?? null, ctx.endpoint, ctx.keyLabel, connection, tool, JSON.stringify(args ?? {}), code ?? null,
+    Date.now(), ctx.parentId ?? null, ctx.endpoint, ctx.keyLabel, connection, tool, kept(args), code === undefined ? null : cut(code),
   ).id;
 }
 
 export function journalEnd(id: number, started: number, outcome: string, reason?: string, args?: unknown): void {
   run(
     `UPDATE journal SET outcome = ?, reason = ?, duration_ms = ?, arguments = COALESCE(?, arguments) WHERE id = ?`,
-    outcome, reason ?? null, Date.now() - started, args === undefined ? null : JSON.stringify(args), id,
+    outcome, reason === undefined ? null : cut(reason), Date.now() - started, args === undefined ? null : kept(args), id,
   );
 }
 
+const cancelled = () => new CallFailure('cancelled', 'Cancelled: the caller stopped waiting.');
+
+// Passes a call that went through the checks to the server of its connection.
+async function callServer(tool: Tool, label: string, args: Record<string, unknown>, signal: AbortSignal): Promise<CallToolResult> {
+  const server = runners.of(tool.connection_id);
+  try {
+    return await server.use((client) => {
+      // Starting the server reads its tools again (TL-1): a definition that changed just now is not called (TL-5, TL-6).
+      const current = get('SELECT * FROM tools WHERE id = ?', tool.id);
+      if (!current || !isAvailable(parseTool(current))) {
+        throw new CallFailure('refused', `Refused: ${label} is not available: its server now reports a definition the admin has not confirmed.`);
+      }
+      return client.callTool({ name: tool.name, arguments: args }, undefined, { signal, timeout: 3_600_000 }) as Promise<CallToolResult>;
+    });
+  } catch (e: any) {
+    if (e instanceof CallFailure) throw e;
+    if (signal.aborted) throw cancelled();
+    if (e instanceof StartError) {
+      throw new CallFailure('failed', `Failed: the server of ${label} could not be started. The admin can see why on the connection's page.`, e.message);
+    }
+    if (e instanceof UnauthorizedError) {
+      // OA-4: access could not be renewed; the connection asks for sign-in again.
+      const reason = 'Access to the remote server could not be renewed. The admin has to sign in again on the connection page.';
+      run('UPDATE connections SET error = ? WHERE id = ?', reason, tool.connection_id);
+      await server.stop();
+      throw new CallFailure('failed', `Failed: ${reason}`);
+    }
+    // TL-1: a remote server that no longer knows the session says so with status 404; the next call opens a new one.
+    if (e instanceof StreamableHTTPError && e.code === 404) await server.stop();
+    throw new CallFailure('failed', `Failed: the server of ${label} reported an error: ${scrub(String(e?.message ?? e), tool.connection_id)}`);
+  }
+}
+
 // Calls `toolId` as `label` (its name on the endpoint). Throws CallFailure; a tool error is a result with isError.
-export async function callTool(ctx: CallContext, toolId: number, label: string, args: Record<string, unknown>): Promise<CallToolResult> {
+export async function callTool(ctx: CallContext, toolId: number, label: string, given: Record<string, unknown>): Promise<CallToolResult> {
   const started = Date.now();
-  const row = get('SELECT t.*, c.name AS connection_name FROM tools t JOIN connections c ON c.id = t.connection_id WHERE t.id = ?', toolId);
+  const row = get(
+    `SELECT t.*, c.name AS connection_name, c.server_id, c.approval_function_id
+     FROM tools t JOIN connections c ON c.id = t.connection_id WHERE t.id = ?`, toolId);
   const tool = parseTool(row);
-  const connectionName: string = row.connection_name;
-  const jid = journalStart(ctx, connectionName, tool.name, args);
+  // A tool of the hub itself is an operation (AD-9). The journal and an approval request show its
+  // arguments with secret values masked (CON-2).
+  const own = row.server_id === null;
+  const shown = (a: Record<string, unknown>) => (own ? shownArguments(tool.name, a) : a);
+  const jid = journalStart(ctx, row.connection_name, tool.name, shown(given));
+  let args = given;
   try {
     if (!isAvailable(tool)) throw new CallFailure('refused', `Refused: ${label} is not available.`);
-    args = await check(tool, label, args);
+    args = await check(tool, label, given);
     if (tool.approval) {
-      run('UPDATE journal SET arguments = ? WHERE id = ?', JSON.stringify(args), jid);
-      const how = await requestApproval({ endpoint: ctx.endpoint, key: ctx.keyLabel, connection: connectionName, tool: tool.name, arguments: args }, jid, ctx.signal);
+      run('UPDATE journal SET arguments = ? WHERE id = ?', kept(shown(args)), jid);
+      const how = await requestApproval(
+        { endpoint: ctx.endpoint, key: ctx.keyLabel, connection: row.connection_name, tool: tool.name, arguments: shown(args) },
+        row.approval_function_id, jid, ctx.signal);
       if (how === 'rejected') throw new CallFailure('rejected', `Rejected: the call of ${label} was not approved.`);
       if (how === 'timed out') throw new CallFailure('timed out', `Timed out: nobody approved the call of ${label} in time.`);
-      if (how === 'cancelled') throw new CallFailure('cancelled', 'Cancelled: the caller stopped waiting.');
+      if (how === 'cancelled') throw cancelled();
     }
-    if (ctx.signal.aborted) throw new CallFailure('cancelled', 'Cancelled: the caller stopped waiting.');
-    let result: CallToolResult;
-    try {
-      result = await runner(tool.connection_id).use((client) =>
-        client.callTool({ name: tool.name, arguments: args }, undefined, { signal: ctx.signal, timeout: 3_600_000, resetTimeoutOnProgress: true }) as Promise<CallToolResult>);
-    } catch (e: any) {
-      if (ctx.signal.aborted) throw new CallFailure('cancelled', 'Cancelled: the caller stopped waiting.');
-      if (e instanceof StartError) {
-        journalEnd(jid, started, 'failed', e.message, args);
-        throw new CallFailure('failed', `Failed: the server of ${label} could not be started. The admin can see why on the connection's page.`);
-      }
-      if (getConnection(tool.connection_id)?.oauth.authorization_url) {
-        // OA-4: access could not be renewed; the connection now asks for sign-in again.
-        const reason = 'Access to the remote server could not be renewed. The admin has to sign in again on the connection page.';
-        run('UPDATE connections SET error = ? WHERE id = ?', reason, tool.connection_id);
-        await runner(tool.connection_id).stop();
-        journalEnd(jid, started, 'failed', reason, args);
-        throw new CallFailure('failed', `Failed: ${reason}`);
-      }
-      journalEnd(jid, started, 'failed', String(e?.message ?? e), args);
-      throw new CallFailure('failed', `Failed: the server of ${label} reported an error: ${e?.message ?? e}`);
-    }
+    if (ctx.signal.aborted) throw cancelled();
+    const result = own ? await callHubTool(tool.name, args) : await callServer(tool, label, args, ctx.signal);
     const text = result.isError ? (result.content ?? []).map((c: any) => (c.type === 'text' ? c.text : '')).join('\n').slice(0, 2000) : undefined;
-    journalEnd(jid, started, result.isError ? 'tool error' : 'ok', text, args);
+    journalEnd(jid, started, result.isError ? 'tool error' : 'ok', text, shown(args));
     return result;
   } catch (e: any) {
-    const f = e instanceof CallFailure ? e : new CallFailure('failed', `Failed: ${e?.message ?? e}`);
-    const current = get<{ outcome: string }>('SELECT outcome FROM journal WHERE id = ?', jid);
-    if (current?.outcome === 'running') journalEnd(jid, started, f.kind, f.message, args);
-    throw f;
+    const failure = e instanceof CallFailure ? e : new CallFailure('failed', `Failed: ${e?.message ?? e}`);
+    journalEnd(jid, started, failure.kind, failure.detail ?? failure.message, shown(args));
+    throw failure;
   }
 }

@@ -1,5 +1,5 @@
 // The journal: every call, with filters; a row opens its details (J-1 to J-4).
-import { html, useState, useEffect, api, useLoad, PageHead, LoadError, Badge, when, duration, Loading } from './lib.js';
+import { html, useState, useEffect, op, useLoad, PageHead, LoadError, Badge, when, duration, Loading } from './lib.js';
 
 const OUTCOMES = [
   ['', 'All outcomes'], ['ok', 'Succeeded'], ['not ok', 'Not succeeded'], ['refused', 'Refused'], ['tool error', 'Tool error'],
@@ -21,7 +21,7 @@ function Approval({ e }) {
 }
 
 function Detail({ id }) {
-  const { data: d, error } = useLoad(() => api('GET', `/api/journal/${id}`), [id]);
+  const { data: d, error } = useLoad(() => op('journal_get', { id }), [id]);
   if (error) return html`<${LoadError} error=${error} />`;
   if (!d) return html`<${Loading} />`;
   return html`<div style="padding-top:12px">
@@ -32,7 +32,6 @@ function Detail({ id }) {
       <dt>Outcome</dt><dd><${Outcome} e=${d} /> ${d.duration_ms !== null ? html`<span class="muted">in ${duration(d.duration_ms)}</span>` : ''}</dd>
       ${d.reason && html`<dt>Reason</dt><dd style="white-space:pre-wrap">${d.reason}</dd>`}
       ${d.approval && html`<dt>Approval</dt><dd><${Approval} e=${d} /></dd>`}
-      ${d.approval_detail?.code_error && html`<dt>Approval code</dt><dd style="color:var(--red)">${d.approval_detail.code_error}</dd>`}
     </dl>
     ${d.code ? html`<div class="label" style="margin-top:12px">Code</div><pre class="code">${d.code}</pre>`
       : html`<div class="label" style="margin-top:12px">Arguments</div><pre class="code light">${JSON.stringify(d.arguments, null, 2)}</pre>`}
@@ -52,14 +51,14 @@ export function JournalPage() {
   const [more, setMore] = useState(false);
   const [open, setOpen] = useState(null);
   const [error, setError] = useState('');
-  const { data: endpoints } = useLoad(() => api('GET', '/api/endpoints'));
+  const { data: endpoints } = useLoad(() => op('endpoint_list'));
   const query = (before) => {
-    const p = new URLSearchParams({ limit: '50' });
-    if (q) p.set('q', q);
-    if (endpoint) p.set('endpoint', endpoint);
-    if (outcome) p.set('outcome', outcome);
-    if (before) p.set('before', before);
-    return api('GET', `/api/journal?${p}`);
+    const input = { limit: 50 };
+    if (q) input.q = q;
+    if (endpoint) input.endpoint = endpoint;
+    if (outcome) input.outcome = outcome;
+    if (before) input.before = before;
+    return op('journal_read', input);
   };
   const load = () => query().then((r) => { setRows(r); setMore(r.length === 50); setError(''); }).catch((e) => setError(e.message));
   useEffect(() => { const t = setTimeout(load, 200); return () => clearTimeout(t); }, [q, endpoint, outcome]);

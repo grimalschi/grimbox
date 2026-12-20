@@ -1,21 +1,32 @@
 // All code runs as Python in Monty (CODE-1, CODE-2).
 import { Monty, CollectString, MontyError } from '@pydantic/monty';
 
-let pool: Monty | undefined;
+// The two uses of code (CODE-1). Each has its own workers: a run of eval_code keeps its worker
+// while it waits for a tool or an approval, and must not be able to hold up the restrictions.
+type Use = 'restriction' | 'eval';
+const WORKERS: Record<Use, number> = { restriction: 4, eval: 8 };
+// How long a run waits for a free worker before it is refused, in seconds.
+const WORKER_WAIT_S = 30;
+const pools = new Map<Use, Promise<Monty>>();
 
-async function getPool(): Promise<Monty> {
-  pool ??= await Monty.create({ maxProcesses: 8 });
+function poolOf(use: Use): Promise<Monty> {
+  let pool = pools.get(use);
+  if (!pool) {
+    pool = Monty.create({ maxProcesses: WORKERS[use], checkoutTimeout: WORKER_WAIT_S });
+    pools.set(use, pool);
+    // A sandbox that could not start is tried again by the next run.
+    pool.catch(() => pools.delete(use));
+  }
   return pool;
 }
 
 export async function closeSandbox(): Promise<void> {
-  await pool?.close();
-  pool = undefined;
+  for (const pool of pools.values()) await (await pool).close();
+  pools.clear();
 }
 
 export const LIMITS = {
   restriction: { seconds: 2, memory: 32 * 1024 * 1024 },
-  approval: { seconds: 30, memory: 64 * 1024 * 1024 },
   eval: { seconds: 30, memory: 128 * 1024 * 1024 },
 };
 
@@ -28,15 +39,22 @@ export function pythonError(type: 'PermissionError' | 'TimeoutError' | 'RuntimeE
   return e;
 }
 
-// Runs code with the given limits. Time spent inside host functions does not count (CODE-2).
+// Runs code with the given limits. Time spent inside host functions does not count (CODE-2);
+// time the code sleeps does.
 export async function runCode(
+  use: Use,
   code: string,
   limits: { seconds: number; memory: number },
   inputs: Record<string, unknown>,
   functions: Record<string, (...args: any[]) => unknown> = {},
 ): Promise<CodeResult> {
-  const p = await getPool();
-  const session = await p.checkout({ limits: { maxFeedDurationSecs: limits.seconds, maxMemory: limits.memory } });
+  let session;
+  try {
+    const pool = await poolOf(use);
+    session = await pool.checkout({ limits: { maxFeedDurationSecs: limits.seconds, maxTotalSleepSecs: limits.seconds, maxMemory: limits.memory } });
+  } catch (e: any) {
+    return { ok: false, error: `The sandbox is not available: ${e?.message ?? e}`, output: '' };
+  }
   const out = new CollectString(1024 * 1024);
   try {
     const value = await session.feedRun(code, { inputs, externalLookup: functions, printCallback: out });

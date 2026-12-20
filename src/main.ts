@@ -1,20 +1,23 @@
-// The hub: one HTTP server for the web interface, the API, endpoints, OAuth and approval addresses.
+// The hub: one HTTP server for the web interface, the API, endpoints, functions, OAuth and approval addresses.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { auth as oauthFlow } from '@modelcontextprotocol/sdk/client/auth.js';
 import { config } from './config.ts';
-import { run, getConnection, getServer } from './db.ts';
-import { handleApi, pruneJournal } from './api.ts';
+import { run, tx, getConnection, getServer, getSettings } from './db.ts';
+import { handleApi } from './api.ts';
 import { handleEndpoint } from './endpoint.ts';
+import { handleFunctionRequest, functionRunners } from './functions.ts';
 import * as oauthServer from './oauth-server.ts';
 import { oauthProvider, connectionForState, CALLBACK_PATH } from './oauth-client.ts';
 import { approvalForToken, cancelLeftovers, decide } from './approvals.ts';
-import { removeLeftovers, runner, stopAll, fieldValues, substitute } from './runtime.ts';
+import { runners, fieldValues, substitute } from './runtime.ts';
+import { locateHub, removeLeftovers } from './containers.ts';
+import { prepareHubConnection } from './hub-connection.ts';
 import { closeSandbox } from './sandbox.ts';
-import { handleTerminalUpgrade } from './terminal.ts';
 import { esc, page } from './html.ts';
+import { HttpError, readJson, readForm, sendJson as json, sendHtml as html, SMALL_BODY } from './http.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const webDir = path.join(root, 'web');
@@ -49,31 +52,6 @@ function sendFile(res: http.ServerResponse, file: string): void {
   });
 }
 
-async function readBody(req: http.IncomingMessage): Promise<any> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const c of req) {
-    size += c.length;
-    if (size > 10 * 1024 * 1024) throw new Error('Request body is too large.');
-    chunks.push(c);
-  }
-  const text = Buffer.concat(chunks).toString('utf8');
-  if (!text) return undefined;
-  try { return JSON.parse(text); } catch { /* not JSON */ }
-  if ((req.headers['content-type'] ?? '').includes('application/x-www-form-urlencoded')) return Object.fromEntries(new URLSearchParams(text));
-  return undefined;
-}
-
-function html(res: http.ServerResponse, status: number, body: string): void {
-  res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-  res.end(body);
-}
-
-function json(res: http.ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-  res.end(JSON.stringify(body));
-}
-
 // ---------- approval addresses (AP-2, AP-3) ----------
 
 function approvalPage(token: string, justDecided = false): string | undefined {
@@ -95,6 +73,7 @@ function approvalPage(token: string, justDecided = false): string | undefined {
 <form method="post"><div class="row-actions"><button class="btn ${a.approves ? 'primary' : 'danger'}" type="submit">${verb}</button></div></form>`);
 }
 
+// A POST decides; a GET, which is what a browser or a link previewer sends, shows the request and a button.
 async function handleApproval(req: http.IncomingMessage, res: http.ServerResponse, token: string): Promise<void> {
   if (req.method === 'GET') {
     const body = approvalPage(token);
@@ -118,64 +97,93 @@ async function handleOAuthCallback(res: http.ServerResponse, url: URL): Promise<
   try {
     if (error || !code) throw new Error(url.searchParams.get('error_description') ?? error ?? 'No code was returned.');
     const conn = getConnection(id)!;
-    const server = getServer(conn.server_id)!;
-    await oauthFlow(oauthProvider(id), { serverUrl: substitute(server.url, fieldValues(server, conn)), authorizationCode: code });
-    run(`UPDATE connections SET oauth = json_remove(oauth, '$.state', '$.verifier') WHERE id = ?`, id);
+    const server = getServer(conn.server_id!)!;
+    await oauthFlow(oauthProvider(id, { signIn: true }), { serverUrl: substitute(server.url, fieldValues(server, conn)), authorizationCode: code });
   } catch (e: any) {
     return html(res, 400, page('Sign-in', `<h1>Sign-in failed</h1><p class="error-box">${esc(e.message)}</p><p><a href="/#/connections/${id}">Back to the connection</a></p>`));
   }
-  await runner(id).stop();
-  try { await runner(id).start(); } catch { /* shown on the connection page */ }
+  // The server is reached with the new access from now on.
+  await runners.of(id).stop();
+  await runners.of(id).start().catch(() => { /* shown on the connection page */ });
   res.writeHead(302, { Location: `/#/connections/${id}` });
   res.end();
 }
 
 // ---------- the server ----------
 
+// A name taken from an address; one that is not valid matches nothing.
+function named(part: string): string {
+  try { return decodeURIComponent(part); } catch { return ''; }
+}
+
 async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-  const url = new URL(req.url ?? '/', 'http://hub');
-  const p = url.pathname;
+  const target = req.url ?? '/';
   let m: RegExpExecArray | null;
 
-  if ((m = /^\/mcp\/([^/]+)\/?$/.exec(p))) return handleEndpoint(req, res, decodeURIComponent(m[1]), await readBody(req));
-  if (p.startsWith('/api/')) return handleApi(req, res, url, req.method === 'GET' ? undefined : await readBody(req));
+  // A function receives its request as it is, without the name in the path (FN-4).
+  if ((m = /^\/fn\/([^/?#]+)([^#]*)/.exec(target))) {
+    return handleFunctionRequest(req, res, named(m[1]), m[2].startsWith('/') ? m[2] : `/${m[2]}`);
+  }
+
+  let url: URL;
+  try { url = new URL(target, 'http://hub'); } catch { throw new HttpError(400, 'The address of the request is not valid.'); }
+  const p = url.pathname;
+  if ((m = /^\/mcp\/([^/]+)\/?$/.exec(p))) return handleEndpoint(req, res, named(m[1]));
+  if (p.startsWith('/api/')) return handleApi(req, res, p.slice('/api/'.length));
   if ((m = /^\/approval\/([A-Za-z0-9_-]+)$/.exec(p))) return handleApproval(req, res, m[1]);
 
-  if ((m = /^\/\.well-known\/oauth-protected-resource\/mcp\/([^/]+)$/.exec(p))) return json(res, 200, oauthServer.protectedResourceMetadata(decodeURIComponent(m[1])));
+  if ((m = /^\/\.well-known\/oauth-protected-resource\/mcp\/([^/]+)$/.exec(p))) return json(res, 200, oauthServer.protectedResourceMetadata(named(m[1])));
   if (p === '/.well-known/oauth-authorization-server') return json(res, 200, oauthServer.authorizationServerMetadata());
-  if (p === '/oauth/register' && req.method === 'POST') return oauthServer.register(res, await readBody(req));
+  if (p === '/oauth/register' && req.method === 'POST') return oauthServer.register(res, await readJson(req, SMALL_BODY));
   if (p === '/oauth/authorize' && req.method === 'GET') return oauthServer.authorizeGet(res, Object.fromEntries(url.searchParams));
-  if (p === '/oauth/authorize' && req.method === 'POST') return oauthServer.authorizePost(res, (await readBody(req)) ?? {});
-  if (p === '/oauth/token' && req.method === 'POST') return oauthServer.token(res, (await readBody(req)) ?? {});
+  if (p === '/oauth/authorize' && req.method === 'POST') return oauthServer.authorizePost(res, await readForm(req));
+  if (p === '/oauth/token' && req.method === 'POST') return oauthServer.token(res, await readForm(req));
   if (p === CALLBACK_PATH) return handleOAuthCallback(res, url);
 
   if (p === '/' || p === '/index.html') return sendFile(res, path.join(webDir, 'index.html'));
   if ((m = /^\/ui\/([A-Za-z0-9_-]+\.(?:js|css|svg))$/.exec(p))) return sendFile(res, path.join(webDir, m[1]));
-  if ((m = /^\/vendor\/([A-Za-z0-9.-]+)$/.exec(p)) && VENDOR[m[1]]) return sendFile(res, path.join(modules, VENDOR[m[1]]));
-  res.writeHead(404, { 'Content-Type': 'text/plain' });
-  res.end('Not found');
+  if ((m = /^\/vendor\/([A-Za-z0-9.-]+)$/.exec(p)) && Object.hasOwn(VENDOR, m[1])) return sendFile(res, path.join(modules, VENDOR[m[1]]));
+  throw new HttpError(404, 'Not found');
 }
 
 const server = http.createServer((req, res) => {
   handle(req, res).catch((e) => {
-    console.error(e);
-    if (!res.headersSent) { res.writeHead(500, { 'Content-Type': 'text/plain' }); res.end('Internal error'); }
+    if (!(e instanceof HttpError)) console.error(e);
+    if (res.headersSent) { res.destroy(); return; }
+    res.writeHead(e instanceof HttpError ? e.status : 500, { 'Content-Type': 'text/plain' });
+    res.end(e instanceof HttpError ? e.message : 'Internal error');
   });
 });
 
-server.on('upgrade', (req, socket, head) => {
-  const m = /^\/api\/connections\/(\d+)\/terminal$/.exec(new URL(req.url ?? '/', 'http://hub').pathname);
-  if (!m) { socket.destroy(); return; }
-  handleTerminalUpgrade(req, socket, head, Number(m[1]));
-});
+// One request or one server that misbehaves must not take the hub down with everything agents rely on.
+process.on('uncaughtException', (e) => console.error('An error nothing handled:', e));
+process.on('unhandledRejection', (e) => console.error('A failure nothing handled:', e));
 
-// Start: clean up what an earlier run left behind (RUN-7, AP-10).
+// J-5: entries older than the retention are removed, and ended approval requests with them (AP-8).
+// What is still in progress stays.
+function pruneJournal(): void {
+  const cutoff = Date.now() - getSettings().journal_days * 86400_000;
+  tx(() => {
+    run(`DELETE FROM approvals WHERE created_at < ? AND status != 'waiting'`, cutoff);
+    run(`DELETE FROM journal WHERE at < ? AND outcome != 'running'`, cutoff);
+  });
+}
+
+// Start: find out where the hub runs (DEP-2), then clean up what an earlier run left behind (RUN-7, AP-10).
+await locateHub();
 const removed = await removeLeftovers();
 cancelLeftovers();
 run(`UPDATE journal SET outcome = 'cancelled', reason = 'The hub stopped while the call was in progress.' WHERE outcome = 'running'`);
 pruneJournal();
 setInterval(pruneJournal, 3600_000).unref();
+prepareHubConnection();
 
+// A hub that cannot listen is of no use: say why and end. Any later error of the server is only logged.
+server.on('error', (e: NodeJS.ErrnoException) => {
+  if (e.syscall !== 'listen') return console.error('The HTTP server reported an error:', e);
+  console.error(`The hub cannot listen on ${config.host}:${config.port}: ${e.message}`);
+  process.exit(1);
+});
 server.listen(config.port, config.host, () => {
   console.log(`grimbox listening on ${config.host}:${config.port}, public address ${config.publicUrl}` +
     (removed ? ` (removed ${removed} container(s) left from an earlier run)` : ''));
@@ -183,12 +191,13 @@ server.listen(config.port, config.host, () => {
 
 let stopping = false;
 async function shutdown(): Promise<void> {
-  if (stopping) return;
+  // A second signal ends the hub at once; what it left running is removed at the next start (RUN-7).
+  if (stopping) process.exit(1);
   stopping = true;
-  console.log('grimbox stopping: stopping servers');
+  console.log('grimbox stopping: stopping containers');
   server.close();
   server.closeAllConnections();
-  await stopAll();
+  await Promise.all([runners.stopAll(), functionRunners.stopAll()]);
   await closeSandbox();
   process.exit(0);
 }

@@ -4,16 +4,17 @@ services:
     build: .
     restart: unless-stopped
     environment:
+      # The admin's password; the hub does not start without one.
+      GRIMBOX_ADMIN_PASSWORD: ${GRIMBOX_ADMIN_PASSWORD:?set the admin password}
       # The address agents and browsers use to reach the hub, e.g. https://grimbox.example.com
       GRIMBOX_PUBLIC_URL: ${GRIMBOX_PUBLIC_URL:-http://localhost:8080}
-      # The hub gives each server container a sub-folder of this volume as /data.
-      GRIMBOX_DATA_VOLUME: grimbox-data
     volumes:
       - grimbox-data:/data
       - /var/run/docker.sock:/var/run/docker.sock
+    # Reachable from the machine itself; an HTTPS proxy in front makes it reachable from elsewhere.
     ports:
-      - "8080:8080"
-    # The hub stops its servers when it stops; give it the time to.
+      - "127.0.0.1:8080:8080"
+    # The hub stops its containers when it stops; give it the time to.
     stop_grace_period: 60s
 
 volumes:

@@ -12,12 +12,10 @@
     "@xterm/xterm": "^6.0.0",
     "ajv": "^8.20.0",
     "htm": "^3.1.1",
-    "preact": "^11.3.0",
-    "ws": "^8.23.4"
+    "preact": "^11.3.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
-    "@types/ws": "^8.18.2",
     "playwright": "^1.65.0",
     "typescript": "^7.1.2"
   },

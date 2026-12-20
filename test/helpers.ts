@@ -1,4 +1,4 @@
-// Shared test helpers: start a real hub process, talk to its API, connect a real MCP client.
+// Shared test helpers: start a real hub process, call its operations, connect a real MCP client.
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,6 +15,7 @@ export function port(): number {
   return nextPort++;
 }
 
+// The files of test/fixtures/<dir>, as the files of a files server or of a function.
 export function exampleFiles(dir: string): { path: string; content: string }[] {
   const base = path.join(ROOT, 'test', 'fixtures', dir);
   return fs.readdirSync(base).map((f) => ({ path: f, content: fs.readFileSync(path.join(base, f), 'utf8') }));
@@ -38,20 +39,28 @@ export function docker(...args: string[]): string {
 
 export type Hub = Awaited<ReturnType<typeof startHub>>;
 
-export async function startHub(name: string, opts: { port?: number; dataDir?: string; prefix?: string } = {}) {
+// The address of the machine as containers on Docker's default network see it. A hub that listens
+// there can be called back by the containers it runs.
+export function dockerHostAddress(): string {
+  return docker('network', 'inspect', 'bridge', '--format', '{{(index .IPAM.Config 0).Gateway}}');
+}
+
+export async function startHub(name: string, opts: { port?: number; dataDir?: string; prefix?: string; password?: string; host?: string } = {}) {
   const p = opts.port ?? port();
   const dataDir = opts.dataDir ?? path.join(ROOT, '.test-data', `${name}-${Date.now()}`);
   const prefix = opts.prefix ?? `${process.env.GRIMBOX_DOCKER_PREFIX ?? 'grimbox-test-'}${name}-`;
-  const url = `http://localhost:${p}`;
+  const url = `http://${opts.host ?? 'localhost'}:${p}`;
   let child: ChildProcess;
   let output = '';
+  let password = opts.password ?? PASSWORD;
 
   async function launch(): Promise<void> {
     child = spawn(process.execPath, [path.join(ROOT, 'src/main.ts')], {
       env: {
         ...process.env,
+        GRIMBOX_ADMIN_PASSWORD: password,
         GRIMBOX_PORT: String(p),
-        GRIMBOX_HOST: '127.0.0.1',
+        GRIMBOX_HOST: opts.host ?? '127.0.0.1',
         GRIMBOX_PUBLIC_URL: url,
         GRIMBOX_DATA: dataDir,
         GRIMBOX_DOCKER_PREFIX: prefix,
@@ -65,17 +74,18 @@ export async function startHub(name: string, opts: { port?: number; dataDir?: st
   await launch();
 
   let cookie = '';
-  async function request(method: string, p: string, body?: unknown): Promise<any> {
-    const res = await fetch(url + p, {
-      method,
+  // One request to the HTTP API (AD-6): the name of an operation and its input.
+  async function post(name: string, input: unknown = {}): Promise<any> {
+    const res = await fetch(`${url}/api/${name}`, {
+      method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: JSON.stringify(input),
     });
     const setCookie = res.headers.get('set-cookie');
     if (setCookie) cookie = setCookie.split(';')[0];
     const data = await res.json();
     if (!res.ok) {
-      const e: any = new Error(`${method} ${p}: ${res.status} ${data.error}`);
+      const e: any = new Error(`${name}: ${res.status} ${data.error}`);
       e.status = res.status;
       throw e;
     }
@@ -88,16 +98,14 @@ export async function startHub(name: string, opts: { port?: number; dataDir?: st
     dataDir,
     prefix,
     output: () => output,
-    api: {
-      get: (p: string) => request('GET', p),
-      post: (p: string, b: unknown = {}) => request('POST', p, b),
-      put: (p: string, b: unknown) => request('PUT', p, b),
-      del: (p: string) => request('DELETE', p),
+    // Calls an operation as the web interface does.
+    op: post,
+    // Opens the admin's session.
+    async signIn(given = password): Promise<void> {
+      await post('login', { password: given });
     },
-    async setup(): Promise<void> {
-      const s = await request('GET', '/api/session');
-      if (!s.password_set) await request('POST', '/api/setup', { password: PASSWORD });
-      else await request('POST', '/api/login', { password: PASSWORD });
+    signOut(): void {
+      cookie = '';
     },
     // Graceful stop, as `docker stop` or Ctrl-C would do.
     async stop(): Promise<void> {
@@ -112,8 +120,10 @@ export async function startHub(name: string, opts: { port?: number; dataDir?: st
       child.kill('SIGKILL');
       await exited;
     },
-    async start(): Promise<void> {
+    // Starts the hub again, with another admin password if one is given.
+    async start(newPassword?: string): Promise<void> {
       output = '';
+      if (newPassword) password = newPassword;
       await launch();
     },
     containers(): string[] {
@@ -144,10 +154,10 @@ export function textOf(result: any): string {
   return (result.content ?? []).map((c: any) => c.text ?? '').join('\n');
 }
 
-// Creates a files server from test/fixtures/<dir>, a connection, confirms and enables all tools,
+// Creates a files server from test/fixtures/notes, a connection, confirms and enables all tools,
 // attaches it to a new endpoint and issues a key.
 export async function setupNotes(hub: Hub, opts: { endpoint?: string; values?: Record<string, string>; idle_s?: number; connection?: string; evalCode?: boolean } = {}) {
-  const server = await hub.api.post('/api/servers', {
+  const server = await hub.op('server_create', {
     name: `Notes ${Date.now()}`,
     kind: 'files',
     files: exampleFiles('notes'),
@@ -155,19 +165,37 @@ export async function setupNotes(hub: Hub, opts: { endpoint?: string; values?: R
     idle_s: opts.idle_s ?? null,
     stop_s: 5,
   });
-  const conn = await hub.api.post('/api/connections', { name: opts.connection ?? 'notes', server_id: server.id, values: opts.values ?? {} });
-  const detail = await hub.api.get(`/api/connections/${conn.id}`);
-  if (detail.error) throw new Error(`Connection failed: ${detail.error}`);
-  await hub.api.post(`/api/connections/${conn.id}/tools/confirm`, {});
-  await hub.api.post(`/api/connections/${conn.id}/tools/enable`, { enabled: true });
-  const ep = await hub.api.post('/api/endpoints', { name: opts.endpoint ?? 'main' });
-  if (opts.evalCode) await hub.api.put(`/api/endpoints/${ep.id}`, { eval_code: true });
-  await hub.api.post(`/api/endpoints/${ep.id}/attachments`, { connection_id: conn.id });
-  const key = await hub.api.post(`/api/endpoints/${ep.id}/keys`, { label: 'test agent' });
+  const conn = await hub.op('connection_create', { name: opts.connection ?? 'notes', server_id: server.id, values: opts.values ?? {} });
+  if (conn.error) throw new Error(`Connection failed: ${conn.error}`);
+  await confirmTools(hub, conn.id);
+  await hub.op('tool_enable', { connection_id: conn.id });
+  const ep = await hub.op('endpoint_create', { name: opts.endpoint ?? 'main' });
+  if (opts.evalCode) await hub.op('endpoint_update', { id: ep.id, eval_code: true });
+  await hub.op('endpoint_attach', { endpoint_id: ep.id, connection_id: conn.id });
+  const key = await hub.op('key_issue', { endpoint_id: ep.id, label: 'test agent' });
   return { serverId: server.id, connectionId: conn.id, endpointId: ep.id, key: key.key, endpointUrl: `${hub.url}/mcp/${opts.endpoint ?? 'main'}` };
 }
 
-export async function toolId(hub: Hub, connectionId: number, name: string): Promise<number> {
-  const d = await hub.api.get(`/api/connections/${connectionId}`);
-  return d.tools.find((t: any) => t.name === name).id;
+// Confirms the definitions of a connection's tools as the admin does: after looking at them (TL-7).
+export async function confirmTools(hub: Hub, connectionId: number, names?: string[]): Promise<void> {
+  const { review } = await hub.op('connection_get', { id: connectionId });
+  await hub.op('tool_confirm', { connection_id: connectionId, review, ...(names ? { names } : {}) });
+}
+
+// The two addresses that decide a waiting approval request; the hub hands them out like secrets (AD-11).
+export async function approvalAddresses(hub: Hub, id: number): Promise<{ approve_url: string; reject_url: string }> {
+  const address = async (name: string) => (await hub.op('secret_show', { kind: 'approval_address', id, name })).value;
+  return { approve_url: await address('approve'), reject_url: await address('reject') };
+}
+
+// Sets rules on one tool of a connection; what is not given stays as it is.
+export function setRules(hub: Hub, connectionId: number, name: string, rules: Record<string, unknown>): Promise<unknown> {
+  return hub.op('tool_rules_set', { connection_id: connectionId, name, ...rules });
+}
+
+// Creates a function from test/fixtures/function.
+export async function setupFunction(hub: Hub, name: string, env: { name: string; value: string; secret?: boolean }[] = [], more: Record<string, unknown> = {}) {
+  const fn = await hub.op('function_create', { name, kind: 'files', files: exampleFiles('function'), env: [{ name: 'NAME', value: name }, ...env], stop_s: 3, ...more });
+  if (fn.error) throw new Error(`Function failed: ${fn.error}`);
+  return fn.id as number;
 }

@@ -1,61 +1,63 @@
 // A-13 Sign-in through the terminal of a connection; the result survives sleep.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import WebSocket from 'ws';
 import { chromium } from 'playwright';
-import { startHub, mcpClient, textOf, exampleFiles, waitFor, PASSWORD } from './helpers.ts';
+import { startHub, mcpClient, textOf, exampleFiles, waitFor, PASSWORD, confirmTools } from './helpers.ts';
 
 const hub = await startHub('a13');
 after(() => hub.cleanup());
 
-async function adminCookie(): Promise<string> {
-  const res = await fetch(`${hub.url}/api/login`, { method: 'POST', body: JSON.stringify({ password: PASSWORD }), headers: { 'Content-Type': 'application/json' } });
-  return res.headers.get('set-cookie')!.split(';')[0];
-}
-
 test('A-13: the admin signs in through the terminal; the server works, also after sleeping', async () => {
-  await hub.setup();
-  const server = await hub.api.post('/api/servers', {
+  await hub.signIn();
+  const server = await hub.op('server_create', {
     name: 'Messenger', kind: 'files', files: exampleFiles('messenger'),
     signin: ['node', '/app/signin.mjs'], idle_s: 2, stop_s: 3,
   });
-  const conn = await hub.api.post('/api/connections', { name: 'messenger', server_id: server.id, values: {} });
-  await hub.api.post(`/api/connections/${conn.id}/tools/confirm`, {});
-  await hub.api.post(`/api/connections/${conn.id}/tools/enable`, { enabled: true });
-  const ep = await hub.api.post('/api/endpoints', { name: 'chat' });
-  await hub.api.post(`/api/endpoints/${ep.id}/attachments`, { connection_id: conn.id, prefix: '' });
-  const { key } = await hub.api.post(`/api/endpoints/${ep.id}/keys`, { label: 'agent' });
+  const conn = await hub.op('connection_create', { name: 'messenger', server_id: server.id, values: {} });
+  await confirmTools(hub, conn.id);
+  await hub.op('tool_enable', { connection_id: conn.id });
+  const ep = await hub.op('endpoint_create', { name: 'chat' });
+  await hub.op('endpoint_attach', { endpoint_id: ep.id, connection_id: conn.id, prefix: '' });
+  const { key } = await hub.op('key_issue', { endpoint_id: ep.id, label: 'agent' });
   const client = await mcpClient(`${hub.url}/mcp/chat`, key);
 
   const before = await client.callTool({ name: 'whoami', arguments: {} });
   assert.ok(before.isError);
   assert.match(textOf(before), /Not signed in/, 'the server says so itself (SI-5)');
 
-  // Without the admin's session the terminal is refused.
-  const stranger = new WebSocket(`ws://localhost:${hub.port}/api/connections/${conn.id}/terminal`);
-  await assert.rejects(new Promise((resolve, reject) => { stranger.on('open', resolve); stranger.on('error', reject); }));
-
-  const ws = new WebSocket(`ws://localhost:${hub.port}/api/connections/${conn.id}/terminal`, { headers: { Cookie: await adminCookie() } });
+  // SI-2: the terminal works through operations: start, read what the command printed, write what is typed.
+  const terminal = { connection_id: conn.id };
   let screen = '';
-  const states: string[] = [];
-  ws.on('message', (data, isBinary) => {
-    if (isBinary) screen += data.toString();
-    else states.push(JSON.parse(String(data)).state);
-  });
-  await new Promise((r) => ws.on('open', r));
-  ws.send(JSON.stringify({ resize: [100, 30] }));
-
-  await waitFor('the account prompt', () => screen.includes('Phone number or account name:'));
-  assert.equal((await hub.api.get(`/api/connections/${conn.id}`)).state, 'signing in');
+  let ended: string | undefined;
+  const read = async () => {
+    const r = await hub.op('signin_read', terminal);
+    screen += r.output;
+    if (r.ended) ended = r.message;
+  };
+  const shown = async <T>(what: string, find: () => T | undefined): Promise<T> => {
+    const until = Date.now() + 60_000;
+    for (;;) {
+      const found = find();
+      if (found) return found;
+      if (ended !== undefined || Date.now() > until) throw new Error(`The terminal never showed ${what}: ${JSON.stringify(screen)} ${ended ?? ''}`);
+      await read();
+    }
+  };
+  await hub.op('signin_start', terminal);
+  await hub.op('signin_resize', { ...terminal, columns: 100, rows: 30 });
+  await assert.rejects(hub.op('signin_start', terminal), /already running/);
+  await shown('the account prompt', () => screen.includes('Phone number or account name:'));
+  assert.equal((await hub.op('connection_get', { id: conn.id })).state, 'signing in');
   // A call that arrives during sign-in waits (SI-3).
   const waitingCall = client.callTool({ name: 'whoami', arguments: {} });
 
-  ws.send(JSON.stringify({ input: 'alice\r' }));
-  const code = (await waitFor<RegExpExecArray>('the code', () => /\x1b\[33m(\d{6})\x1b\[0m/.exec(screen) ?? undefined))[1];
-  ws.send(JSON.stringify({ input: `${code}\r` }));
-  await waitFor('success', () => screen.includes('Signed in.'));
-  await waitFor('the terminal to close', () => ws.readyState === WebSocket.CLOSED);
-  assert.ok(states.includes('ended'));
+  await hub.op('signin_write', { ...terminal, input: 'alice\r' });
+  const code = (await shown('the code', () => /\x1b\[33m(\d{6})\x1b\[0m/.exec(screen) ?? undefined))[1];
+  await hub.op('signin_write', { ...terminal, input: `${code}\r` });
+  await shown('success', () => screen.includes('Signed in.'));
+  while (ended === undefined) await read();
+  assert.match(ended, /The sign-in command has ended/);
+  await assert.rejects(hub.op('signin_write', { ...terminal, input: 'x' }), /No sign-in is running/);
 
   const waited = await waitingCall;
   assert.match(textOf(waited), /Signed in as alice/, 'the waiting call ran after sign-in');
@@ -63,6 +65,15 @@ test('A-13: the admin signs in through the terminal; the server works, also afte
   await waitFor('the server to sleep', () => hub.containers().length === 0, 30_000);
   const after = await client.callTool({ name: 'whoami', arguments: {} });
   assert.match(textOf(after), /Signed in as alice/);
+
+  // A sign-in nobody finishes does not hold the connection: stopping the server ends it.
+  await hub.op('signin_start', terminal);
+  await waitFor('the sign-in to run', async () => (await hub.op('connection_get', { id: conn.id })).state === 'signing in');
+  const started = Date.now();
+  const restarted = await hub.op('connection_restart', { id: conn.id });
+  assert.ok(Date.now() - started < 15_000);
+  assert.notEqual(restarted.state, 'signing in');
+  assert.equal(restarted.error, null);
 
   // The same, by a person in a real browser, on the page of the connection.
   const browser = await chromium.launch();
