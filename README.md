@@ -50,6 +50,37 @@ GRIMBOX_ADMIN_PASSWORD=choose-a-password GRIMBOX_PUBLIC_URL=https://grimbox.exam
 The service publishes its port on the machine itself only. To reach the hub from elsewhere,
 put a proxy that provides HTTPS in front of it, as Dokploy does.
 
+### On a server of your own
+
+With a domain name that points to the server, any proxy that provides HTTPS will do. With
+Caddy, which obtains the certificate by itself, it is one more container:
+
+```sh
+git clone https://github.com/grimalschi/grimbox && cd grimbox
+GRIMBOX_ADMIN_PASSWORD=choose-a-password GRIMBOX_PUBLIC_URL=https://grimbox.example.com docker compose up -d --build
+docker run -d --name caddy --restart unless-stopped --network host -v caddy-data:/data \
+  caddy caddy reverse-proxy --from grimbox.example.com --to 127.0.0.1:8080
+```
+
+Without a domain name the hub can still be used from your own computer through an SSH
+tunnel. Start it with `GRIMBOX_ADMIN_PASSWORD=choose-a-password docker compose up -d --build`,
+then on your computer:
+
+```sh
+ssh -N -L 8080:127.0.0.1:8080 you@your-server
+```
+
+The hub is then at <http://localhost:8080> for your browser and for agents on that
+computer. What has to be reached from outside, such as the address of a function that a
+messenger calls, needs the domain name.
+
+To update, pull the new version and start it again; the data stays in its volume and is
+brought up to date by the hub:
+
+```sh
+git pull && docker compose up -d --build
+```
+
 ## Administering it
 
 Everything the admin can do is an operation. There are two ways to call one:
