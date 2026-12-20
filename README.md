@@ -105,3 +105,7 @@ GRIMBOX_DEV_HUB=http://localhost:8080 npx vite --config web/vite.config.ts
 | `web/` | The web interface; `web/src/components/ui/` holds the shadcn/ui components |
 | `test/` | The acceptance tests; `test/fixtures/` holds the servers and the function they run |
 | `docs/` | The specification |
+
+## License
+
+MIT; see [LICENSE](LICENSE).
