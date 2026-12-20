@@ -23,6 +23,14 @@ export function exampleFiles(dir: string): { path: string; content: string }[] {
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// The hub serves the web interface as it was built, so a test that opens it builds it from the present source first.
+let built = false;
+export function buildInterface(): void {
+  if (built) return;
+  execFileSync(process.execPath, [path.join(ROOT, 'node_modules/vite/bin/vite.js'), 'build', '--config', path.join(ROOT, 'web/vite.config.ts'), '--logLevel', 'error'], { stdio: 'inherit' });
+  built = true;
+}
+
 export async function waitFor<T>(what: string, fn: () => Promise<T | undefined | false> | T | undefined | false, timeoutMs = 30_000): Promise<T> {
   const until = Date.now() + timeoutMs;
   for (;;) {

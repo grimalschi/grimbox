@@ -4,7 +4,7 @@ import { operation, missing, id } from './registry.ts';
 
 operation({
   name: 'approval_list',
-  description: 'Lists the approval requests: the waiting ones with the two addresses that decide them, and the last hundred that ended with how each ended. Requests sent to an approval function are listed too.',
+  description: 'Lists the approval requests: the waiting ones, and the last hundred that ended with how each ended. Requests sent to an approval function are listed too. The addresses that decide a request are not listed: secret_show returns them.',
   input: {},
   run: () => listApprovals(),
 });

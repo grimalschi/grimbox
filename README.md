@@ -10,18 +10,22 @@ What grimbox is and must do is written in [docs/specification.md](docs/specifica
 
 ## Requirements
 
-- Node.js 24 or later. The hub is TypeScript that Node runs directly, and the web interface
-  is served as it is: nothing has to be built.
+- Node.js 24 or later, or Bun 1.4 or later. The hub is TypeScript that either of them runs
+  directly; the same code runs on both.
 - Docker. The hub talks to the Docker daemon through `/var/run/docker.sock`.
 
 ## Running it
 
 ```sh
 npm install
+npm run build
 GRIMBOX_ADMIN_PASSWORD=choose-a-password npm start
 ```
 
 Then open <http://localhost:8080> in a browser and sign in with the password.
+
+`npm run build` builds the web interface into `web/dist`, which the hub serves. With Bun the
+same three steps are `bun install`, `bun run build` and `bun run start:bun`.
 
 The hub reads its deployment from environment variables at start:
 
@@ -73,20 +77,31 @@ curl -b jar -H 'Content-Type: application/json' -d '{}' http://localhost:8080/ap
 ## Tests
 
 ```sh
-npm test
+npm test            # the tests and the hub under Node.js
+npm run test:bun    # the tests and the hub under Bun
 npm run typecheck
 ```
 
 The tests are acceptance tests. They start real hub processes, real containers, real MCP
 clients and a real browser, and use no service on the internet. They need Docker with the
 images `mcp/time` and `node:24-alpine` present, and Chromium for Playwright
-(`npx playwright install chromium`).
+(`npx playwright install chromium`). The test of the web interface builds it first.
+
+## Working on the web interface
+
+The web interface is a React application in `web/`. While changing it, run a hub and, beside
+it, the development server, which shows every change at once and passes everything else on
+to the hub:
+
+```sh
+GRIMBOX_DEV_HUB=http://localhost:8080 npx vite --config web/vite.config.ts
+```
 
 ## Layout
 
 | Path | Content |
 | --- | --- |
 | `src/` | The hub; `src/operations/` holds the operations |
-| `web/` | The web interface |
+| `web/` | The web interface; `web/src/components/ui/` holds the shadcn/ui components |
 | `test/` | The acceptance tests; `test/fixtures/` holds the servers and the function they run |
 | `docs/` | The specification |

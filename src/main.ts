@@ -19,35 +19,19 @@ import { closeSandbox } from './sandbox.ts';
 import { esc, page } from './html.ts';
 import { HttpError, readJson, readForm, sendJson as json, sendHtml as html, SMALL_BODY } from './http.ts';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const webDir = path.join(root, 'web');
-const modules = path.join(root, 'node_modules');
-
-// Files of packages the web interface loads; nothing else under node_modules is served.
-const VENDOR: Record<string, string> = {
-  'preact.mjs': 'preact/dist/preact.mjs',
-  'hooks.mjs': 'preact/hooks/dist/hooks.mjs',
-  'htm.mjs': 'htm/dist/htm.mjs',
-  'xterm.mjs': '@xterm/xterm/lib/xterm.mjs',
-  'xterm.css': '@xterm/xterm/css/xterm.css',
-  'addon-fit.mjs': '@xterm/addon-fit/lib/addon-fit.mjs',
-  'inter-400.woff2': '@fontsource/inter/files/inter-latin-400-normal.woff2',
-  'inter-500.woff2': '@fontsource/inter/files/inter-latin-500-normal.woff2',
-  'inter-600.woff2': '@fontsource/inter/files/inter-latin-600-normal.woff2',
-  'inter-700.woff2': '@fontsource/inter/files/inter-latin-700-normal.woff2',
-  'mono-400.woff2': '@fontsource/jetbrains-mono/files/jetbrains-mono-latin-400-normal.woff2',
-  'mono-500.woff2': '@fontsource/jetbrains-mono/files/jetbrains-mono-latin-500-normal.woff2',
-};
+// The web interface as `npm run build` leaves it: one page, and files whose names change with their content.
+const webDir = path.join(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), 'web', 'dist');
+// The addresses of the web interface: for each of them a browser gets the page, which then shows the section.
+const SECTIONS = /^\/(?:(?:endpoints|connections|servers|functions|approvals|journal|settings)(?:\/.*)?)?$/;
 
 const TYPES: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css',
-  '.woff2': 'font/woff2', '.svg': 'image/svg+xml',
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.svg': 'image/svg+xml',
 };
 
-function sendFile(res: http.ServerResponse, file: string): void {
+function sendFile(res: http.ServerResponse, file: string, cache: string): void {
   fs.readFile(file, (err, data) => {
-    if (err) { res.writeHead(404); res.end('Not found'); return; }
-    res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] ?? 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Not found. If the web interface is missing altogether, build it with: npm run build'); return; }
+    res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] ?? 'application/octet-stream', 'Cache-Control': cache });
     res.end(data);
   });
 }
@@ -100,12 +84,12 @@ async function handleOAuthCallback(res: http.ServerResponse, url: URL): Promise<
     const server = getServer(conn.server_id!)!;
     await oauthFlow(oauthProvider(id, { signIn: true }), { serverUrl: substitute(server.url, fieldValues(server, conn)), authorizationCode: code });
   } catch (e: any) {
-    return html(res, 400, page('Sign-in', `<h1>Sign-in failed</h1><p class="error-box">${esc(e.message)}</p><p><a href="/#/connections/${id}">Back to the connection</a></p>`));
+    return html(res, 400, page('Sign-in', `<h1>Sign-in failed</h1><p class="error-box">${esc(e.message)}</p><p><a href="/connections/${id}">Back to the connection</a></p>`));
   }
   // The server is reached with the new access from now on.
   await runners.of(id).stop();
   await runners.of(id).start().catch(() => { /* shown on the connection page */ });
-  res.writeHead(302, { Location: `/#/connections/${id}` });
+  res.writeHead(302, { Location: `/connections/${id}` });
   res.end();
 }
 
@@ -140,9 +124,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   if (p === '/oauth/token' && req.method === 'POST') return oauthServer.token(res, await readForm(req));
   if (p === CALLBACK_PATH) return handleOAuthCallback(res, url);
 
-  if (p === '/' || p === '/index.html') return sendFile(res, path.join(webDir, 'index.html'));
-  if ((m = /^\/ui\/([A-Za-z0-9_-]+\.(?:js|css|svg))$/.exec(p))) return sendFile(res, path.join(webDir, m[1]));
-  if ((m = /^\/vendor\/([A-Za-z0-9.-]+)$/.exec(p)) && Object.hasOwn(VENDOR, m[1])) return sendFile(res, path.join(modules, VENDOR[m[1]]));
+  if ((m = /^\/assets\/([A-Za-z0-9._-]+)$/.exec(p))) return sendFile(res, path.join(webDir, 'assets', m[1]), 'public, max-age=31536000, immutable');
+  if (SECTIONS.test(p)) return sendFile(res, path.join(webDir, 'index.html'), 'no-cache');
   throw new HttpError(404, 'Not found');
 }
 

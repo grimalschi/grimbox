@@ -4,3 +4,4 @@ node_modules
 data
 test
 docs
+web/dist

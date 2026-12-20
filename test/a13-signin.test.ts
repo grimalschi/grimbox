@@ -2,7 +2,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
-import { startHub, mcpClient, textOf, exampleFiles, waitFor, PASSWORD, confirmTools } from './helpers.ts';
+import { startHub, mcpClient, textOf, exampleFiles, waitFor, buildInterface, PASSWORD, confirmTools } from './helpers.ts';
 
 const hub = await startHub('a13');
 after(() => hub.cleanup());
@@ -76,15 +76,16 @@ test('A-13: the admin signs in through the terminal; the server works, also afte
   assert.equal(restarted.error, null);
 
   // The same, by a person in a real browser, on the page of the connection.
+  buildInterface();
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     await page.goto(hub.url);
     await page.fill('input[name=password]', PASSWORD);
     await page.click('button[type=submit]');
-    await page.waitForSelector('.sidebar');
-    await page.goto(`${hub.url}/#/connections/${conn.id}`);
-    await page.click('button:has-text("Open sign-in terminal")');
+    await page.waitForSelector('aside');
+    await page.goto(`${hub.url}/connections/${conn.id}`);
+    await page.getByRole('button', { name: 'Open sign-in terminal' }).click();
     const term = page.getByTestId('terminal');
     await term.locator('text=Phone number or account name').waitFor({ timeout: 30_000 });
     await term.click();

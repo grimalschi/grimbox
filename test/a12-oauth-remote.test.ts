@@ -23,7 +23,7 @@ async function allow(authorizationUrl: string, connectionId: number): Promise<vo
   assert.ok(callback.startsWith(`${hub.url}/oauth/callback?`), 'the hub receives the result at its own address');
   const back = await fetch(callback, { redirect: 'manual' });
   assert.equal(back.status, 302, await back.text());
-  assert.equal(back.headers.get('location'), `/#/connections/${connectionId}`);
+  assert.equal(back.headers.get('location'), `/connections/${connectionId}`);
 }
 
 const startSignIn = async (connectionId: number): Promise<string> => (await hub.op('connection_oauth_start', { id: connectionId })).authorization_url;

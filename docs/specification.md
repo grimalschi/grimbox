@@ -82,7 +82,8 @@ grimbox consists of:
 
 ## 4. Constraints
 
-- **C-1 Stack.** TypeScript. SQLite for stored state.
+- **C-1 Stack.** TypeScript. The same code runs under Node.js and under Bun. SQLite for
+  stored state.
 - **C-2 Containers.** Servers and functions run in Docker containers. The hub starts and
   stops them itself, so it needs access to the Docker daemon of the machine it runs on.
 - **C-3 Sandbox.** All code (section 11) runs in Monty, the Python sandbox by Pydantic
@@ -545,9 +546,14 @@ a function.
   one request calls one operation by its name, with the input as JSON. The API needs the
   admin's password: a request with the password opens a session, kept in a cookie that
   the browser sends to the API only. The admin's own scripts use the API in the same way.
-- **AD-7 Look.** A light theme. Page background `#F6F6F3`, primary colour `#2F4AB8`. Inter
-  for text; JetBrains Mono for names of tools, addresses, keys and code. Navigation in a
-  sidebar on the left. Made for desktop screens from 1280 pixels wide.
+- **AD-7 Look.** The look of a present-day admin panel, close to that of Notion: a light
+  theme, warm greys on white, thin lines instead of boxes, and one blue, `#2383E2`, for
+  what can be pressed or is turned on. Text `#37352F`, sidebar `#F7F7F5`. Inter for text;
+  JetBrains Mono for names of tools, addresses, keys and code. Navigation in a sidebar on
+  the left. The page of one thing begins with a list of its properties. A tool, or an
+  entry of the journal, opens in a panel beside the list it stands in. Made for desktop
+  screens from 1280 pixels wide. The interface is a React application with shadcn/ui
+  components, built once and served by the hub as files.
 - **AD-8 Two ways in, one controller.** The web interface, through the HTTP API, and
   agents, through the hub's own tools (AD-9), call the same operations. Neither can reach
   an operation the other cannot. The web interface holds no logic of its own: it shows
