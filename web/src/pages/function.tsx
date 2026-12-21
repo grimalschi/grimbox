@@ -29,8 +29,8 @@ function Variables({ env, onChange, functionId }: { env: Variable[]; onChange: (
   return (
     <div className="flex flex-col gap-2" data-testid="env-editor">
       {env.length > 0 && (
-        <div className="grid max-w-[820px] grid-cols-[220px_minmax(0,1fr)_64px_32px] items-center gap-x-2 gap-y-2">
-          {['Name', 'Value', 'Secret', ''].map((h) => <div key={h} className="text-[12.5px] text-muted-foreground">{h}</div>)}
+        <div className="grid max-w-[820px] grid-cols-[220px_minmax(0,1fr)_56px_32px] items-center gap-x-2 gap-y-2">
+          {['Name', 'Value', 'Secret', ''].map((h) => <div key={h} className={cn('text-[12.5px] text-muted-foreground', h === 'Secret' && 'text-center')}>{h}</div>)}
           {env.map((e, i) => (
             <div key={i} className="contents">
               <Input name={`env-name-${i}`} className="font-mono text-[13px]" placeholder="BOT_TOKEN" value={e.name} onChange={(ev) => set(i, { name: ev.target.value })} />
@@ -40,7 +40,7 @@ function Variables({ env, onChange, functionId }: { env: Variable[]; onChange: (
               ) : (
                 <Input name={`env-value-${i}`} className="font-mono text-[13px]" value={e.value} onChange={(ev) => set(i, { value: ev.target.value })} />
               )}
-              <Checkbox name={`env-secret-${i}`} checked={e.secret} onCheckedChange={(v) => set(i, { secret: !!v })} aria-label="Secret" />
+              <Checkbox name={`env-secret-${i}`} className="justify-self-center" checked={e.secret} onCheckedChange={(v) => set(i, { secret: !!v })} aria-label="Secret" />
               <Button type="button" variant="ghost" size="icon" aria-label="Remove variable" onClick={() => onChange(env.filter((_, j) => j !== i))}><X /></Button>
             </div>
           ))}

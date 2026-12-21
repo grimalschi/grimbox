@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { Ellipsis, Plus, Trash2, X } from 'lucide-react';
 import { run, useOp } from '@/lib/api.ts';
+import { cn } from '@/lib/utils.ts';
 import { Button, buttonVariants } from '@/components/ui/button.tsx';
 import { Checkbox } from '@/components/ui/checkbox.tsx';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu.tsx';
@@ -26,14 +27,14 @@ function Fields({ fields, onChange }: { fields: ServerField[]; onChange: (fields
   return (
     <div className="flex flex-col gap-2" data-testid="fields-editor">
       {fields.length > 0 && (
-        <div className="grid grid-cols-[180px_minmax(0,1fr)_64px_76px_160px_32px] items-center gap-x-2 gap-y-2">
-          {['Name', 'Description', 'Secret', 'Required', 'Default', ''].map((h) => <div key={h} className="text-[12.5px] text-muted-foreground">{h}</div>)}
+        <div className="grid grid-cols-[180px_minmax(0,1fr)_56px_72px_160px_32px] items-center gap-x-2 gap-y-2">
+          {['Name', 'Description', 'Secret', 'Required', 'Default', ''].map((h) => <div key={h} className={cn('text-[12.5px] text-muted-foreground', (h === 'Secret' || h === 'Required') && 'text-center')}>{h}</div>)}
           {fields.map((f, i) => (
             <div key={i} className="contents">
               <Input name={`field-name-${i}`} className="font-mono text-[13px]" placeholder="API_KEY" value={f.name} onChange={(e) => set(i, { name: e.target.value })} />
               <Input value={f.description} onChange={(e) => set(i, { description: e.target.value })} />
-              <Checkbox name={`field-secret-${i}`} checked={f.secret} onCheckedChange={(v) => set(i, { secret: !!v })} aria-label="Secret" />
-              <Checkbox checked={f.required} onCheckedChange={(v) => set(i, { required: !!v })} aria-label="Required" />
+              <Checkbox name={`field-secret-${i}`} className="justify-self-center" checked={f.secret} onCheckedChange={(v) => set(i, { secret: !!v })} aria-label="Secret" />
+              <Checkbox className="justify-self-center" checked={f.required} onCheckedChange={(v) => set(i, { required: !!v })} aria-label="Required" />
               <Input className="font-mono text-[13px]" value={f.default ?? ''} onChange={(e) => set(i, { default: e.target.value })} />
               <Button type="button" variant="ghost" size="icon" aria-label="Remove field" onClick={() => onChange(fields.filter((_, j) => j !== i))}><X /></Button>
             </div>
@@ -45,7 +46,7 @@ function Fields({ fields, onChange }: { fields: ServerField[]; onChange: (fields
   );
 }
 
-// The hub writes a Dockerfile for a package; the admin uses it as it is or edits it.
+// The hub writes a Dockerfile for a package; the admin uses it as it is or edits it. Offered for a new server only.
 function FromPackage({ files, onChange }: { files: FileEntry[]; onChange: (files: FileEntry[]) => void }) {
   const [manager, setManager] = useState('npm');
   const [name, setName] = useState('');
@@ -153,7 +154,7 @@ export function ServerPage() {
 
         {s.kind === 'files' && (
           <Section title="Files" description="One of them must be Dockerfile. The hub builds the image itself (no BuildKit needed) when a connection first starts.">
-            <FromPackage files={s.files} onChange={(files) => set({ files })} />
+            {isNew && <FromPackage files={s.files} onChange={(files) => set({ files })} />}
             <FilesEditor files={s.files} onChange={(files) => set({ files })} />
           </Section>
         )}

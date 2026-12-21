@@ -3,11 +3,15 @@ import type { ComponentType } from 'react';
 import { NavLink, Outlet } from 'react-router';
 import { Cable, LogOut, ScrollText, Server, Settings, ShieldCheck, SquareFunction, Waypoints } from 'lucide-react';
 import { signOut, useOp } from '@/lib/api.ts';
+import { plural } from '@/lib/format.ts';
 import { cn } from '@/lib/utils.ts';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip.tsx';
 
 type Summary = { approvals_waiting: number; tools_to_review: number };
 
-function Item({ to, icon: Icon, label, count, urgent }: { to: string; icon: ComponentType<{ className?: string }>; label: string; count?: number; urgent?: boolean }) {
+// A section of the sidebar. `waiting` is how many of the things the section lists wait for the admin;
+// `attention` says in words what else in the section needs a look, and shows as a dot.
+function Item({ to, icon: Icon, label, waiting, attention }: { to: string; icon: ComponentType<{ className?: string }>; label: string; waiting?: number; attention?: string }) {
   return (
     <NavLink
       to={to}
@@ -18,10 +22,16 @@ function Item({ to, icon: Icon, label, count, urgent }: { to: string; icon: Comp
     >
       <Icon className="size-4 shrink-0 opacity-70 group-aria-[current=page]:opacity-100" />
       <span className="truncate">{label}</span>
-      {!!count && (
-        <span data-testid="count" className={cn('ml-auto rounded-[4px] px-1.5 text-[11px] leading-[18px] tabular-nums', urgent ? 'bg-primary text-primary-foreground' : 'bg-foreground/8 text-muted-foreground')}>
-          {count}
-        </span>
+      {!!waiting && (
+        <span data-testid="count" className="ml-auto rounded-[4px] bg-primary px-1.5 text-[11px] leading-[18px] text-primary-foreground tabular-nums">{waiting}</span>
+      )}
+      {attention && (
+        <Tooltip>
+          <TooltipTrigger render={<span data-testid="attention" aria-label={attention} className="ml-auto grid size-5 place-items-center" />}>
+            <span className="size-[7px] rounded-full bg-[#d9730d]" />
+          </TooltipTrigger>
+          <TooltipContent side="right">{attention}</TooltipContent>
+        </Tooltip>
       )}
     </NavLink>
   );
@@ -43,12 +53,12 @@ export function Shell() {
         <nav className="flex flex-1 flex-col gap-px overflow-y-auto px-2 pb-2">
           <Group label="MCP" />
           <Item to="/endpoints" icon={Waypoints} label="Endpoints" />
-          <Item to="/connections" icon={Cable} label="Connections" count={summary?.tools_to_review} />
+          <Item to="/connections" icon={Cable} label="Connections" attention={summary?.tools_to_review ? `${plural(summary.tools_to_review, 'tool')} to review` : undefined} />
           <Item to="/servers" icon={Server} label="Servers" />
           <div className="h-4" />
           <Item to="/functions" icon={SquareFunction} label="Functions" />
           <div className="h-4" />
-          <Item to="/approvals" icon={ShieldCheck} label="Approvals" count={summary?.approvals_waiting} urgent />
+          <Item to="/approvals" icon={ShieldCheck} label="Approvals" waiting={summary?.approvals_waiting} />
           <Item to="/journal" icon={ScrollText} label="Journal" />
           <div className="mt-auto flex flex-col gap-px pt-4">
             <Item to="/settings" icon={Settings} label="Settings" />

@@ -194,7 +194,7 @@ export function ConnectionPage() {
     if (!(await confirm({ title: `Remove the connection ${c.name}?`, description: 'Its server is stopped and its data folder is deleted.', action: 'Remove' }))) return;
     if (await run('connection_remove', { id }, 'Connection removed')) navigate('/connections');
   };
-  const approvers = [{ value: '', label: 'Nobody: requests wait on the Approvals page' }, ...(functions ?? []).map((f) => ({ value: String(f.id), label: f.name }))];
+  const approvers = [{ value: '', label: 'None' }, ...(functions ?? []).map((f) => ({ value: String(f.id), label: f.name }))];
 
   return (
     <Page
@@ -242,15 +242,18 @@ export function ConnectionPage() {
             ? c.endpoints.map((e: any) => <Link key={e.id} to={`/endpoints/${e.id}`}><Tag mono>{e.name}</Tag></Link>)
             : <span className="text-faint">Not in any endpoint</span>}
         </Property>
-        <Property icon={ShieldCheck} label="Approvals go to">
+        <Property icon={ShieldCheck} label="Approval function">
           <Choice
             name="approval-function"
             size="sm"
-            className="w-auto min-w-64"
+            className="w-auto min-w-48"
             value={c.approval_function_id === null ? '' : String(c.approval_function_id)}
             options={approvers}
             onChange={(v) => run('connection_update', { id, approval_function_id: v === '' ? null : Number(v) }, 'Saved')}
           />
+          <span className="text-[13px] text-muted-foreground">
+            {c.approval_function_id === null ? 'Requests wait on the Approvals page.' : 'Requests wait on the Approvals page and are sent to this function.'}
+          </span>
         </Property>
         {c.data_folder && <Property icon={Folder} label="Data folder"><Copyable text={c.data_folder} /></Property>}
         {!server && <Property icon={Cable} label="Tools"><span className="text-muted-foreground">One per operation; they need no confirmation.</span></Property>}
