@@ -171,6 +171,9 @@ CREATE TABLE agent_endpoints (
   endpoint_id INTEGER NOT NULL REFERENCES endpoints(id) ON DELETE CASCADE,
   PRIMARY KEY (agent_id, endpoint_id)
 );
+`, `
+-- Whether the approval function still has to be told that the request has ended (FN-11).
+ALTER TABLE approvals ADD COLUMN untold INTEGER NOT NULL DEFAULT 0;
 `];
 
 // How many steps the data has seen is kept in the file itself.

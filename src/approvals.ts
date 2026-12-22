@@ -1,9 +1,10 @@
 // Approvals: one request per call and two unguessable addresses; the approval function of the
-// connection, if it names one, is told about the request as well (section 10).
+// connection, if it names one, is told about the request and its end as well (section 10).
 import crypto from 'node:crypto';
+import { setTimeout as wait } from 'node:timers/promises';
 import { config } from './config.ts';
 import { all, get, run, getSettings, getFunction } from './db.ts';
-import { requestFunction, APPROVAL_EVENT } from './functions.ts';
+import { requestFunction, REQUESTED, ENDED } from './functions.ts';
 import { secretsOf } from './service.ts';
 import { mask, cut } from './mask.ts';
 
@@ -17,6 +18,12 @@ export type ApprovalRequest = {
   tool: string;
   arguments: Record<string, unknown>;
 };
+
+// How long a function may go on with a request that has ended before it is told of the end. It may
+// just be passing the request on to a person.
+const FINISH_MS = 5000;
+// How long it may take to be told of the end, its start included.
+const END_MS = 300_000;
 
 const waiting = new Map<number, (end: ApprovalEnd) => void>();
 
@@ -38,6 +45,7 @@ export function requestApproval(req: ApprovalRequest, functionId: number | null,
   run(`UPDATE journal SET approval = 'waiting' WHERE id = ?`, journalId);
   return new Promise((resolve) => {
     const ended = new AbortController();
+    let asked: Promise<void> | undefined;
     const timer = setTimeout(() => end('timed out'), expires - created);
     const onAbort = () => end('cancelled');
     function end(how: ApprovalEnd) {
@@ -47,45 +55,79 @@ export function requestApproval(req: ApprovalRequest, functionId: number | null,
       signal.removeEventListener('abort', onAbort);
       run('UPDATE approvals SET status = ?, ended_at = ? WHERE id = ?', how, Date.now(), id);
       run('UPDATE journal SET approval = ? WHERE id = ?', how, journalId);
-      // A function that still holds the request open is let go.
-      ended.abort();
       resolve(how);
+      if (fn && asked) void Promise.race([asked, wait(FINISH_MS, undefined, { ref: false })]).then(() => {
+        // A function that still holds the request open is let go.
+        ended.abort();
+        return tellEnd(fn.id, id);
+      });
     }
     waiting.set(id, end);
     if (signal.aborted) return end('cancelled');
     signal.addEventListener('abort', onAbort);
     if (fn) {
+      run('UPDATE approvals SET untold = 1 WHERE id = ?', id);
       const event = { id, ...req, approve_url: addressOf(approveToken), reject_url: addressOf(rejectToken), expires_at: new Date(expires).toISOString() };
-      tellFunction(fn.id, event, ended.signal).catch((e) => {
-        // The reason may quote what the function answered, so its secrets are masked like in its output.
-        if (waiting.has(id)) run('UPDATE approvals SET function_error = ? WHERE id = ?', mask(String(e.message), secretsOf(fn)).slice(0, 2000), id);
+      asked = askFunction(fn.id, event, ended.signal).catch((e) => {
+        if (waiting.has(id)) failed(fn.id, id, e);
       });
     }
   });
 }
 
-// AP-4, FN-11: the request goes to the function as a CloudEvent. Its answer may decide; anything
-// else leaves the request waiting for an address.
-async function tellFunction(functionId: number, event: { id: number }, signal: AbortSignal): Promise<void> {
+// The failure of a function is shown with the request. The reason may quote what the function
+// answered, so its secrets are masked like in its output.
+function failed(functionId: number, id: number, e: any): void {
+  run('UPDATE approvals SET function_error = ? WHERE id = ?', mask(String(e.message), secretsOf(getFunction(functionId))).slice(0, 2000), id);
+}
+
+// FN-11: tells a function something as a CloudEvent and returns what it answers.
+async function tellFunction(functionId: number, type: string, eventId: string, event: object, signal: AbortSignal): Promise<string> {
   const answer = await requestFunction(functionId, {
     method: 'POST',
     path: '/',
     headers: {
       'content-type': 'application/json',
       'ce-specversion': '1.0',
-      'ce-type': APPROVAL_EVENT,
+      'ce-type': type,
       'ce-source': config.publicUrl,
-      'ce-id': String(event.id),
+      'ce-id': eventId,
     },
     body: JSON.stringify(event),
     signal,
   });
   if (answer.status < 200 || answer.status >= 300) throw new Error(`The approval function answered with status ${answer.status}: ${answer.body.slice(0, 500)}`);
+  return answer.body;
+}
+
+// AP-4: the answer to a request may decide it; anything else leaves it waiting for an address.
+async function askFunction(functionId: number, event: { id: number }, signal: AbortSignal): Promise<void> {
+  const answer = await tellFunction(functionId, REQUESTED, String(event.id), event, signal);
   let decision: unknown;
-  try { decision = JSON.parse(answer.body).decision; } catch { return; }
+  try { decision = JSON.parse(answer).decision; } catch { return; }
   const end = waiting.get(event.id);
   if (decision === 'approve') end?.('approved');
   else if (decision === 'reject') end?.('rejected');
+}
+
+// A hub that stops takes the functions with it. What it could not tell them it tells after its next start.
+let stopping = false;
+export function stopTelling(): void {
+  stopping = true;
+}
+
+// AP-12: tells a function how a request it was asked about has ended.
+async function tellEnd(functionId: number, id: number): Promise<void> {
+  const row = get('SELECT * FROM approvals WHERE id = ?', id);
+  if (!row || stopping) return;
+  const event = { id, ...JSON.parse(row.request), status: row.status, ended_at: new Date(row.ended_at).toISOString() };
+  try {
+    await tellFunction(functionId, ENDED, `${id}-ended`, event, AbortSignal.timeout(END_MS));
+  } catch (e) {
+    if (stopping) return;
+    failed(functionId, id, e);
+  }
+  run('UPDATE approvals SET untold = 0 WHERE id = ?', id);
 }
 
 // Decides through an address (AP-3). Returns the state of the request after the attempt.
@@ -139,8 +181,10 @@ export function listApprovals(withEnded: boolean): { waiting: unknown[]; ended: 
   };
 }
 
-// AP-10: whatever was waiting when the hub stopped is cancelled.
+// AP-10: whatever was waiting when the hub stopped is cancelled. Functions that have not been told
+// how a request ended are told now.
 export function cancelLeftovers(): void {
   run(`UPDATE journal SET approval = 'cancelled' WHERE approval = 'waiting'`);
   run(`UPDATE approvals SET status = 'cancelled', ended_at = ? WHERE status = 'waiting'`, Date.now());
+  for (const { id, fn } of all<{ id: number; fn: number }>('SELECT a.id, f.id AS fn FROM approvals a JOIN functions f ON f.name = a.function WHERE a.untold = 1')) void tellEnd(fn, id);
 }

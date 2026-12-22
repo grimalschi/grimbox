@@ -5,8 +5,9 @@ import { Sleepers, type ImageSource } from './containers.ts';
 import { get, getFunction, type Fn } from './db.ts';
 import { ServiceRunner, ask, pipe, requestHeaders } from './service.ts';
 
-// The type of the event that carries an approval request (FN-11).
-export const APPROVAL_EVENT = 'grimbox.approval.requested';
+// The types of the events that tell a function of an approval request and of its end (FN-11).
+export const REQUESTED = 'grimbox.approval.requested';
+export const ENDED = 'grimbox.approval.ended';
 
 export function functionImage(fn: Fn): ImageSource {
   return fn.kind === 'image' ? { image: fn.image } : { files: fn.files, owner: `function-${fn.id}` };
@@ -44,10 +45,10 @@ export async function handleFunctionRequest(req: http.IncomingMessage, res: http
     res.end('There is no such function.');
     return;
   }
-  // FN-11: an approval request comes from the hub alone, so a function can trust the ones it receives.
-  if (req.headers['ce-type'] === APPROVAL_EVENT) {
+  // FN-11: these events come from the hub alone, so a function can trust the ones it receives.
+  if (/^grimbox\./.test(String(req.headers['ce-type']))) {
     res.writeHead(403, { 'Content-Type': 'text/plain' });
-    res.end('Approval requests reach a function from the hub only.');
+    res.end('Events of the hub reach a function from the hub only.');
     return;
   }
   try {

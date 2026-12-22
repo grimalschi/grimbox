@@ -41,7 +41,7 @@ export function page(title: string, body: string): string {
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)} · grimbox</title><style>${STYLE}</style></head>
 <body><main>
-<div class="brand"><span class="brand-mark">g</span><span>grimbox</span></div>
+<div class="brand"><span class="brand-mark">_</span><span>grimbox</span></div>
 ${body}
 </main></body></html>`;
 }

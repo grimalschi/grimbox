@@ -6,6 +6,7 @@ import fs from 'node:fs';
 
 const COUNT = '/data/count';
 const EVENTS = '/data/events.jsonl';
+const ENDED = '/data/ended.jsonl';
 let count = 0;
 try { count = Number(fs.readFileSync(COUNT, 'utf8')); } catch { /* first start */ }
 
@@ -22,6 +23,13 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify(value));
   };
 
+  // How a request ended.
+  if (req.headers['ce-type'] === 'grimbox.approval.ended') {
+    const event = JSON.parse(body);
+    fs.appendFileSync(ENDED, `${JSON.stringify({ ...event, ce_id: req.headers['ce-id'] })}\n`);
+    return json(String(event.arguments.text).includes('fail') ? 500 : 200, {});
+  }
+
   if (req.headers['ce-type'] === 'grimbox.approval.requested') {
     const event = JSON.parse(body);
     const headers = { id: req.headers['ce-id'], source: req.headers['ce-source'], specversion: req.headers['ce-specversion'] };
@@ -34,6 +42,11 @@ const server = http.createServer(async (req, res) => {
       // Decides a moment after answering, by calling the address it was given.
       setTimeout(() => fetch(event.approve_url, { method: 'POST' }).catch((e) => console.log(`could not reach the hub: ${e.message}`)), 300);
       return json(200, {});
+    }
+    if (text.startsWith('slowly')) {
+      // Takes a while to pass the request on, as a messenger may.
+      setTimeout(() => { fs.appendFileSync(ENDED, `${JSON.stringify({ passed_on: event.id })}\n`); json(200, {}); }, 1500);
+      return;
     }
     if (text.startsWith('hold')) {
       // Keeps the request open, as a function that waits for a person would.

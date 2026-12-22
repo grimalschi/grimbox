@@ -50,6 +50,7 @@ test('A-17: a function answers at its address, sleeps, and wakes with its data',
   assert.equal(await teapot.text(), 'short and stout');
 
   // FN-11: an approval request reaches a function from the hub only; one sent to its public address is refused.
+  assert.equal((await call('/', { method: 'POST', headers: { 'ce-type': 'grimbox.approval.ended', 'Content-Type': 'application/json' }, body: '{"id":1,"status":"approved","arguments":{}}' })).status, 403);
   const forged = await call('/', { method: 'POST', headers: { 'ce-type': 'grimbox.approval.requested', 'Content-Type': 'application/json' }, body: '{"id":1,"arguments":{"text":"auto"}}' });
   assert.equal(forged.status, 403);
   assert.ok(!fs.existsSync(path.join(hub.dataDir, 'functions', String(fn), 'events.jsonl')), 'the function never saw it');

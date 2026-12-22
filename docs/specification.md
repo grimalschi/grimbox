@@ -338,6 +338,12 @@ There is one mechanism.
 - **AP-11 With and without a function.** The function is an addition, not another path.
   Without one, a request waits until the admin, or an agent the admin allowed, decides it
   (AP-8). With one, the hub does the same and also sends the request to the function.
+- **AP-12 A function is told of the end.** When a request that was sent to a function has
+  ended, in whatever way, the hub tells the function how (FN-11). So a function that
+  showed the request to a person, for example in a messenger, can take the buttons away
+  and say what became of it, also when it was decided in the web interface. If this fails,
+  the request has ended all the same, and the failure is shown with it. What a hub that
+  stops could not tell, it tells after its next start.
 
 ## 11. Code
 
@@ -498,19 +504,25 @@ a function or an agent. What else is use of an agent is said in HA-8.
   with the reason. Changing a function stops its running container.
 - **FN-10 A request that cannot be served.** When a request arrives and the container
   cannot be started, the caller receives an error answer that says so.
-- **FN-11 Approval requests.** A function that a connection names as its approval
-  function receives each approval request as a `POST` to its root in the CloudEvents
-  format, binary mode: the headers `ce-specversion: 1.0`,
-  `ce-type: grimbox.approval.requested`, `ce-source` with the hub's public address and
-  `ce-id` with the identifier of the request, and a JSON body with `id`, `endpoint`,
-  `key`, `connection`, `tool`, `arguments`, `approve_url`, `reject_url` and `expires_at`.
-  If the function answers with the JSON body `{"decision": "approve"}` or
-  `{"decision": "reject"}`, that decides the request. Any other answer leaves the request
-  waiting; the function, or whoever it passed the addresses to, decides later by calling
-  an address. The function may keep the request open for as long as the approval request
-  waits. The hub sends the request to the container directly, not through the function's
-  public address, and refuses a request to that address which carries this `ce-type`: a
-  function can trust that an approval request comes from the hub.
+- **FN-11 Approval requests.** A function that a connection names as its approval function
+  receives each approval request as a `POST` to its root in the CloudEvents format, binary
+  mode: the headers `ce-specversion: 1.0`, `ce-type: grimbox.approval.requested`,
+  `ce-source` with the hub's public address and `ce-id` with the identifier of the
+  request, and a JSON body with `id`, `endpoint`, `key`, `connection`, `tool`,
+  `arguments`, `approve_url`, `reject_url` and `expires_at`. If the function answers with
+  the JSON body `{"decision": "approve"}` or `{"decision": "reject"}`, that decides the
+  request. Any other answer leaves the request waiting; the function, or whoever it passed
+  the addresses to, decides later by calling an address. The function may keep the request
+  open for as long as the approval request waits. When the request has ended, the function
+  receives a second event with `ce-type: grimbox.approval.ended` and, as `ce-id`, the
+  identifier with `-ended` after it. Its body has `id`, `endpoint`, `key`, `connection`,
+  `tool`, `arguments`, `ended_at` and `status`, which is `approved`, `rejected`, `timed
+  out` or `cancelled`. It comes also when the function decided itself. It comes after the
+  function has answered the first event; one that has not done so within five seconds
+  after the end is let go. The answer to it means nothing, and it can come twice when the
+  hub was stopped meanwhile. The hub sends the events to the container directly, not
+  through the function's public address, and refuses a request to that address whose
+  `ce-type` begins with `grimbox.`: a function can trust that they come from the hub.
 - **FN-12 Removal.** Removing a function stops its container and deletes its data. A
   function that a connection names as its approval function cannot be removed.
 - **FN-13 Output.** The hub keeps the last 200 lines the container of a function printed
@@ -845,8 +857,9 @@ scenario may depend on a service on the internet.
   address. Two connections with different approval functions each reach their own. A
   connection without an approval function waits for an address. In both cases the request
   is listed while it waits and after it ended. While a call waits, an agent that asked for
-  progress receives notifications. A request whose agent stopped
-  waiting is cancelled.
+  progress receives notifications. A request whose agent stopped waiting is cancelled. The
+  function is told of every end: of a decision made elsewhere, of the end of the waiting
+  time, of a cancellation, and of one that came with a stop of the hub.
 - **A-10 `eval_code`.** Code calls two tools and combines their results. A call from code
   that requires approval waits and then continues. A call the rules refuse raises an
   error the code handles. The time limit stops a loop that never ends.

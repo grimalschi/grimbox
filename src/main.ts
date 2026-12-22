@@ -14,7 +14,7 @@ import { handleFunctionRequest, functionRunners } from './functions.ts';
 import { handleAgentRequest, handleAgentUpgrade, handleFromAgent, agentsReachTheHubAt, agentRunners } from './agents.ts';
 import * as oauthServer from './oauth-server.ts';
 import { oauthProvider, connectionForState, CALLBACK_PATH } from './oauth-client.ts';
-import { approvalForToken, cancelLeftovers, decide } from './approvals.ts';
+import { approvalForToken, cancelLeftovers, decide, stopTelling } from './approvals.ts';
 import { runners, fieldValues, substitute } from './runtime.ts';
 import { addressForAgents, locateHub, removeLeftovers } from './containers.ts';
 import { prepareHubConnection } from './hub-connection.ts';
@@ -205,6 +205,7 @@ async function shutdown(): Promise<void> {
   if (stopping) process.exit(1);
   stopping = true;
   console.log('grimbox stopping: stopping containers');
+  stopTelling();
   for (const s of [server, inside]) {
     s.close();
     s.closeAllConnections();

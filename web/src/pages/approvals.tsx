@@ -17,7 +17,7 @@ export function ApprovalsPage() {
     <Page
       crumbs={[{ label: 'Approvals' }]}
       title="Approvals"
-      description="Calls of tools that require approval. A request waits here until someone decides it, with the buttons or through one of its two addresses: whoever has an address can decide. If the connection names an approval function, the function is told about the request as well."
+      description="Calls of tools that require approval. A request waits here until someone decides it, with the buttons or through one of its two addresses: whoever has an address can decide. If the connection names an approval function, the function is told about the request as well, and how it ended."
     >
       {error && <Note kind="bad">{error.message}</Note>}
       {!data ? !error && <Loading /> : (
@@ -82,7 +82,9 @@ export function ApprovalsPage() {
                       <td className={table.cell}><Tag mono>{a.request.endpoint}</Tag></td>
                       <td className={`${table.cell} whitespace-nowrap`}>{a.request.key}</td>
                       <td className={`${table.cell} max-w-[260px]`}><div className="truncate font-mono text-xs text-muted-foreground" title={JSON.stringify(a.request.arguments)}>{JSON.stringify(a.request.arguments)}</div></td>
-                      <td className={table.cell}>{a.function ? <Tag mono>{a.function}</Tag> : <span className="text-muted-foreground">A person</span>}</td>
+                      <td className={table.cell}>{a.function ? <Tag mono>{a.function}</Tag> : <span className="text-muted-foreground">A person</span>}
+                        {a.function_error && <div className="mt-0.5 max-w-[220px] truncate text-xs text-destructive" title={a.function_error}>Failed: {a.function_error}</div>}
+                      </td>
                       <td className={table.cell}><Tag color={ENDED[a.status] ?? 'gray'}>{a.status[0].toUpperCase() + a.status.slice(1)}</Tag></td>
                     </tr>
                   ))}

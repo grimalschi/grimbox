@@ -136,7 +136,7 @@ operation({
     id,
     name: text('The new name'),
     values,
-    approval_function_id: { type: ['integer', 'null'], description: 'The function that receives the approval requests for the tools of this connection; null: none' },
+    approval_function_id: { type: ['integer', 'null'], description: 'The function that receives the approval requests for the tools of this connection; null: none. It receives them as CloudEvents, a POST to / with the header ce-type: grimbox.approval.requested, whose JSON body has id, endpoint, key, connection, tool, arguments, approve_url, reject_url and expires_at, and later grimbox.approval.ended, which has id and status (approved, rejected, timed out or cancelled) in place of the addresses' },
   },
   required: ['id'],
   redact: (b) => ({ ...b, values: maskValues(getConnection(b.id)?.server_id ?? undefined, b.values) }),

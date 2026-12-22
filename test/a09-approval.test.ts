@@ -29,8 +29,8 @@ const waiting = () => waitFor('a waiting request', async () => {
 });
 const add = (text: string, c = client) => c.callTool({ name: 'notes_add_note', arguments: { text } });
 const journalEntry = async (q: string) => (await hub.op('journal_read', { q }))[0];
-const eventsOf = (functionId: number) => {
-  const file = path.join(hub.dataDir, 'functions', String(functionId), 'events.jsonl');
+const eventsOf = (functionId: number, name = 'events') => {
+  const file = path.join(hub.dataDir, 'functions', String(functionId), `${name}.jsonl`);
   return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
 };
 
@@ -122,6 +122,14 @@ test('A-9: the approval function of the connection receives the request and deci
   assert.match(first.reject_url, /\/approval\//);
   assert.ok(Date.parse(first.expires_at) > Date.now());
 
+  // AP-12: it is also told how each ended, without the addresses, which are of no use any more.
+  await waitFor('the function to be told of both ends', () => eventsOf(approver, 'ended').length === 2);
+  const { ce_id, ended_at, ...told } = eventsOf(approver, 'ended')[0];
+  assert.equal(ce_id, `${first.id}-ended`);
+  assert.ok(Math.abs(Date.parse(ended_at) - Date.now()) < 60_000);
+  assert.deepEqual(told, { id: first.id, endpoint: 'main', key: 'test agent', connection: 'notes', tool: 'add_note', arguments: { text: 'auto approved' }, status: 'approved' });
+  assert.equal(eventsOf(approver, 'ended')[1].status, 'rejected');
+
   // AP-8, AP-11: requests sent to a function are listed like the others.
   const ended = (await approvals()).ended;
   assert.deepEqual(ended.slice(0, 2).map((a: any) => [a.request.arguments.text, a.status, a.function]),
@@ -153,6 +161,41 @@ test('A-9: when the function fails the request keeps waiting, and the failure is
   assert.match(req.function_error, /status 500/);
   await fetch((await approvalAddresses(hub, req.id)).reject_url, { method: 'POST' });
   assert.match(textOf(await call), /Rejected/);
+});
+
+test('A-9: the function is told how a request ended that was not decided by it', async () => {
+  const told = (text: string) => waitFor(`the function to be told of ${text}`, () => eventsOf(approver, 'ended').find((e) => e.arguments?.text === text)?.status);
+  const decided = add('decided in the web interface');
+  await hub.op('approval_decide', { id: (await waiting()).id, decision: 'approve' });
+  assert.ok(!(await decided).isError);
+  assert.equal(await told('decided in the web interface'), 'approved');
+
+  await hub.op('settings_update', { approval_wait_s: 1 });
+  assert.match(textOf(await add('nobody came')), /Timed out/);
+  assert.equal(await told('nobody came'), 'timed out');
+  await hub.op('settings_update', { approval_wait_s: 900 });
+
+  const ac = new AbortController();
+  const call = client.callTool({ name: 'notes_add_note', arguments: { text: 'given up' } }, undefined, { signal: ac.signal });
+  await waiting();
+  ac.abort();
+  await assert.rejects(call);
+  assert.equal(await told('given up'), 'cancelled');
+
+  // Decided while the function is still passing the request on: it is told of the end after that.
+  const early = add('slowly passed on');
+  const { id } = await waiting();
+  await hub.op('approval_decide', { id, decision: 'reject' });
+  assert.match(textOf(await early), /Rejected/);
+  assert.equal(await told('slowly passed on'), 'rejected');
+  assert.deepEqual(eventsOf(approver, 'ended').slice(-2).map((e) => e.passed_on ?? e.status), [id, 'rejected']);
+
+  // One that cannot be told changes nothing about the request, and the failure is shown with it.
+  const broken = add('for a person, then fail');
+  await hub.op('approval_decide', { id: (await waiting()).id, decision: 'approve' });
+  assert.ok(!(await broken).isError);
+  await waitFor('the failure to be shown', async () => /status 500/.test((await approvals()).ended[0].function_error ?? ''));
+  assert.equal((await approvals()).ended[0].status, 'approved');
 });
 
 test('A-9: a function may keep the request open; when the request ends the function is let go', async () => {
@@ -235,4 +278,27 @@ test('AP-5: a waiting call tells an agent that asked for progress that it is sti
   await hub.op('approval_decide', { id: req.id, decision: 'approve' });
   assert.ok(!(await call).isError, 'the agent was still waiting');
   assert.ok(notifications >= 1, `the agent received ${notifications} progress notification(s)`);
+});
+
+test('AP-12: what a hub that stops could not tell a function it tells after its next start', async () => {
+  await hub.op('connection_update', { id: s.connectionId, approval_function_id: approver });
+  for (const how of ['stop', 'kill'] as const) {
+    const text = `waiting at the ${how}`;
+    const again = await mcpClient(s.endpointUrl, s.key);
+    const call = add(text, again).catch(() => 'broken off');
+    await waitFor('the function to be asked', () => eventsOf(approver).some((e) => e.arguments.text === text));
+    await hub[how]();
+    await hub.start();
+    await hub.signIn();
+    await waitFor('the function to be told', () => eventsOf(approver, 'ended').some((e) => e.arguments?.text === text && e.status === 'cancelled'), 20_000);
+    await again.close();
+    await call;
+  }
+  // Each once, and nothing of the time before.
+  await hub.stop();
+  const before = eventsOf(approver, 'ended').length;
+  await hub.start();
+  await hub.signIn();
+  await sleep(2500);
+  assert.equal(eventsOf(approver, 'ended').length, before);
 });
