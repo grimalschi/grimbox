@@ -7,9 +7,16 @@ import { toolsOf, confirmTools, enableTools, reviewMark } from '../tools.ts';
 import { oauthProvider, setManualClient, redirectUrl } from '../oauth-client.ts';
 import { validatorOf } from '../schema.ts';
 import { serverSource } from './servers.ts';
-import { operation, invalid, missing, conflict, checkName, MASK, id, text, list } from './registry.ts';
+import { operation, invalid, missing, conflict, MASK, id, text, list } from './registry.ts';
 
 const values = { type: 'object', additionalProperties: { type: 'string' }, description: 'Values of the fields the server declares, by field name' };
+
+// EP-1: the name begins the names of the connection's tools by default (EP-3), so it has only what
+// agents accept in the name of a tool.
+function checkConnectionName(name: string): string {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) throw invalid('The name of a connection may have letters, digits, _ and - (up to 64).');
+  return name;
+}
 
 export function existingConnection(connectionId: number): Connection {
   const c = getConnection(connectionId);
@@ -93,7 +100,7 @@ operation({
   name: 'connection_list',
   description: 'Lists the connections: each is a server plus the values, data, enabled tools and rules of one use of it. The connection grimbox is the hub itself.',
   input: {},
-  run: () => all<{ id: number }>('SELECT id FROM connections ORDER BY name').map((r) => summary(getConnection(r.id)!)),
+  run: () => all<{ id: number }>('SELECT id FROM connections ORDER BY name COLLATE NOCASE').map((r) => summary(getConnection(r.id)!)),
 });
 
 operation({
@@ -107,11 +114,11 @@ operation({
 operation({
   name: 'connection_create',
   description: 'Creates a connection to a server with the given values. The hub starts or reaches the server and reads its tools; the tools arrive turned off, to be confirmed and enabled. If the server cannot start, the connection is kept with the reason.',
-  input: { name: text('Lowercase letters, digits, _ and -; the default prefix of its tools on an endpoint'), server_id: id, values },
+  input: { name: text('Letters, digits, _ and -; the default prefix of its tools on an endpoint'), server_id: id, values },
   required: ['name', 'server_id'],
   redact: (b) => ({ ...b, values: maskValues(b.server_id, b.values) }),
   run: async (b) => {
-    const name = checkName(b.name.trim(), 'a connection');
+    const name = checkConnectionName(b.name.trim());
     if (get('SELECT 1 FROM connections WHERE name = ?', name)) throw conflict('Another connection has this name.');
     const server = getServer(b.server_id);
     if (!server) throw invalid('Choose a server.');
@@ -141,7 +148,7 @@ operation({
     let vals = c.vals;
     if (b.name !== undefined || b.values !== undefined) {
       const server = withServer(c);
-      if (b.name !== undefined) name = checkName(b.name.trim(), 'a connection');
+      if (b.name !== undefined) name = checkConnectionName(b.name.trim());
       if (get('SELECT 1 FROM connections WHERE name = ? AND id != ?', name, c.id)) throw conflict('Another connection has this name.');
       vals = mergeValues(server, c.vals, b.values);
     }

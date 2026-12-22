@@ -97,7 +97,7 @@ export function serverSource(s: Server): string {
 }
 
 function view(s: Server): unknown {
-  return { ...s, source: serverSource(s), connections: all('SELECT id, name FROM connections WHERE server_id = ? ORDER BY name', s.id) };
+  return { ...s, source: serverSource(s), connections: all('SELECT id, name FROM connections WHERE server_id = ? ORDER BY name COLLATE NOCASE', s.id) };
 }
 
 function existing(serverId: number): Server {

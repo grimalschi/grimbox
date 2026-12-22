@@ -88,7 +88,9 @@ export function Choice({ value, onChange, options, name, className, size }: {
 }) {
   return (
     <Select value={value} onValueChange={(v) => onChange(String(v))} items={options} name={name}>
-      <SelectTrigger className={cn('w-full', className)} size={size} data-name={name}><SelectValue /></SelectTrigger>
+      <SelectTrigger className={cn('w-full', className)} size={size} data-name={name}>
+        <SelectValue className="min-w-0">{(v: string) => <span className="truncate">{options.find((o) => o.value === v)?.label ?? v}</span>}</SelectValue>
+      </SelectTrigger>
       <SelectContent alignItemWithTrigger={false} align="start" className="w-auto max-w-[min(32rem,92vw)] min-w-(--anchor-width)">
         {options.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
       </SelectContent>

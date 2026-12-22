@@ -31,7 +31,7 @@ export function Page({ crumbs, title, badge, description, actions, wide, childre
       </header>
       <div className={cn('mx-auto w-full px-12 pt-7 pb-28', wide ? 'max-w-[1280px]' : 'max-w-[1040px]')}>
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-[28px] leading-9 font-bold">{title}</h1>
+          <h1 className="min-w-0 text-[28px] leading-9 font-bold wrap-anywhere">{title}</h1>
           {badge}
         </div>
         {description && <p className="mt-2 max-w-[720px] leading-relaxed text-muted-foreground">{description}</p>}

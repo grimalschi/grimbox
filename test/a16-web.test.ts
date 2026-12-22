@@ -185,6 +185,27 @@ test('A-16: the admin works through the web interface', async (t) => {
     assert.equal((await hub.op('function_list'))[0].approves_for[0], 'time');
   });
 
+  await step('renames a connection; the endpoint keeps the names of its tools', async () => {
+    await section('Connections');
+    await page.getByRole('link', { name: 'time', exact: true }).click();
+    await button('More').click();
+    await page.getByRole('menuitem', { name: 'Rename' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.locator('input[name=name]').fill('clock');
+    await button('Rename', dialog).click();
+    await heading('clock').waitFor();
+    await section('Endpoints');
+    await page.getByRole('link', { name: 'assistant', exact: true }).click();
+    await page.getByText('time_get_current_time', { exact: true }).first().waitFor();
+    // EP-3: the admin changes the prefix of the attachment.
+    await button('Change prefix').click();
+    const popover = page.locator('[data-slot=popover-content]');
+    await popover.locator('input[name=prefix]').fill('clock_');
+    await button('Save', popover).click();
+    await page.getByText('clock_get_current_time', { exact: true }).first().waitFor();
+    await popover.waitFor({ state: 'detached' });
+  });
+
   await step('sees the hub itself among the connections, with the operations as its tools', async () => {
     await section('Connections');
     await page.getByRole('link', { name: 'grimbox', exact: true }).click();

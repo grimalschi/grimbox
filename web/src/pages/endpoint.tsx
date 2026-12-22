@@ -8,11 +8,20 @@ import { Button } from '@/components/ui/button.tsx';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog.tsx';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu.tsx';
 import { Input } from '@/components/ui/input.tsx';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover.tsx';
 import { Switch } from '@/components/ui/switch.tsx';
 import { useConfirm } from '@/components/confirm.tsx';
 import { Choice, Copyable, CopyButton, Field } from '@/components/fields.tsx';
 import { Empty, Loading, Note, Page, Properties, Property, Section, table } from '@/components/page.tsx';
 import { KindTag, Status, Tag } from '@/components/tag.tsx';
+
+function PrefixField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  return (
+    <Field label="Prefix" hint={<>Agents see each tool as the prefix followed by its name, for example <code>{value}search</code>.</>}>
+      <Input name="prefix" className="font-mono text-[13px]" value={value} onChange={(e) => onChange(e.target.value)} />
+    </Field>
+  );
+}
 
 function Attach({ endpoint, open, onClose }: { endpoint: any; open: boolean; onClose: () => void }) {
   const { data } = useOp<any[]>('connection_list');
@@ -42,9 +51,7 @@ function Attach({ endpoint, open, onClose }: { endpoint: any; open: boolean; onC
                 <Choice name="connection" value={connectionId} onChange={(v) => { setConnectionId(v); setPrefix(null); }}
                   options={[{ value: '', label: 'Choose a connection…' }, ...options.map((c) => ({ value: String(c.id), label: `${c.name} (${c.server ? c.server.name : 'the hub itself'})` }))]} />
               </Field>
-              <Field label="Prefix" hint={<>Agents see each tool as the prefix followed by its name, for example <code>{effective}search</code>.</>}>
-                <Input name="prefix" className="font-mono text-[13px]" value={effective} onChange={(e) => setPrefix(e.target.value)} />
-              </Field>
+              <PrefixField value={effective} onChange={setPrefix} />
             </>
           )}
           <DialogFooter>
@@ -68,7 +75,7 @@ function IssueKey({ endpoint, open, onClose }: { endpoint: any; open: boolean; o
   };
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!o) close(); }}>
-      <DialogContent className="sm:max-w-[560px]">
+      <DialogContent className="sm:max-w-[680px]">
         {issued ? (
           <div className="flex flex-col gap-4">
             <DialogHeader>
@@ -81,7 +88,7 @@ function IssueKey({ endpoint, open, onClose }: { endpoint: any; open: boolean; o
             </div>
             <div>
               <div className="mb-1.5 text-[13px] font-medium">Example: Claude Code</div>
-              <pre className="overflow-x-auto rounded-lg bg-muted p-3 text-xs leading-relaxed">{`claude mcp add --transport http ${endpoint.name} ${endpoint.url} \\\n  --header "Authorization: Bearer ${issued}"`}</pre>
+              <pre className="rounded-lg bg-muted p-3 text-xs leading-relaxed whitespace-pre-wrap">{`claude mcp add --transport http ${endpoint.name} \\\n  ${endpoint.url} \\\n  --header "Authorization: Bearer ${issued}"`}</pre>
             </div>
             <DialogFooter><Button onClick={close}>Done</Button></DialogFooter>
           </div>
@@ -160,26 +167,28 @@ function KeyRow({ k }: { k: any }) {
 }
 
 function Prefix({ endpointId, a }: { endpointId: number; a: any }) {
-  const [editing, setEditing] = useState(false);
+  const [open, setOpen] = useState(false);
   const [value, setValue] = useState(a.prefix);
   const save = async (e: FormEvent) => {
     e.preventDefault();
-    if (await run('endpoint_prefix_set', { endpoint_id: endpointId, connection_id: a.connection_id, prefix: value }, 'Prefix changed')) setEditing(false);
+    if (await run('endpoint_prefix_set', { endpoint_id: endpointId, connection_id: a.connection_id, prefix: value }, 'Prefix changed')) setOpen(false);
   };
-  if (!editing) {
-    return (
-      <span className="flex items-center gap-1">
-        {a.prefix ? <Tag mono>{a.prefix}</Tag> : <span className="text-faint">None</span>}
-        <Button variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label="Change prefix" onClick={() => setEditing(true)}><Pencil /></Button>
-      </span>
-    );
-  }
   return (
-    <form className="flex max-w-[260px] gap-1.5" onSubmit={save}>
-      <Input autoFocus className="h-7 font-mono text-[13px]" value={value} onChange={(e) => setValue(e.target.value)} />
-      <Button type="submit" size="sm">Save</Button>
-      <Button type="button" size="sm" variant="ghost" onClick={() => { setEditing(false); setValue(a.prefix); }}>Cancel</Button>
-    </form>
+    <span className="flex items-center gap-1">
+      {a.prefix ? <Tag mono>{a.prefix}</Tag> : <span className="text-faint">None</span>}
+      <Popover open={open} onOpenChange={(o) => { if (o) setValue(a.prefix); setOpen(o); }}>
+        <PopoverTrigger render={<Button variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label="Change prefix" />}><Pencil /></PopoverTrigger>
+        <PopoverContent align="start" className="w-80 p-3">
+          <form onSubmit={save} className="flex flex-col gap-3">
+            <PrefixField value={value} onChange={setValue} />
+            <div className="flex justify-end gap-2">
+              <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>
+              <Button type="submit" size="sm">Save</Button>
+            </div>
+          </form>
+        </PopoverContent>
+      </Popover>
+    </span>
   );
 }
 

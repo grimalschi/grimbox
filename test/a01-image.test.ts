@@ -87,3 +87,33 @@ test('EP-4, EP-6: no key, another endpoint\'s key, a revoked key and a turned-of
   await hub.op('key_revoke', { id: keyId });
   assert.equal((await post('assistant', key)).status, 401, 'with a revoked key');
 });
+
+test('EP-3: a renamed connection keeps the names of its tools on the endpoints it is attached to', async () => {
+  const conn = (await hub.op('connection_list')).find((c: any) => c.name === 'time');
+  const ep = (await hub.op('endpoint_list')).find((e: any) => e.name === 'assistant');
+  await hub.op('connection_update', { id: conn.id, name: 'clock' });
+  assert.equal((await hub.op('connection_get', { id: conn.id })).name, 'clock');
+
+  const { key } = await hub.op('key_issue', { endpoint_id: ep.id, label: 'after the rename' });
+  const client = await mcpClient(`${hub.url}/mcp/assistant`, key);
+  assert.deepEqual((await client.listTools()).tools.map((t) => t.name).sort(), ['time_convert_time', 'time_get_current_time']);
+  const result = await client.callTool({ name: 'time_get_current_time', arguments: { timezone: 'Europe/Paris' } });
+  assert.ok(!result.isError, textOf(result));
+  await client.close();
+  assert.equal((await hub.op('journal_read'))[0].connection, 'clock');
+
+  // An attachment made after the rename takes the new name.
+  const second = await hub.op('endpoint_create', { name: 'second' });
+  await hub.op('endpoint_attach', { endpoint_id: second.id, connection_id: conn.id });
+  assert.equal((await hub.op('endpoint_get', { id: second.id })).attachments[0].prefix, 'clock_');
+
+  // EP-1: a name has what agents accept in the name of a tool, capitals and a leading digit included.
+  await hub.op('connection_update', { id: conn.id, name: '1C-Clock' });
+  await assert.rejects(hub.op('connection_update', { id: conn.id, name: 'Not A Name' }), /letters, digits, _ and -/);
+  // The longest name still gives a default prefix that an endpoint accepts.
+  const longest = 'c'.repeat(64);
+  await hub.op('connection_update', { id: conn.id, name: longest });
+  const third = await hub.op('endpoint_create', { name: 'third' });
+  await hub.op('endpoint_attach', { endpoint_id: third.id, connection_id: conn.id });
+  assert.equal((await hub.op('endpoint_get', { id: third.id })).attachments[0].prefix, `${longest}_`);
+});

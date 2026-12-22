@@ -237,19 +237,23 @@ Rules are set per tool of a connection.
 ## 9. Endpoints
 
 - **EP-1 Address.** An endpoint is an MCP server at `/mcp/<name>` on the hub. The names
-  of endpoints, of connections and of functions consist of lowercase letters, digits, `_`
-  and `-`, and begin with a letter.
+  of endpoints and of functions, which are parts of addresses, consist of lowercase
+  letters, digits, `_` and `-`, and begin with a letter. The name of a connection begins
+  the names of its tools by default (EP-3), so it consists of what agents accept in the
+  name of a tool: letters of either case, digits, `_` and `-`.
 - **EP-2 Content.** An endpoint offers the tools of the connections attached to it that
   pass check 1 of R-1. A connection can be attached to several endpoints, and an endpoint
   can have several connections.
 - **EP-3 Names.** On an endpoint a tool is named by a prefix followed by the name the
   server gave it. The prefix belongs to the attachment of a connection to an endpoint. By
-  default it is the name of the connection followed by `_`. The admin can change it; it
-  may be empty. Attaching a connection, or changing a prefix, is refused when two tools
-  would get the same name; every tool the hub knows of the connection counts, enabled or
-  not. When a server later reports a tool whose name on an endpoint is already taken, the
-  endpoint keeps offering the tool the hub learnt of first, does not offer the other, and
-  its page shows the clash until the admin changes a prefix.
+  default it is the name the connection has when it is attached, followed by `_`. The
+  admin can change it; it may be empty. Renaming the connection later leaves the prefix
+  as it is, so agents keep seeing the same names. Attaching a connection, or changing a
+  prefix, is refused when two tools would get the same name; every tool the hub knows of
+  the connection counts, enabled or not. When a server later reports a tool whose name on
+  an endpoint is already taken, the endpoint keeps offering the tool the hub learnt of
+  first, does not offer the other, and its page shows the clash until the admin changes a
+  prefix.
 - **EP-4 Keys.** An agent can use an endpoint with a key sent in the `Authorization`
   header. Keys are issued per endpoint and carry a label. The admin can see a key again
   at any time. A key can be revoked. The hub records when a key was last used. Revoking

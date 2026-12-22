@@ -44,7 +44,7 @@ export function ApprovalsPage() {
                         <Button onClick={() => decide(a, 'approve')}>Approve</Button>
                       </div>
                     </div>
-                    <pre className="mt-3 max-h-72 overflow-auto rounded-lg bg-muted p-3 text-[12.5px] leading-relaxed">{JSON.stringify(a.request.arguments, null, 2)}</pre>
+                    <pre className="mt-3 max-h-72 overflow-auto rounded-lg bg-muted p-3 text-[12.5px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{JSON.stringify(a.request.arguments, null, 2)}</pre>
                     {a.function_error && (
                       <div className="mt-3">
                         <Note kind="bad" title="The approval function failed, so the request waits for a person."><pre className="mt-1 text-xs whitespace-pre-wrap">{a.function_error}</pre></Note>

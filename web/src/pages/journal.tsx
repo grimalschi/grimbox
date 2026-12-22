@@ -54,7 +54,7 @@ function Detail({ id }: { id: number }) {
       </Properties>
       <div>
         <h3 className="mb-2 text-[13px] font-semibold">{d.code ? 'Code' : 'Arguments'}</h3>
-        <pre className="max-h-96 overflow-auto rounded-lg bg-muted p-3 text-[12.5px] leading-relaxed">{d.code ?? JSON.stringify(d.arguments, null, 2)}</pre>
+        <pre className="max-h-96 overflow-auto rounded-lg bg-muted p-3 text-[12.5px] leading-relaxed whitespace-pre-wrap">{d.code ?? JSON.stringify(d.arguments, null, 2)}</pre>
       </div>
       {d.children.length > 0 && (
         <div>

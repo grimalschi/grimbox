@@ -65,7 +65,7 @@ function summary(fn: Fn): Record<string, unknown> {
     url: functionUrl(fn.name),
     state: functionRunners.state(fn.id),
     error: fn.error,
-    approves_for: all<{ name: string }>('SELECT name FROM connections WHERE approval_function_id = ? ORDER BY name', fn.id).map((c) => c.name),
+    approves_for: all<{ name: string }>('SELECT name FROM connections WHERE approval_function_id = ? ORDER BY name COLLATE NOCASE', fn.id).map((c) => c.name),
   };
 }
 

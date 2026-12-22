@@ -1,12 +1,13 @@
 // The page of one connection: what it is, its tools with their rules, and its values.
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { Cable, ChevronRight, Ellipsis, Folder, RotateCw, Server, ShieldCheck, SquareTerminal, Trash2, Waypoints } from 'lucide-react';
+import { Cable, ChevronRight, Ellipsis, Folder, Pencil, RotateCw, Server, ShieldCheck, SquareTerminal, Trash2, Waypoints } from 'lucide-react';
 import { run, useOp } from '@/lib/api.ts';
 import { periodText } from '@/lib/format.ts';
 import { cn } from '@/lib/utils.ts';
 import { Button } from '@/components/ui/button.tsx';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu.tsx';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog.tsx';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu.tsx';
 import { Input } from '@/components/ui/input.tsx';
 import { Checkbox } from '@/components/ui/checkbox.tsx';
 import { Switch } from '@/components/ui/switch.tsx';
@@ -91,18 +92,14 @@ function Tools({ c, open }: { c: any; open: (name: string) => void }) {
 
 function Values({ c }: { c: any }) {
   const [values, setValues] = useState<Record<string, string>>(c.values);
-  const [name, setName] = useState<string>(c.name);
-  useEffect(() => { setValues(c.values); setName(c.name); }, [c.id]);
+  useEffect(() => { setValues(c.values); }, [c.id]);
   const save = (e: FormEvent) => {
     e.preventDefault();
-    run('connection_update', { id: c.id, name, values }, 'Saved');
+    run('connection_update', { id: c.id, values }, 'Saved');
   };
   return (
     <Section title="Values" description="Secrets are never shown to agents. Saving changed values stops the running server; the next call starts it with them.">
       <form onSubmit={save} className="flex max-w-[560px] flex-col gap-4">
-        <Field label="Connection name" hint="Lowercase letters, digits, _ and -. By default endpoints name its tools <name>_<tool>.">
-          <Input name="connection-name" className="font-mono text-[13px]" value={name} onChange={(e) => setName(e.target.value)} />
-        </Field>
         {c.fields.map((f: any) => (
           <Field
             key={f.name}
@@ -123,6 +120,33 @@ function Values({ c }: { c: any }) {
         <div><Button type="submit">Save values</Button></div>
       </form>
     </Section>
+  );
+}
+
+function Rename({ c, onClose }: { c: any; onClose: () => void }) {
+  const [name, setName] = useState<string>(c.name);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (await run('connection_update', { id: c.id, name }, 'Connection renamed')) onClose();
+  };
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
+      <DialogContent>
+        <form onSubmit={submit} className="flex flex-col gap-4">
+          <DialogHeader>
+            <DialogTitle>Rename the connection</DialogTitle>
+            <DialogDescription>Endpoints keep their prefixes, so agents see its tools under the same names.</DialogDescription>
+          </DialogHeader>
+          <Field label="Name" hint="Letters, digits, _ and -.">
+            <Input name="name" autoFocus required className="font-mono text-[13px]" value={name} onChange={(e) => setName(e.target.value.trim())} />
+          </Field>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
+            <Button type="submit">Rename</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -178,6 +202,7 @@ export function ConnectionPage() {
   const [tool, setTool] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [terminal, setTerminal] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const confirm = useConfirm();
   const navigate = useNavigate();
   const crumbs = [{ label: 'Connections', to: '/connections' }, { label: c?.name ?? '…' }];
@@ -207,6 +232,8 @@ export function ConnectionPage() {
           <DropdownMenu>
             <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label="More" />}><Ellipsis /></DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-52">
+              <DropdownMenuItem onClick={() => setRenaming(true)}><Pencil />Rename</DropdownMenuItem>
+              <DropdownMenuSeparator />
               <DropdownMenuItem variant="destructive" onClick={remove}><Trash2 />Remove connection</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -270,6 +297,7 @@ export function ConnectionPage() {
       <Tools c={c} open={setTool} />
       {server && <Values c={c} />}
       <ToolPanel c={c} name={tool} onClose={() => setTool(null)} />
+      {renaming && <Rename c={c} onClose={() => setRenaming(false)} />}
     </Page>
   );
 }

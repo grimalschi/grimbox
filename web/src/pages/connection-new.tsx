@@ -42,7 +42,7 @@ export function NewConnectionPage() {
           </Field>
           {server && (
             <>
-              <Field label="Name" hint="Lowercase letters, digits, _ and -. Endpoints show its tools as <name>_<tool> unless you choose another prefix.">
+              <Field label="Name" hint="Letters, digits, _ and -. Endpoints show its tools as <name>_<tool> unless you choose another prefix.">
                 <Input name="name" className="font-mono text-[13px]" placeholder={suggest(server.name)} value={name} onChange={(e) => setName(e.target.value.trim())} />
               </Field>
               {server.fields.map((f: any) => (

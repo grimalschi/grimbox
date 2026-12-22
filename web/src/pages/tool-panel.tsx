@@ -201,7 +201,7 @@ export function ToolPanel({ c, name, onClose }: { c: any; name: string | null; o
                   Definition as stored
                 </CollapsibleTrigger>
                 <CollapsibleContent>
-                  <pre className="mt-2 max-h-80 overflow-auto rounded-lg bg-muted p-3 text-xs leading-relaxed">{JSON.stringify(t.definition, null, 2)}</pre>
+                  <pre className="mt-2 max-h-80 overflow-auto rounded-lg bg-muted p-3 text-xs leading-relaxed whitespace-pre-wrap">{JSON.stringify(t.definition, null, 2)}</pre>
                 </CollapsibleContent>
               </Collapsible>
             </div>

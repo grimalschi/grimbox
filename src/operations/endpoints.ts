@@ -15,7 +15,7 @@ function existing(endpointId: number): EndpointRow {
 }
 
 function checkPrefix(prefix: string): string {
-  if (!/^[A-Za-z0-9_-]{0,64}$/.test(prefix)) throw invalid('A prefix may have letters, digits, _ and -; it may be empty.');
+  if (!/^[A-Za-z0-9_-]{0,128}$/.test(prefix)) throw invalid('A prefix may have letters, digits, _ and - (up to 128); it may be empty.');
   return prefix;
 }
 
