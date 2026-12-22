@@ -1,17 +1,17 @@
 // One form for adding and changing a function, with its address and what its container printed.
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { Ellipsis, Link2, Plus, RotateCw, ShieldCheck, Trash2, X } from 'lucide-react';
+import { Ellipsis, Link2, RotateCw, ShieldCheck, Trash2 } from 'lucide-react';
 import { run, useOp } from '@/lib/api.ts';
 import { cn } from '@/lib/utils.ts';
 import { Button, buttonVariants } from '@/components/ui/button.tsx';
-import { Checkbox } from '@/components/ui/checkbox.tsx';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu.tsx';
 import { Input } from '@/components/ui/input.tsx';
 import { useConfirm } from '@/components/confirm.tsx';
 import { FilesEditor, Segmented } from '@/components/editors.tsx';
-import { Copyable, Field, SecretInput } from '@/components/fields.tsx';
+import { Copyable, Field } from '@/components/fields.tsx';
 import { Loading, Note, Page, Properties, Property, Section } from '@/components/page.tsx';
+import { Lifetime, Output, Variables } from '@/components/service-form.tsx';
 import { RunState, Tag } from '@/components/tag.tsx';
 
 const BLANK = {
@@ -21,35 +21,6 @@ const BLANK = {
     { path: 'server.mjs', content: "import http from 'node:http';\n\nhttp.createServer((req, res) => {\n  res.end('Hello from a function.\\n');\n}).listen(process.env.PORT);\n" },
   ],
 };
-
-type Variable = { name: string; value: string; secret: boolean };
-
-function Variables({ env, onChange, functionId }: { env: Variable[]; onChange: (env: Variable[]) => void; functionId: number | null }) {
-  const set = (i: number, patch: Partial<Variable>) => onChange(env.map((e, j) => (j === i ? { ...e, ...patch } : e)));
-  return (
-    <div className="flex flex-col gap-2" data-testid="env-editor">
-      {env.length > 0 && (
-        <div className="grid max-w-[820px] grid-cols-[220px_minmax(0,1fr)_56px_32px] items-center gap-x-2 gap-y-2">
-          {['Name', 'Value', 'Secret', ''].map((h) => <div key={h} className={cn('text-[12.5px] text-muted-foreground', h === 'Secret' && 'text-center')}>{h}</div>)}
-          {env.map((e, i) => (
-            <div key={i} className="contents">
-              <Input name={`env-name-${i}`} className="font-mono text-[13px]" placeholder="BOT_TOKEN" value={e.name} onChange={(ev) => set(i, { name: ev.target.value })} />
-              {e.secret ? (
-                <SecretInput name={`env-value-${i}`} value={e.value} onChange={(value) => set(i, { value })}
-                  reveal={functionId === null ? undefined : () => run('secret_show', { kind: 'function_value', id: functionId, name: e.name })} />
-              ) : (
-                <Input name={`env-value-${i}`} className="font-mono text-[13px]" value={e.value} onChange={(ev) => set(i, { value: ev.target.value })} />
-              )}
-              <Checkbox name={`env-secret-${i}`} className="justify-self-center" checked={e.secret} onCheckedChange={(v) => set(i, { secret: !!v })} aria-label="Secret" />
-              <Button type="button" variant="ghost" size="icon" aria-label="Remove variable" onClick={() => onChange(env.filter((_, j) => j !== i))}><X /></Button>
-            </div>
-          ))}
-        </div>
-      )}
-      <div><Button type="button" variant="outline" size="sm" onClick={() => onChange([...env, { name: '', value: '', secret: false }])}><Plus />Add variable</Button></div>
-    </div>
-  );
-}
 
 export function FunctionPage() {
   const params = useParams();
@@ -123,7 +94,7 @@ export function FunctionPage() {
               <Field label="Name" className="min-w-[280px] flex-1" hint={<>Lowercase letters, digits, _ and -. The function is reached at <code>/fn/{f.name || 'name'}/</code>; it receives the path without that part.</>}>
                 <Input name="function-name" required className="font-mono text-[13px]" placeholder="telegram" value={f.name} onChange={(e) => set({ name: e.target.value.trim() })} />
               </Field>
-              <Field label="Kind"><Segmented name="kind" value={f.kind} onChange={(kind) => set({ kind })} options={[['files', 'Files'], ['image', 'Image']]} /></Field>
+              <Field label="Kind" group><Segmented name="kind" value={f.kind} onChange={(kind) => set({ kind })} options={[['files', 'Files'], ['image', 'Image']]} /></Field>
             </div>
             {f.kind === 'image' && (
               <Field label="Image" hint="Any image that serves HTTP on the port given in PORT, for example one made for Cloud Run or with a Functions Framework. The hub pulls it if it is missing.">
@@ -140,19 +111,10 @@ export function FunctionPage() {
         )}
 
         <Section title="Environment variables" description="What the function needs to know, such as the token of a bot. Secrets are never shown to agents. The hub adds PORT.">
-          <Variables env={f.env} onChange={(env) => set({ env })} functionId={isNew ? null : id} />
+          <Variables env={f.env} onChange={(env) => set({ env })} placeholder="BOT_TOKEN" stored={isNew ? undefined : { kind: 'function_value', id }} />
         </Section>
 
-        <Section title="Lifetime">
-          <div className="grid max-w-[900px] grid-cols-2 gap-4">
-            <Field label="Idle time, seconds" hint="How long the function keeps running after its last request. Empty: the default from Settings.">
-              <Input type="number" min={1} name="idle" placeholder="Default" value={f.idle_s ?? ''} onChange={(e) => set({ idle_s: e.target.value === '' ? null : Number(e.target.value) })} />
-            </Field>
-            <Field label="Stop time, seconds" hint="How long the function is given to save its state when it is stopped, before it is killed. Empty: the default.">
-              <Input type="number" min={0} name="stop" placeholder="Default" value={f.stop_s ?? ''} onChange={(e) => set({ stop_s: e.target.value === '' ? null : Number(e.target.value) })} />
-            </Field>
-          </div>
-        </Section>
+        <Lifetime what="function" times={f} onChange={set} />
 
         <div className="mt-10 flex items-center gap-2 border-t pt-5">
           <Button type="submit" disabled={busy}>{isNew ? 'Create function' : 'Save function'}</Button>
@@ -161,13 +123,7 @@ export function FunctionPage() {
         </div>
       </form>
 
-      {!isNew && (
-        <Section title="Output" description="The last lines the container printed.">
-          {data.output
-            ? <pre className="max-h-96 overflow-auto rounded-lg bg-[#2b2a27] p-4 text-[12.5px] leading-relaxed text-[#e9e9e7]" data-testid="function-output">{data.output}</pre>
-            : <p className="text-[13px] text-muted-foreground">Nothing printed yet.</p>}
-        </Section>
-      )}
+      {!isNew && <Output text={data.output} testid="function-output" />}
     </Page>
   );
 }

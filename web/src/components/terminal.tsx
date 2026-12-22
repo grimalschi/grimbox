@@ -1,19 +1,29 @@
-// The sign-in terminal: the sign-in command of a connection, running in its container.
+// A terminal into a container: the sign-in of a connection, or the terminal of an agent.
 // It works through the same operations an agent would use: start, read, write, resize, end.
 import { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { op } from '@/lib/api.ts';
+import { cn } from '@/lib/utils.ts';
 import { Button } from '@/components/ui/button.tsx';
 
-export function SignInTerminal({ connectionId, onEnd }: { connectionId: number; onEnd: () => void }) {
+const DARK = { background: '#2b2a27', foreground: '#e9e9e7', cursor: '#e9e9e7' };
+const LIGHT = { background: '#ffffff', foreground: '#37352f', cursor: '#37352f', cursorAccent: '#ffffff', selectionBackground: '#2383e238' };
+
+// `operations` is how their names begin, `owner` the input that says whose container it is.
+export function ContainerTerminal({ operations, owner, onEnd, light, className }: {
+  operations: 'signin' | 'agent_terminal';
+  owner: Record<string, number>;
+  onEnd: () => void;
+  light?: boolean;
+  className?: string;
+}) {
   const box = useRef<HTMLDivElement>(null);
-  const [status, setStatus] = useState({ ended: false, running: false, message: 'Stopping the server and starting the sign-in command…' });
+  const [status, setStatus] = useState({ ended: false, message: 'Starting…' });
   useEffect(() => {
     const term = new Terminal({
-      fontFamily: "'JetBrains Mono Variable', monospace", fontSize: 13, cursorBlink: true,
-      theme: { background: '#2b2a27', foreground: '#e9e9e7', cursor: '#e9e9e7' },
+      fontFamily: "'JetBrains Mono Variable', monospace", fontSize: 13, cursorBlink: true, theme: light ? LIGHT : DARK,
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -21,29 +31,39 @@ export function SignInTerminal({ connectionId, onEnd }: { connectionId: number; 
     fit.fit();
     term.focus();
     let closed = false;
-    let started = false;
+    // Set while it runs: its number, so that one opened later in another window is left alone.
+    let session: number | undefined;
     // What is typed is sent in the order it was typed.
     let sending: Promise<unknown> = Promise.resolve();
-    const send = (name: string, input: object) => { sending = sending.then(() => op(name, { connection_id: connectionId, ...input })).catch(() => {}); };
-    const sendSize = () => send('signin_resize', { columns: term.cols, rows: term.rows });
-    const typed = term.onData((data) => send('signin_write', { input: data }));
+    const send = (name: string, input: object = {}) => {
+      sending = sending.then(() => session !== undefined && op(`${operations}_${name}`, { ...owner, session, ...input })).catch(() => {});
+      return sending;
+    };
+    const sendSize = () => send('resize', { columns: term.cols, rows: term.rows });
+    const typed = term.onData((data) => send('write', { input: data }));
     const onResize = () => { fit.fit(); sendSize(); };
     window.addEventListener('resize', onResize);
     const start = setTimeout(async () => {
-      started = true;
       try {
-        await op('signin_start', { connection_id: connectionId });
+        ({ session } = await op(`${operations}_start`, owner));
+        if (closed) return send('end');
         sendSize();
+        let begun = false;
         while (!closed) {
-          const r = await op('signin_read', { connection_id: connectionId });
-          if (r.output) {
-            term.write(r.output);
-            setStatus((s) => (s.running ? s : { ended: false, running: true, message: 'The sign-in command is running. Type in the terminal.' }));
+          // A hub that cannot be reached for a moment is asked again; what it refuses is the end.
+          const r = await op(`${operations}_read`, { ...owner, session }).catch((e) => { if (e.status < 500) throw e; });
+          if (!r) {
+            setStatus({ ended: false, message: 'The hub does not answer. Trying again…' });
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+            continue;
           }
-          if (r.ended) { setStatus({ ended: true, running: false, message: r.message }); break; }
+          if (r.output) term.write(r.output);
+          begun ||= !!r.output;
+          if (begun) setStatus({ ended: false, message: 'Running. Type in the terminal.' });
+          if (r.ended) { session = undefined; setStatus({ ended: true, message: r.message }); break; }
         }
       } catch (e) {
-        setStatus({ ended: true, running: false, message: (e as Error).message });
+        setStatus({ ended: true, message: (e as Error).message });
       }
     });
     return () => {
@@ -51,17 +71,17 @@ export function SignInTerminal({ connectionId, onEnd }: { connectionId: number; 
       clearTimeout(start);
       window.removeEventListener('resize', onResize);
       typed.dispose();
-      if (started) op('signin_end', { connection_id: connectionId }).catch(() => {});
+      send('end');
       term.dispose();
     };
-  }, [connectionId]);
+  }, []);
   return (
     <div>
       <div className="mb-2 flex items-center justify-between gap-3">
-        <div className="text-[13px] text-muted-foreground" data-testid="terminal-status">{status.message}</div>
+        <div className="text-[13px] whitespace-pre-wrap text-muted-foreground" data-testid="terminal-status">{status.message}</div>
         <Button size="sm" variant="outline" onClick={onEnd}>{status.ended ? 'Close' : 'Stop and close'}</Button>
       </div>
-      <div className="h-[380px] overflow-hidden rounded-lg bg-[#2b2a27] p-3" ref={box} data-testid="terminal" />
+      <div className={cn('h-[380px] overflow-hidden rounded-lg p-3', light ? 'border bg-white' : 'bg-[#2b2a27]', className)} ref={box} data-testid="terminal" />
     </div>
   );
 }

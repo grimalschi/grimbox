@@ -1,0 +1,382 @@
+// A-21 The minimal interface of an agent in a real browser: its list of chats with Claude Code, how
+// the agent changes it and how it is repaired, and that it is kept apart from the hub. A stand-in
+// answers in place of the model.
+import { test, after, before } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { chromium, type Browser, type Page } from 'playwright';
+import { startHub, setupNotes, buildInterface, docker, dockerHostAddress, exampleFiles, port, waitFor, ROOT, PASSWORD } from './helpers.ts';
+import { startModel } from './doubles.ts';
+
+buildInterface();
+
+const hub = await startHub('a21');
+const model = await startModel(dockerHostAddress(), port());
+let browser: Browser;
+let page: Page;
+const problems: string[] = [];
+before(async () => {
+  await hub.signIn();
+  await setupNotes(hub, { endpoint: 'office', idle_s: 300 });
+  browser = await chromium.launch();
+  page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  page.setDefaultTimeout(10_000);
+  page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
+  // 502 is what a page is told while the interface is restarted.
+  page.on('console', (m) => { if (m.type() === 'error' && !/401|502/.test(m.text())) problems.push(`console: ${m.text()}`); });
+  await page.goto(hub.url);
+  await page.fill('input[name=password]', PASSWORD);
+  await button('Sign in').click();
+  await page.getByRole('heading', { name: 'Endpoints', exact: true, level: 1 }).waitFor();
+});
+after(async () => {
+  await browser?.close();
+  model.close();
+  await hub.cleanup();
+});
+
+const button = (name: string) => page.getByRole('button', { name, exact: true });
+const frame = () => page.frameLocator('iframe');
+const link = (name: string) => page.getByRole('link', { name, exact: true });
+// The two sides of the interface (AD-4).
+const agents = () => page.locator('aside').getByRole('link', { name: 'Agents' }).first().click();
+const manage = () => page.locator('aside').getByRole('link', { name: 'Manage' }).click();
+
+test('A-21: the admin works with an agent through its list of chats', async (t) => {
+  const step = (name: string, fn: () => Promise<void>) => t.test(name, async () => {
+    try { await fn(); } catch (e) {
+      await page.screenshot({ path: path.join(ROOT, '.test-data', `a21-${name.replace(/\W+/g, '-')}.png`) }).catch(() => {});
+      throw e;
+    }
+  });
+  const consoleShows = (text: string | RegExp, timeout?: number) => frame().locator('.xterm-rows').getByText(text).first().waitFor({ timeout });
+  const say = async (text: string) => { await page.keyboard.type(text); await page.keyboard.press('Enter'); };
+  const chats = () => frame().getByRole('listitem').allInnerTexts();
+  const chat = (title: string) => frame().getByRole('listitem').filter({ hasText: title });
+  // The menu that an agent has in the list.
+  const choose = async (what: string) => {
+    await page.locator('aside').getByRole('link', { name: 'Assistant' }).hover();
+    await button('More about Assistant').click();
+    await page.getByRole('menuitem', { name: what }).click();
+  };
+  const settings = () => choose('Settings');
+  const unread = async () => (await hub.op('agent_list'))[0].unread;
+  let id = 0;
+  const folder = (...names: string[]) => path.join(hub.dataDir, 'agents', String(id), 'files', ...names);
+  const state = async (what: string) => (await hub.op('agent_get', { id })).state === what;
+
+  await step('creates an agent, which needs nothing but a name; its first chat is open', async () => {
+    await agents();
+    await page.getByText('No agents yet').waitFor();
+    assert.equal(await button('New agent').count(), 0);
+    await manage();
+    await page.locator('aside nav').getByRole('link', { name: 'Agents' }).click();
+    await button('New agent').first().click();
+    await page.fill('input[name=agent-name]', 'Assistant');
+    await page.getByLabel('Minimal').check();
+    await button('Create agent').click();
+    // It is created where it is managed, so its settings are what opens.
+    await button('Save agent').waitFor();
+    await link('Open').click();
+    // The first time the image is built.
+    await consoleShows('bypass permissions on', 240_000);
+    await page.locator('aside').getByRole('img', { name: 'Running' }).waitFor();
+    id = Number(new URL(page.url()).pathname.split('/')[2]);
+    // The next run finds the layers of the image and the packages of the interface, and needs
+    // neither the time nor the internet.
+    const [kept, before] = ['grimbox-test-cache:agent', docker('images', '-q', 'grimbox-test-cache:agent')];
+    docker('tag', docker('inspect', '-f', '{{.Config.Image}}', `${hub.prefix}agent-${id}`), kept);
+    // One that something still uses stays.
+    if (before && before !== docker('images', '-q', kept)) try { docker('rmi', before); } catch {}
+    fs.cpSync(folder('interface', 'node_modules'), path.join(ROOT, 'agent/templates/minimal/interface/node_modules'), { recursive: true });
+  });
+
+  await step('gives it what it needs to know in its settings', async () => {
+    await settings();
+    // The stand-in in place of the model.
+    const env = { ANTHROPIC_BASE_URL: model.url, ANTHROPIC_AUTH_TOKEN: 'any', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' };
+    for (const [i, [name, value]] of Object.entries(env).entries()) {
+      await button('Add variable').click();
+      await page.fill(`input[name=env-name-${i}]`, name);
+      await page.fill(`input[name=env-value-${i}]`, value);
+    }
+    assert.deepEqual(await page.getByTestId('files-editor').locator('button.font-mono').allInnerTexts(), ['Dockerfile']);
+    // HA-15: an endpoint with a few tools; there is no key to enter.
+    await page.getByTestId('agent-endpoints').getByText('office').click();
+    await button('Save agent').click();
+    await link('Open').click();
+    await consoleShows('bypass permissions on');
+  });
+
+  await step('a new chat in which nothing has been said is not made again', async () => {
+    await page.reload();
+    await consoleShows('bypass permissions on');
+    await frame().getByRole('button', { name: 'New chat', exact: true }).first().click();
+    await consoleShows('bypass permissions on');
+    assert.deepEqual(await chats(), ['New chat']);
+  });
+
+  await step('Claude Code works in the folder of the agent, without asking for permissions', async () => {
+    await say('hello there');
+    await consoleShows('You said: hello there');
+    await chat('hello there').waitFor();
+    await say('run: echo kept > note.txt; pwd; id -un');
+    await consoleShows('The command has finished.');
+    await consoleShows('/workspace');
+    assert.equal(fs.readFileSync(folder('note.txt'), 'utf8'), 'kept\n');
+  });
+
+  await step('Claude Code has the tools of the endpoint', async () => {
+    await say('tool: mcp__office__notes_add_note {"text": "from a chat"}');
+    await consoleShows('The tool said: Saved note 1.');
+    const [entry] = await hub.op('journal_read');
+    assert.deepEqual([entry.endpoint, entry.key_label, entry.arguments], ['office', 'Agent: Assistant', { text: 'from a chat' }]);
+  });
+
+  await step('Claude Code finds the sign-in to Claude that another agent has made', async () => {
+    const kept = path.join(hub.dataDir, 'agents/sign-in/.credentials.json');
+    const inAnHour = Date.now() + 3_600_000;
+    fs.writeFileSync(kept, JSON.stringify({ claudeAiOauth: { accessToken: 'made-up', refreshToken: 'made-up', expiresAt: inAnHour, refreshTokenExpiresAt: inAnHour, scopes: ['user:inference', 'user:profile'], subscriptionType: 'max' } }), { mode: 0o666 });
+    // Without the token of the stand-in, and without telling anybody outside about the made-up one.
+    const status = JSON.parse(docker('exec', '-e', 'ANTHROPIC_AUTH_TOKEN=', '-e', 'HTTPS_PROXY=http://127.0.0.1:9', `${hub.prefix}agent-${id}`, 'claude', 'auth', 'status'));
+    assert.deepEqual([status.loggedIn, status.authMethod, status.subscriptionType], [true, 'claude.ai', 'max']);
+    fs.rmSync(kept);
+  });
+
+  await step('chats stand in the list by their titles, with what goes on in them', async () => {
+    await chat('About hello there').waitFor();
+    await frame().getByRole('button', { name: 'New chat', exact: true }).first().click();
+    await waitFor('the second chat', async () => (await chats())[0] === 'New chat');
+    await consoleShows('bypass permissions on');
+    await say('slowly 3 and with care');
+    await frame().getByTitle('Working', { exact: true }).waitFor();
+    // The first chat is opened while the second goes on.
+    await chat('About hello there').click();
+    await consoleShows('You said: hello there');
+    await chat('About slowly 3 and with care').waitFor();
+    assert.deepEqual(await chats(), ['About slowly 3 and with care', 'About hello there']);
+    await frame().getByTitle('Working', { exact: true }).waitFor({ state: 'detached' });
+    // Its answer came while nobody looked, which the hub knows as well.
+    await frame().getByTitle('There is something new').waitFor();
+    assert.equal(await unread(), 1);
+    await chat('About slowly 3 and with care').click();
+    await consoleShows('You said: slowly 3 and with care');
+    await frame().getByTitle('There is something new').waitFor({ state: 'detached' });
+    assert.equal(await unread(), 0);
+  });
+
+  await step('a chat open on two screens has the size of the one used last', async () => {
+    const lines = (on: Page) => on.frameLocator('iframe').locator('.xterm-rows > div').count();
+    const own = await lines(page);
+    const small = await browser.newPage({ viewport: { width: 1000, height: 500 }, storageState: await page.context().storageState() });
+    await small.goto(page.url());
+    await waitFor('the size of the small screen', async () => { const n = await lines(page); return n > 0 && n < own && n === await lines(small); });
+    await frame().locator('#console').click();
+    await waitFor('the size of the large screen', async () => await lines(page) === own && await lines(small) === own);
+    // A new chat that is open on one of them is not the new chat of the other.
+    const fresh = (on: Page) => on.frameLocator('iframe').getByRole('button', { name: 'New chat', exact: true }).first().click();
+    await fresh(page);
+    await waitFor('a new chat', async () => (await chats()).filter((c) => c === 'New chat').length === 1);
+    await fresh(small);
+    await waitFor('another new chat', async () => (await chats()).filter((c) => c === 'New chat').length === 2);
+    await small.close();
+    await chat('About slowly 3 and with care').click();
+    await consoleShows('You said: slowly 3 and with care');
+  });
+
+  await step('every key goes to Claude Code', async () => {
+    await page.keyboard.type('the keys do harm');
+    for (const key of ['Control+\\', 'Control+z']) await page.keyboard.press(key);
+    await say('the keys do no harm');
+    await consoleShows(/You said: .*the keys do no harm/);
+  });
+
+  await step('nobody but the hub reaches the interface', async () => {
+    const inside = docker('inspect', '-f', '{{.NetworkSettings.Networks.bridge.IPAddress}}', `${hub.prefix}agent-${id}`);
+    assert.equal((await fetch(`http://${inside}:8080/`)).status, 403);
+    assert.equal((await fetch(`http://${inside}:8080/chats`, { headers: { 'X-Grimbox-Secret': 'made up' } })).status, 403);
+    // The agent itself does, but not a page from elsewhere in a browser of the agent.
+    const asks = (...more: string[]) => docker('exec', `${hub.prefix}agent-${id}`, 'curl', '-s', '-o', '/dev/null', '-w', '%{http_code}', ...more, 'http://localhost:8080/');
+    assert.deepEqual([asks(), asks('-H', 'Origin: http://localhost:8080'), asks('-H', 'Origin: https://example.com'), asks('-H', 'Origin: null')], ['200', '200', '403', '403']);
+  });
+
+  const notice = () => frame().getByRole('status');
+  const asleep = () => notice().filter({ hasText: 'The agent is asleep. Press any key to wake it up.' });
+  const wake = async () => {
+    await page.keyboard.press('a');
+    await notice().waitFor({ state: 'hidden' });
+    await consoleShows('You said: slowly 3 and with care');
+  };
+  // A changed agent starts again.
+  const change = async (what: Record<string, unknown>) => {
+    await hub.op('agent_update', { id, ...what });
+    await asleep().waitFor();
+    await waitFor('the agent to run', () => state('running'));
+    await wake();
+  };
+
+  await step('the agent sleeps, and a key wakes it with its chats', async () => {
+    await change({ idle_s: 3 });
+    // An open page on which nothing happens does not keep it awake.
+    await asleep().waitFor({ timeout: 40_000 });
+    await waitFor('the container to be gone', () => state('asleep'));
+    await wake();
+    await say('and on it goes');
+    await consoleShows('You said: and on it goes');
+    assert.deepEqual(await chats(), ['About slowly 3 and with care', 'About hello there']);
+  });
+
+  // What the agent is told by a command that puts its changed interface in place.
+  const restarts = async (changed: string) => {
+    fs.rmSync(folder('told'), { force: true });
+    await say(`run: cd /workspace/interface; ${changed}; bun restart.ts > ../telling 2>&1; mv ../telling ../told`);
+    await waitFor('the agent to be told', () => fs.existsSync(folder('told')));
+    await frame().getByTitle('Working', { exact: true }).waitFor({ state: 'detached' });
+    return fs.readFileSync(folder('told'), 'utf8');
+  };
+
+  await step('the agent changes its interface in the middle of a chat, which goes on', async () => {
+    await change({ idle_s: 300 });
+    // The numbers of the processes in which the chats run.
+    const consoles = () => docker('exec', `${hub.prefix}agent-${id}`, 'sh', '-c', 'cat /tmp/consoles-8080/*.pid | xargs ps -o pid= -p');
+    const before = consoles();
+    const said = await restarts("sed -i 's/>New chat</>Start a chat</' index.html");
+    assert.equal(said, 'The interface is restarted.\n');
+    // The page that is open has loaded the new one by itself.
+    await frame().getByRole('button', { name: 'Start a chat', exact: true }).waitFor();
+    await consoleShows('The command has finished.');
+    assert.equal(consoles(), before, 'Claude Code was not started again');
+    await say('still here');
+    await consoleShows('You said: still here');
+  });
+
+  await step('an interface that does not work is not put in place', async () => {
+    assert.match(await restarts("echo 'const (' >> server.ts"), /server\.ts:\d+[^]*does not work\. The one that is running was left alone/);
+    assert.match(await restarts("git checkout -q server.ts; sed -i 's/^connect();/connect(;/' index.html"), /Unexpected ;[^]*was left alone/);
+    // What goes wrong in the browser only is told after the restart.
+    const thrown = "sed -i 's/^connect(;/connect(); setTimeout(() => { throw new Error(\"only here\"); });/' index.html";
+    assert.match(await restarts(thrown), /this went wrong since:[^]*In the page: Error: only here/);
+    assert.match(problems.splice(0).join(), /^page error: only here$/);
+    await say('and still here');
+    await consoleShows('You said: and still here');
+    // A link to somewhere else is no part of the page, nor is what a script would write into it.
+    const more = '<a href="mailto:someone@example.com"></a><a href="https://nowhere.invalid/"></a><script type="application/json">{"a": 1}</script>';
+    fs.writeFileSync(folder('more.html'), `${more}<script>const picture = (name) => \`<img src="\${name}">\`;</script>`);
+    assert.equal(await restarts("git checkout -q index.html; sed -i '/<main>/r ../more.html' index.html"), 'The interface is restarted.\n');
+    await say('and here');
+    await consoleShows('You said: and here');
+  });
+
+  await step('an agent whose interface does not start is repaired in the terminal of its settings', async () => {
+    fs.appendFileSync(folder('interface', 'server.ts'), 'const (');
+    await choose('Restart');
+    await frame().getByRole('heading', { name: 'The agent could not be started' }).waitFor({ timeout: 30_000 });
+    await settings();
+    await page.getByTestId('agent-error').getByText('server.ts').first().waitFor();
+    await button('Open the terminal').click();
+    const terminal = page.getByTestId('terminal').locator('.xterm-rows');
+    await terminal.getByText('bypass permissions on').waitFor({ timeout: 30_000 });
+    await say('run: git checkout -q interface; cd interface; bun restart.ts > ../told');
+    await terminal.getByText('The command has finished.').waitFor({ timeout: 30_000 });
+    assert.equal(fs.readFileSync(folder('told'), 'utf8'), 'The interface works. The hub starts it when this terminal is closed.\n');
+    // The terminal stays while the hub cannot be reached for a moment.
+    await page.route('**/api/agent_get', (route) => route.abort(), { times: 1 });
+    await page.waitForEvent('requestfailed', { predicate: (r) => r.url().endsWith('/api/agent_get') });
+    await waitFor('the failure to show', () => problems.length);
+    assert.match(problems.splice(0).join(), /^console: Failed to load resource: net::ERR_FAILED$/);
+    await page.route('**/api/agent_terminal_read', (route) => route.abort(), { times: 1 });
+    await page.keyboard.type('x');
+    await page.getByTestId('terminal-status').filter({ hasText: 'Trying again' }).waitFor({ timeout: 30_000 });
+    await page.keyboard.press('Backspace');
+    await page.getByTestId('terminal-status').filter({ hasText: 'Running' }).waitFor({ timeout: 30_000 });
+    problems.splice(0);
+    // Around Claude Code there is a shell.
+    await page.keyboard.press('Control+z');
+    await terminal.getByText(/agent@\w+:\/workspace\$/).waitFor();
+    await say('fg');
+    await terminal.getByText('bypass permissions on').waitFor();
+    await say('/exit');
+    await terminal.getByText(/agent@\w+:\/workspace\$ ?$/).waitFor();
+    await say('echo $((6*7)) > shell.txt; exit');
+    await page.getByTestId('terminal-status').filter({ hasText: 'The terminal has ended.' }).waitFor();
+    assert.equal(fs.readFileSync(folder('shell.txt'), 'utf8'), '42\n');
+    await button('Close').click();
+    await link('Open').click();
+    // The interface is as it was first, with the chats and the one held in the terminal.
+    await frame().getByRole('button', { name: 'New chat', exact: true }).waitFor({ timeout: 30_000 });
+    await chat('About slowly 3 and with care').waitFor();
+    assert.equal((await chats()).length, 3);
+  });
+
+  assert.deepEqual(problems, [], 'the pages raised no errors');
+
+  await step('removes the agent', async () => {
+    await settings();
+    await button('More').click();
+    await page.getByRole('menuitem', { name: 'Remove agent' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click();
+    await page.getByText('No agents yet').waitFor();
+    assert.ok(!fs.existsSync(path.join(hub.dataDir, 'agents', String(id))));
+    assert.equal(docker('images', '-q', `${hub.prefix}agent-${id}`), '');
+  });
+});
+
+test('A-21: an interface cannot reach the pages of the hub around it', async () => {
+  const { id } = await hub.op('agent_create', { name: 'Stranger', files: exampleFiles('agent') });
+  await agents();
+  const reached = async () => JSON.parse(await frame().locator('#reached:not(:empty)').innerText({ timeout: 30_000 }));
+  const kept = { 'the page around it': 'refused', cookies: 'refused', storage: 'refused', 'the API of the hub': 'refused', 'its own container': 'kept' };
+  assert.deepEqual(await reached(), kept);
+
+  // Nor when it is opened on its own, outside the frame.
+  const { value } = await hub.op('secret_show', { kind: 'agent_address', id });
+  await page.goto(value);
+  assert.deepEqual(JSON.parse(await page.locator('#reached:not(:empty)').innerText()), { ...kept, 'the page around it': 'An interface' });
+});
+
+test('A-21: the admin goes from one agent to another, and to what is managed and back', async () => {
+  const [stranger] = await hub.op('agent_list');
+  const { id } = await hub.op('agent_create', { name: 'Neighbour', files: exampleFiles('agent') });
+  const shown = (name: string) => page.locator(`iframe[title=${name}]`).waitFor();
+  const at = () => new URL(page.url()).pathname;
+  // The hub opens with the agent that was open last.
+  await page.goto(hub.url);
+  await shown('Stranger');
+  await page.locator('aside').getByRole('link', { name: 'Neighbour' }).click();
+  await shown('Neighbour');
+  assert.equal(at(), `/agents/${id}`);
+  await page.goto(hub.url);
+  await shown('Neighbour');
+  // The list tells what is new in the others. Under the pointer the menu takes the place of the number.
+  await fetch(`${(await hub.op('secret_show', { kind: 'agent_address', id: stranger.id })).value}unread/2`);
+  const row = page.locator('aside').getByRole('link', { name: 'Stranger 2 unread chats' });
+  const number = page.getByTestId('unread');
+  await number.getByText('2', { exact: true }).waitFor();
+  assert.equal(await button('More about Stranger').evaluate((e) => getComputedStyle(e).opacity), '0');
+  await row.hover();
+  await number.waitFor({ state: 'hidden' });
+  await button('More about Stranger').click();
+  await page.getByRole('menuitem', { name: 'Settings' }).click();
+  await button('Save agent').waitFor();
+  await agents();
+  await shown('Neighbour');
+  // Among what is managed an agent opens with its settings. Each side opens where it was left.
+  await manage();
+  await button('Save agent').waitFor();
+  await page.locator('aside nav').getByRole('link', { name: 'Agents' }).click();
+  await link('Stranger').click();
+  await button('Save agent').waitFor();
+  assert.equal(at(), `/manage/agents/${stranger.id}`);
+  await agents();
+  await shown('Neighbour');
+  await manage();
+  await button('Save agent').waitFor();
+  assert.equal(at(), `/manage/agents/${stranger.id}`);
+  await link('Open').click();
+  await shown('Stranger');
+  // An agent that is gone is not opened.
+  await hub.op('agent_remove', { id: stranger.id });
+  await page.goto(hub.url);
+  await shown('Neighbour');
+});

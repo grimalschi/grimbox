@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Chats</title>
+<script>
+  // The agent does not see this page, so what goes wrong in it is told to the server, which writes
+  // it down: the first things only, because more would keep the agent awake.
+  let told = 0;
+  const failed = (e) => {
+    const what = e.reason?.stack ?? e.error?.stack ?? e.message ?? `${e.target.src ?? e.target.href} was not loaded`;
+    if (told++ < 10) fetch('failed', { method: 'POST', body: what }).catch(() => {});
+  };
+  addEventListener('error', failed, true);
+  addEventListener('unhandledrejection', failed);
+</script>
+<link rel="stylesheet" href="font/inter/index.css">
+<link rel="stylesheet" href="font/jetbrains-mono/index.css">
+<link rel="stylesheet" href="xterm/xterm/css/xterm.css">
+<style>
+  * { box-sizing: border-box; }
+  body { display: flex; height: 100vh; margin: 0; background: #fff; color: #37352f; font: 13.5px/1.4 "Inter Variable", system-ui, sans-serif; font-feature-settings: "cv11", "ss03"; -webkit-font-smoothing: antialiased; }
+  button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+  button:focus-visible { outline: 2px solid #2383e2; outline-offset: -2px; }
+
+  aside { display: flex; flex-direction: column; width: 232px; flex-shrink: 0; border-right: 1px solid #e9e9e7; background: #fbfbfa; }
+  #new { margin: 8px; padding: 6px 10px; border: 1px solid #dededb; border-radius: 6px; background: #fff; font-weight: 500; }
+  #new:hover { background: #f7f7f5; }
+  #chats { flex: 1; margin: 0; padding: 0 8px 8px; overflow-y: auto; list-style: none; }
+  #chats button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 8px; border-radius: 6px; text-align: left; }
+  #chats button:hover { background: #f1f1ef; }
+  #chats button[aria-current] { background: #eaeae8; font-weight: 500; }
+  #chats span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #chats i { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; }
+  #chats i.unseen { background: #2383e2; }
+  #chats i.working { background: #2383e2; animation: pulse 1.4s ease-in-out infinite; }
+  #chats i.blocked { background: #d9730d; }
+  @keyframes pulse { 50% { opacity: .25; } }
+
+  main { position: relative; flex: 1; min-width: 0; }
+  #console { position: absolute; inset: 10px 4px 8px 14px; overflow: clip; }
+  #console.off { opacity: .45; }
+  #notice { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); padding: 8px 14px; border-radius: 8px; background: #37352f; color: #fff; }
+</style>
+</head>
+<body>
+<aside>
+  <button id="new" type="button">New chat</button>
+  <ul id="chats"></ul>
+</aside>
+<main>
+  <div id="console"></div>
+  <div id="notice" role="status" hidden></div>
+</main>
+<script type="module">
+import { Terminal } from './xterm/xterm/lib/xterm.mjs';
+import { FitAddon } from './xterm/addon-fit/lib/addon-fit.mjs';
+import { WebLinksAddon } from './xterm/addon-web-links/lib/addon-web-links.mjs';
+import { Unicode11Addon } from './xterm/addon-unicode11/lib/addon-unicode11.mjs';
+
+const $ = (id) => document.getElementById(id);
+// Whether the console is what the page shows. While something else stands in its place, it leaves
+// the keys, the focus and copying alone.
+const consoleShown = () => $('console').checkVisibility();
+
+// ---------- the console ----------
+
+const openLink = (_event, address) => window.open(address, '_blank', 'noopener');
+const term = new Terminal({
+  fontFamily: "'JetBrains Mono Variable', monospace", fontSize: 13, scrollback: 5000, allowProposedApi: true, linkHandler: { activate: openLink },
+  theme: {
+    background: '#ffffff', foreground: '#37352f', cursor: '#37352f', cursorAccent: '#ffffff', selectionBackground: '#2383e238',
+    black: '#37352f', red: '#c4332f', green: '#2f7d4f', yellow: '#946300', blue: '#1f6fc4', magenta: '#8a4bb5', cyan: '#0f7b85', white: '#787774',
+    brightBlack: '#787774', brightRed: '#d44c47', brightGreen: '#448361', brightYellow: '#b07a00', brightBlue: '#2383e2', brightMagenta: '#9d5fc7', brightCyan: '#1a8f9b', brightWhite: '#a4a39f',
+  },
+});
+const fit = new FitAddon();
+term.loadAddon(fit);
+term.loadAddon(new WebLinksAddon(openLink));
+term.loadAddon(new Unicode11Addon());
+term.unicode.activeVersion = '11';
+// What Claude Code asks the terminal about itself, the server has answered already.
+for (const query of [{ final: 'c' }, { prefix: '>', final: 'c' }, { prefix: '>', final: 'q' }, { final: 'n' }, { prefix: '?', final: 'n' }, { prefix: '?', final: 'u' }, { prefix: '?', intermediates: '$', final: 'p' }, { intermediates: '$', final: 'p' }]) term.parser.registerCsiHandler(query, () => true);
+for (const code of [10, 11, 12]) term.parser.registerOscHandler(code, (text) => text === '?');
+
+// Claude Code copies by asking the terminal to. A browser that refuses to copy on its own does
+// it when the copy key is pressed.
+let copied = '';
+const copy = (text) => { copied = text; navigator.clipboard?.writeText(text).catch(() => {}); };
+term.parser.registerOscHandler(52, (data) => {
+  const text = data.slice(data.indexOf(';') + 1);
+  if (text !== '?') copy(new TextDecoder().decode(Uint8Array.from(atob(text), (c) => c.charCodeAt(0))));
+  return true;
+});
+document.addEventListener('copy', (e) => {
+  if (term.hasSelection() || !copied || !consoleShown()) return;
+  e.clipboardData.setData('text/plain', copied);
+  e.preventDefault();
+});
+term.attachCustomKeyEventHandler((e) => {
+  if (e.type !== 'keydown') return true;
+  // A new line instead of sending, as in other places where one writes messages.
+  if (e.key === 'Enter' && e.shiftKey) { send({ type: '\x1b\r' }); e.preventDefault(); return false; }
+  if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+    if (e.key.toLowerCase() === 'v') return false;
+    if (e.key.toLowerCase() === 'c' && term.hasSelection()) { copy(term.getSelection()); term.clearSelection(); e.preventDefault(); return false; }
+  }
+  return true;
+});
+
+// ---------- the connection ----------
+
+// The code with which the server says that the agent goes to sleep.
+const ASLEEP = 4000;
+
+let socket;
+let chat = 'last';      // the chat to show: its identifier, `last`, or `new`
+let chats = [];
+let stopped = false;    // nothing runs behind the console until somebody asks for it again
+let failures = 0;
+let retry;
+let version;            // of the interface when this page was loaded
+
+function send(message) {
+  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+}
+
+// The console has the size of the page used last. A page shows it in the size of another one
+// until it is used itself.
+const size = () => ({ cols: term.cols, rows: term.rows });
+function takeSize() {
+  const { cols, rows } = term;
+  fit.fit();
+  if (term.cols !== cols || term.rows !== rows) send(size());
+}
+
+function notice(text) {
+  $('notice').hidden = !text;
+  $('notice').textContent = text ?? '';
+  $('console').classList.toggle('off', !!text);
+}
+
+function stop(text) {
+  stopped = true;
+  notice(text);
+}
+
+function connect() {
+  clearTimeout(retry);
+  const address = new URL('chats', location.href);
+  address.protocol = address.protocol.replace('http', 'ws');
+  socket = new WebSocket(address);
+  socket.binaryType = 'arraybuffer';
+  socket.onopen = () => show(chat);
+  socket.onmessage = ({ data }) => {
+    if (typeof data !== 'string') return term.write(new Uint8Array(data));
+    const message = JSON.parse(data);
+    if (message.version) {
+      // The agent has changed its interface since this page was loaded.
+      if (version && version !== message.version) return location.reload();
+      version = message.version;
+    }
+    if (message.chats) chats = message.chats;
+    if (message.cols) term.resize(message.cols, message.rows);
+    if (message.shown) {
+      chat = message.shown;
+      failures = 0;
+      notice();
+      term.reset();
+      term.write(message.screen);
+      if (consoleShown()) term.focus();
+    }
+    if (message.moved) chat = message.moved;
+    if (message.ended) stop('Claude Code has ended. Press any key to open the chat again.');
+    draw();
+  };
+  socket.onclose = ({ code }) => {
+    if (code === ASLEEP) return stop('The agent is asleep. Press any key to wake it up.');
+    if (++failures > 5) return stop('The connection is lost. Press any key to connect again.');
+    notice('Connecting…');
+    retry = setTimeout(connect, failures * 500);
+  };
+}
+
+function show(id) {
+  chat = id;
+  stopped = false;
+  if (socket.readyState === WebSocket.CLOSED) {
+    failures = 0;
+    notice('Connecting…');
+    connect();
+    return;
+  }
+  fit.fit();
+  send({ show: id, ...size() });
+}
+
+// Any key or a click brings back a console that has stopped.
+for (const event of ['keydown', 'mousedown']) {
+  $('console').addEventListener(event, (e) => {
+    if (!stopped) return takeSize();
+    e.preventDefault();
+    e.stopPropagation();
+    show(chat);
+  }, true);
+}
+
+// ---------- the list ----------
+
+const STATES = { working: 'Working', blocked: 'Waits for your answer', unseen: 'There is something new' };
+
+function draw() {
+  $('chats').replaceChildren(...chats.map(({ id, title, state, unseen }) => {
+    const [row, button, name] = ['li', 'button', 'span'].map((tag) => document.createElement(tag));
+    name.textContent = title;
+    button.title = title;
+    button.append(name);
+    const shown = STATES[state] ? state : unseen && 'unseen';
+    if (shown) {
+      const mark = document.createElement('i');
+      mark.className = shown;
+      mark.title = STATES[shown];
+      button.append(mark);
+    }
+    if (id === chat) button.setAttribute('aria-current', 'true');
+    button.onclick = () => (id === chat && !stopped ? term.focus() : show(id));
+    row.append(button);
+    return row;
+  }));
+}
+$('new').onclick = () => show('new');
+
+await document.fonts.load("13px 'JetBrains Mono Variable'");
+term.open($('console'));
+fit.fit();
+term.onData((text) => send({ type: text }));
+term.onBinary((text) => send({ type: text }));
+connect();
+new ResizeObserver(takeSize).observe($('console'));
+addEventListener('focus', takeSize);
+// Safari lets a page in a frame move the focus only once it has been used, so the first key does it.
+addEventListener('keydown', () => {
+  if (document.activeElement !== document.body || !consoleShown()) return;
+  term.focus();
+  if (stopped) show(chat);
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+[install]
+# The optional parts of the Agent SDK are a second Claude Code.
+optional = false
+peer = false

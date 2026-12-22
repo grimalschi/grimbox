@@ -1,5 +1,6 @@
-// Local stand-ins for remote MCP servers: one that expects a key in a header, and one that
-// requires OAuth with its own authorization server (short-lived tokens, refresh, PKCE, registration).
+// Local stand-ins for remote services: an MCP server that expects a key in a header, one that
+// requires OAuth with its own authorization server (short-lived tokens, refresh, PKCE,
+// registration), and the API of Anthropic as far as Claude Code needs it to hold a conversation.
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -209,4 +210,78 @@ export async function startOAuthServer(port: number, opts: { accessTtlS: number;
     revokeAll: () => { access.clear(); refresh.clear(); },
     close: () => { server.closeAllConnections(); server.close(); },
   };
+}
+
+// Answers what Claude Code asks a model. To `run: <command>` the model runs the command, to
+// `tool: <name> <input>` it uses a tool, which it has to look up first, and to `replies: <JSON>` it
+// gives these replies, each a list of content blocks; to anything else it says what it was told,
+// `slowly <seconds>` over that time.
+export async function startModel(host: string, port: number): Promise<{ url: string; asked: () => string[]; close: () => void }> {
+  // What a person said, without what Claude Code adds to it.
+  const wordsOf = (content: any): string => (typeof content === 'string' ? content : content.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n'))
+    .replace(/<system-reminder>[^]*?<\/system-reminder>|^Tool loaded\.$/g, '').trim();
+  let answers = 0;
+  const requests: string[] = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const asked = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
+    if (!/^\/v1\/messages(\?|$)/.test(req.url!)) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(req.url!.includes('count_tokens') ? '{"input_tokens":100}' : '{}');
+      return;
+    }
+    requests.push(JSON.stringify(asked.messages));
+    const people = asked.messages.filter((m: any) => m.role === 'user');
+    const said = people.map((m: any) => wordsOf(m.content)).filter(Boolean).at(-1) ?? '';
+    const ran = Array.isArray(people.at(-1).content) && people.at(-1).content.some((b: any) => b.type === 'tool_result');
+    const command = /^run: (.+)/m.exec(said)?.[1];
+    const [, tool, input] = /^tool: (\S+) (.+)/m.exec(said) ?? [];
+    // Several replies in a row, the next one each time the tools have answered.
+    const replies: any[][] | undefined = JSON.parse(/^replies: (.+)/m.exec(said)?.[1] ?? 'null') ?? undefined;
+    // What the tools have answered since then: each time the model is asked again.
+    const since = asked.messages.slice(asked.messages.findLastIndex((m: any) => m.role === 'user' && wordsOf(m.content)) + 1);
+    const answered = since.filter((m: any) => m.role === 'user').flatMap((m: any) => m.content).filter((b: any) => b.type === 'tool_result');
+    // Claude Code also asks for a title of the chat.
+    const title = JSON.stringify(asked.output_config ?? '').includes('title') && { title: `About ${/<session>\s*([^]*?)\s*<\/session>/.exec(said)?.[1] ?? said}`.slice(0, 60) };
+    type Block = { type: string; text?: string; thinking?: string; id?: string; name?: string; input?: unknown };
+    const block: Block = title ? { type: 'text', text: JSON.stringify(title) }
+      : tool && answered.length < 2 ? { type: 'tool_use', id: `toolu_${++answers}`, ...(answered.length ? { name: tool, input: JSON.parse(input) } : { name: 'ToolSearch', input: { query: `select:${tool}` } }) }
+      : tool ? { type: 'text', text: `The tool said: ${wordsOf(answered[1].content)}` }
+      : ran ? { type: 'text', text: 'The command has finished.' }
+      : command ? { type: 'tool_use', id: `toolu_${++answers}`, name: 'Bash', input: { command, description: 'Run the command' } }
+      : { type: 'text', text: `You said: ${said}` };
+    const blocks: Block[] = title || !replies ? [block]
+      : (replies[since.filter((m: any) => m.role === 'user').length] ?? [{ type: 'text', text: 'Done.' }]).map((b) => (b.type === 'tool_use' ? { id: `toolu_${++answers}`, ...b } : b));
+    const message = { id: `msg_${++answers}`, type: 'message', role: 'assistant', model: asked.model, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } };
+    const stop_reason = blocks.some((b) => b.type === 'tool_use') ? 'tool_use' : 'end_turn';
+    if (!asked.stream) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ...message, content: blocks, stop_reason }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    const send = (type: string, data = {}) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+    send('message_start', { message: { ...message, content: [], stop_reason: null } });
+    for (const [index, block] of blocks.entries()) {
+      const { text, thinking } = block;
+      send('content_block_start', { index, content_block: { ...block, ...(text !== undefined && { text: '' }), ...(thinking !== undefined && { thinking: '', signature: '' }), ...(block.input !== undefined && { input: {} }) } });
+      const parts = text !== undefined ? text.split(/(?<= )/).map((text) => ({ type: 'text_delta', text }))
+        : thinking !== undefined ? [{ type: 'thinking_delta', thinking }, { type: 'signature_delta', signature: 'made-up' }]
+        : [{ type: 'input_json_delta', partial_json: JSON.stringify(block.input) }];
+      for (const delta of parts) {
+        send('content_block_delta', { index, delta });
+        await new Promise((r) => setTimeout(r, Number(/^slowly (\d+)/.exec(said)?.[1] ?? 0) * 1000 / parts.length));
+      }
+      send('content_block_stop', { index });
+    }
+    send('message_delta', { delta: { stop_reason, stop_sequence: null }, usage: { output_tokens: 20 } });
+    send('message_stop');
+    res.end();
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => resolve());
+  });
+  return { url: `http://${host}:${port}`, asked: () => requests, close: () => { server.close(); server.closeAllConnections(); } };
 }

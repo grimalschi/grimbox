@@ -1,0 +1,6 @@
+{
+  "theme": "light",
+  "tui": "fullscreen",
+  "skipDangerousModePermissionPrompt": true,
+  "cleanupPeriodDays": 3650
+}

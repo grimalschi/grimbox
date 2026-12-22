@@ -1,5 +1,5 @@
 // The container layer (C-8, section 12): images, containers, their data folders, and sleeping
-// until used. It knows nothing about MCP or HTTP; servers and functions both use it.
+// until used. It knows nothing about MCP or HTTP; servers, functions and hosted agents all use it.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,6 +17,10 @@ const LABEL = 'grimbox.hub';
 // Set when the hub runs in a container: where its data is for the Docker daemon, and its network.
 let place: { volume?: { name: string; base: string }; hostDir?: string; network?: string } = {};
 
+// Docker's default network. A container under gVisor has to be on it: on any other network Docker
+// answers what a container asks about names in a way that needs the kernel gVisor replaces.
+const DEFAULT_NETWORK = 'bridge';
+
 // In a container the hub finds its own container to learn which volume holds its data and which
 // network it is on. Run directly on a machine, there is nothing to find.
 export async function locateHub(): Promise<void> {
@@ -33,29 +37,43 @@ export async function locateHub(): Promise<void> {
   if (!mount) throw new Error(`The data folder ${config.dataDir} must be a Docker volume or a folder of the host mounted into the hub's container.`);
   const inside = path.relative(mount.Destination, config.dataDir);
   place = mount.Type === 'volume' ? { volume: { name: mount.Name, base: inside } } : { hostDir: path.join(mount.Source, inside) };
-  place.network = Object.keys(me.NetworkSettings?.Networks ?? {})[0];
+  const networks = Object.keys(me.NetworkSettings?.Networks ?? {});
+  // On the network of the machine itself the hub reaches every container without being on its network.
+  if (networks.includes('host')) return;
+  place.network = networks.find((n) => n !== DEFAULT_NETWORK) ?? DEFAULT_NETWORK;
+  // The hub joins the default network at its start: Docker moves the ports a container publishes
+  // when it joins one more network, and for that moment nobody would reach the hub.
+  if (!networks.includes(DEFAULT_NETWORK)) {
+    await docker.connectNetwork(DEFAULT_NETWORK, os.hostname())
+      .catch((e) => console.error(`The hub could not join the network ${DEFAULT_NETWORK}, so it will not reach hosted agents: ${e.message}`));
+  }
 }
 
-// ---------- data folders (CON-5, CON-6, CON-7, FN-7) ----------
+// The address at which a container on the default network, such as the one of a hosted agent,
+// reaches what the hub listens on there (HA-15): the address of the hub's own container, or the one
+// that the machine has on this network.
+export function addressForAgents(): Promise<string> {
+  return place.network ? docker.containerAddress(os.hostname(), DEFAULT_NETWORK) : docker.gatewayAddress(DEFAULT_NETWORK);
+}
+
+// ---------- data folders (CON-5, CON-6, CON-7, FN-7, HA-4) ----------
 
 export function dataFolder(sub: string): string {
   return path.join(config.dataDir, sub);
 }
 
-export function removeData(sub: string): void {
-  fs.rmSync(dataFolder(sub), { recursive: true, force: true });
-}
-
-// The mount that gives a container its own sub-folder of the hub's data at /data, and nothing else.
-function dataMount(sub: string): unknown {
+// The mount that gives a container a sub-folder of the hub's data, and nothing else of it.
+function dataMount(sub: string, target: string, readOnly = false): unknown {
   const dir = dataFolder(sub);
-  fs.mkdirSync(dir, { recursive: true });
-  // Whatever user the image runs as must be able to write its own data.
-  fs.chmodSync(dir, 0o777);
-  if (place.volume) {
-    return { Type: 'volume', Source: place.volume.name, Target: '/data', VolumeOptions: { Subpath: path.posix.join(place.volume.base, sub) } };
+  if (!readOnly) {
+    fs.mkdirSync(dir, { recursive: true });
+    // Whatever user the image runs as must be able to write its own data.
+    fs.chmodSync(dir, 0o777);
   }
-  return { Type: 'bind', Source: place.hostDir ? path.join(place.hostDir, sub) : dir, Target: '/data' };
+  if (place.volume) {
+    return { Type: 'volume', Source: place.volume.name, Target: target, ReadOnly: readOnly, VolumeOptions: { Subpath: path.posix.join(place.volume.base, sub) } };
+  }
+  return { Type: 'bind', Source: place.hostDir ? path.join(place.hostDir, sub) : dir, Target: target, ReadOnly: readOnly };
 }
 
 // ---------- images (SRV-3, FN-2, RUN-6, RUN-8) ----------
@@ -69,18 +87,49 @@ export function builtImageName(owner: string, files: FileEntry[]): string {
   return `${config.dockerPrefix}${owner}:${hash}`;
 }
 
-// Pulls or builds the image if it is not there, and returns its name.
-export async function ensureImage(source: ImageSource): Promise<string> {
+// Pulls or builds the image if it is not there, and returns its name. `stopped` gives up waiting for it.
+export async function ensureImage(source: ImageSource, stopped?: AbortSignal): Promise<string> {
   if ('image' in source) {
-    if (!(await docker.imageExists(source.image))) await docker.pullImage(source.image);
+    if (!(await docker.imageExists(source.image))) await docker.pullImage(source.image, stopped);
     return source.image;
   }
   const name = builtImageName(source.owner, source.files);
   if (!(await docker.imageExists(name))) {
     if (!source.files.some((f) => f.path === 'Dockerfile')) throw new Error('The file list has no Dockerfile.');
-    await docker.buildImage(source.files, name, { [LABEL]: config.dockerPrefix });
+    await build(name, source.files, stopped);
   }
   return name;
+}
+
+// The builds that go on, by the name of the image. Who needs an image that is being built waits
+// for the same build, which goes on as long as somebody waits for it.
+const builds = new Map<string, { done: Promise<unknown>; waiting: number; end: AbortController }>();
+
+async function build(name: string, files: FileEntry[], stopped?: AbortSignal): Promise<void> {
+  let b = builds.get(name);
+  if (!b) {
+    const end = new AbortController();
+    b = { done: docker.buildImage(files, name, end.signal), waiting: 0, end };
+    builds.set(name, b);
+  }
+  b.waiting++;
+  try {
+    await unlessStopped(b.done, stopped);
+  } finally {
+    if (--b.waiting === 0) {
+      builds.delete(name);
+      b.end.abort(new Error('The build was given up.'));
+    }
+  }
+}
+
+// Waits for `work`, but no longer than until `stopped`.
+export function unlessStopped<T>(work: Promise<T>, stopped?: AbortSignal): Promise<T> {
+  if (!stopped) return work;
+  return Promise.race([work, new Promise<never>((_, reject) => {
+    if (stopped.aborted) reject(stopped.reason);
+    else stopped.addEventListener('abort', () => reject(stopped.reason));
+  })]);
 }
 
 // Removes an image the hub built. An image somebody still uses stays, which is not an error.
@@ -96,10 +145,25 @@ export type ContainerSpec = {
   env: string[];
   entrypoint?: string[];
   command?: string[];
-  data: string;              // the sub-folder of the hub's data that the container sees at /data
+  folders: Record<string, string>; // sub-folders of the hub's data, by where the container sees them
+  readOnly?: Record<string, string>; // the same for those it may only read, which are there already
   // How its owner talks to it: over standard input and output, through a terminal, or over HTTP on a port.
   io: 'stdio' | 'terminal' | { port: number };
+  // Runs it under gVisor, which stands between the container and the kernel of the machine (HA-3).
+  gvisor?: boolean;
+  stopSignal?: string;       // the one of the image when not given (RUN-3)
+  processors?: number;       // 1 when not given (RUN-9)
+  memoryGb?: number;         // 2 when not given
 };
+
+// The name under which Docker knows gVisor.
+const GVISOR = 'runsc';
+
+// Fails when Docker cannot run a container under gVisor, with what to do about it.
+export async function requireGvisor(): Promise<void> {
+  if ((await docker.runtimes()).includes(GVISOR)) return;
+  throw new Error('Agents run under gVisor, and Docker on this machine does not know it. Install it (https://gvisor.dev/docs/user_guide/install/), add it to Docker with `sudo runsc install && sudo systemctl reload docker`, then restart the agent.');
+}
 
 // A started container: its output (and input, unless it is reached over HTTP), and its HTTP address if it has one.
 export type Running = { id: string; stream: Duplex; address?: string };
@@ -120,15 +184,23 @@ export async function startContainer(spec: ContainerSpec): Promise<Running> {
     HostConfig: {
       // An init process passes the stop signal on, so a program that does not handle it stops at once.
       Init: true,
-      NanoCpus: 1_000_000_000,
-      Memory: 2 * 1024 * 1024 * 1024,
-      Mounts: [dataMount(spec.data)],
+      NanoCpus: (spec.processors ?? 1) * 1_000_000_000,
+      Memory: (spec.memoryGb ?? 2) * 1024 * 1024 * 1024,
+      // What a container prints without end must not fill the disk of the machine.
+      LogConfig: { Type: 'json-file', Config: { 'max-size': '10m', 'max-file': '1' } },
+      Mounts: [
+        ...Object.entries(spec.folders).map(([target, sub]) => dataMount(sub, target)),
+        ...Object.entries(spec.readOnly ?? {}).map(([target, sub]) => dataMount(sub, target, true)),
+      ],
     },
   };
   if (spec.entrypoint) cfg.Entrypoint = spec.entrypoint;
   if (spec.command) cfg.Cmd = spec.command;
+  if (spec.stopSignal) cfg.StopSignal = spec.stopSignal;
+  if (spec.gvisor) cfg.HostConfig.Runtime = GVISOR;
   // The hub reaches a port over a network it shares with the container.
-  if (http && place.network) cfg.HostConfig.NetworkMode = place.network;
+  const network = spec.gvisor ? DEFAULT_NETWORK : place.network;
+  if (http && network) cfg.HostConfig.NetworkMode = network;
   // A container of an interrupted run may still hold the name. One the hub did not start stays (RUN-8).
   const holder = await docker.inspectContainer(name).catch(() => undefined);
   if (holder) {
@@ -139,7 +211,7 @@ export async function startContainer(spec: ContainerSpec): Promise<Running> {
   try {
     const stream = await docker.attachContainer(id, !http);
     await docker.startContainer(id);
-    const address = typeof spec.io === 'object' ? `http://${await docker.containerAddress(id, place.network)}:${spec.io.port}` : undefined;
+    const address = typeof spec.io === 'object' ? `http://${await docker.containerAddress(id, network)}:${spec.io.port}` : undefined;
     return { id, stream, address };
   } catch (e) {
     await docker.removeContainer(id);
@@ -164,38 +236,62 @@ export async function removeLeftovers(): Promise<number> {
 
 export type SleepState = 'asleep' | 'starting' | 'running' | 'stopping';
 
+type SleeperHooks<R> = {
+  // Must clean up after itself when it fails. It may fail early when it is stopped meanwhile.
+  open: (stopped: AbortSignal) => Promise<R>;
+  close: (resource: R) => Promise<void>;
+  idleSeconds: () => number;
+  // Asked at the end of the idle time: something that is busy with work of its own is left running.
+  busy?: (resource: R) => Promise<boolean>;
+};
+
+const GONE = 'It no longer exists.';
+
 // Something that is opened by its first use and closed after its idle time: a container with
 // whatever its owner needs to talk to it, or a session with a remote server.
 export class Sleeper<R> {
   state: SleepState = 'asleep';
   private resource: R | undefined;
   private uses = 0;
+  // Grows with every use, so that one that came and went can be noticed.
+  private used = 0;
   private idleTimer: NodeJS.Timeout | undefined;
   private queue: Promise<unknown> = Promise.resolve();
   private opening: Promise<R> | undefined;
+  private stopping = new AbortController();
   private removed = false;
-  private readonly hooks: { open: () => Promise<R>; close: (resource: R) => Promise<void>; idleSeconds: () => number };
+  private readonly hooks: SleeperHooks<R>;
 
-  // `open` must clean up after itself when it fails.
-  constructor(hooks: { open: () => Promise<R>; close: (resource: R) => Promise<void>; idleSeconds: () => number }) {
+  constructor(hooks: SleeperHooks<R>) {
     this.hooks = hooks;
   }
 
   // Runs `fn` alone: opening, closing and whatever else must not overlap happen one after another.
-  exclusive<T>(fn: () => Promise<T>): Promise<T> {
+  private exclusive<T>(fn: () => Promise<T>): Promise<T> {
     const p = this.queue.then(fn);
     this.queue = p.catch(() => {});
     return p;
+  }
+
+  // Closes the resource and runs `fn` in its place: nothing opens it until that is done.
+  instead<T>(fn: () => Promise<T>): Promise<T> {
+    this.giveUp();
+    return this.exclusive(async () => {
+      if (this.removed) throw new Error(GONE);
+      await this.close();
+      return fn();
+    });
   }
 
   // Uses the resource. The first use opens it; uses that arrive meanwhile wait for the same
   // opening, and one that fails has failed for all of them.
   async use<T>(fn: (resource: R) => Promise<T>): Promise<T> {
     this.uses++;
+    this.used++;
     clearTimeout(this.idleTimer);
     try {
       if (this.state === 'running') return await fn(this.resource!);
-      this.opening ??= this.exclusive(() => this.open()).finally(() => { this.opening = undefined; });
+      this.opening ??= this.begin();
       return await fn(await this.opening);
     } finally {
       this.uses--;
@@ -203,13 +299,25 @@ export class Sleeper<R> {
     }
   }
 
+  // The resource if it is open, for a look at it that is no use of it.
+  get current(): R | undefined {
+    return this.state === 'running' ? this.resource : undefined;
+  }
+
+  // A sign of use that has no beginning and end of its own: the idle time starts again.
+  touch(): void {
+    this.used++;
+    this.idleTimer?.refresh();
+  }
+
   // Opens the resource without using it; it closes again after the idle time.
   start(): Promise<void> {
     return this.use(async () => {});
   }
 
+  // Closes the resource.
   stop(): Promise<void> {
-    clearTimeout(this.idleTimer);
+    this.giveUp();
     return this.exclusive(() => this.close());
   }
 
@@ -226,17 +334,24 @@ export class Sleeper<R> {
       .catch((e) => console.error(`Cleaning up after a server that ended failed: ${e.message}`));
   }
 
-  // For what runs inside `exclusive` and needs the resource out of the way first.
-  closeNow(): Promise<void> {
-    return this.close();
+  // What is still being opened is not waited for, and what is open is not closed for being idle.
+  private giveUp(): void {
+    clearTimeout(this.idleTimer);
+    this.stopping.abort(new Error('It was stopped before it had started.'));
   }
 
-  private async open(): Promise<R> {
+  private begin(): Promise<R> {
+    this.stopping = new AbortController();
+    const { signal } = this.stopping;
+    return this.exclusive(() => this.open(signal)).finally(() => { this.opening = undefined; });
+  }
+
+  private async open(stopped: AbortSignal): Promise<R> {
     if (this.state === 'running') return this.resource!;
-    if (this.removed) throw new Error('It no longer exists.');
+    if (this.removed) throw new Error(GONE);
     this.state = 'starting';
     try {
-      this.resource = await this.hooks.open();
+      this.resource = await this.hooks.open(stopped);
       this.state = 'running';
       return this.resource;
     } catch (e) {
@@ -261,14 +376,22 @@ export class Sleeper<R> {
     clearTimeout(this.idleTimer);
     if (this.uses > 0 || this.state !== 'running') return;
     this.idleTimer = setTimeout(() => {
-      this.exclusive(() => (this.uses === 0 ? this.close() : Promise.resolve()))
-        .catch((e) => console.error(`Stopping after the idle time failed: ${e.message}`));
+      this.exclusive(() => this.idle()).catch((e) => console.error(`Stopping after the idle time failed: ${e.message}`));
     }, this.hooks.idleSeconds() * 1000);
     this.idleTimer.unref();
   }
+
+  // The idle time has passed.
+  private async idle(): Promise<void> {
+    if (this.uses > 0 || this.state !== 'running') return;
+    const { used } = this;
+    const busy = await this.hooks.busy?.(this.resource!);
+    if (busy || this.used !== used) this.armIdle();
+    else await this.close();
+  }
 }
 
-// What sleeps for the owners of one kind (connections, functions), by the identifier of the owner.
+// What sleeps for the owners of one kind (connections, functions, agents), by the identifier of the owner.
 export class Sleepers<S extends { state: string; stop(): Promise<void>; remove(): Promise<void> }> {
   private readonly made = new Map<number, S>();
   private readonly make: (id: number) => S;
@@ -291,11 +414,15 @@ export class Sleepers<S extends { state: string; stop(): Promise<void>; remove()
     return this.made.get(id)?.state ?? 'asleep';
   }
 
-  // The owner is being removed: stop what runs for it and never start it again.
-  async forget(id: number): Promise<void> {
-    const s = this.made.get(id);
+  // Removes an owner: stops what runs for it and never starts it again, deletes its data folder,
+  // and with `rest` everything else. What a container left there may be beyond the hub's rights.
+  async remove(id: number, data: string, rest: () => unknown): Promise<void> {
+    await this.of(id).remove();
+    const folder = dataFolder(data);
+    const failure = await fs.promises.rm(folder, { recursive: true, force: true }).then(() => undefined, (e) => e);
+    await rest();
     this.made.delete(id);
-    await s?.remove();
+    if (failure) throw new Error(`It is removed, but its folder ${folder} has to be deleted by hand: ${failure.message}`);
   }
 
   // RUN-7: when the hub stops it stops the containers it started.

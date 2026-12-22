@@ -34,9 +34,10 @@ test('RUN-3: a server that does not handle the stop signal is stopped at once al
   const server = await hub.op('server_create', { name: 'Time', kind: 'image', image: 'mcp/time', stop_s: 20 });
   const conn = await hub.op('connection_create', { name: 'time', server_id: server.id, values: {} });
   assert.equal(conn.error, null);
-  assert.equal(hub.containers().length, 2);
+  const runs = () => hub.containers().includes(`${hub.prefix}conn-${conn.id}`);
+  assert.ok(runs());
   const started = Date.now();
   await hub.op('connection_remove', { id: conn.id });
   assert.ok(Date.now() - started < 5000, `stopping took ${Date.now() - started} ms, far less than the stop time of 20 s`);
-  assert.equal(hub.containers().length, 1);
+  assert.ok(!runs());
 });

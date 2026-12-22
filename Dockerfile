@@ -12,6 +12,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY src ./src
+COPY agent ./agent
 COPY --from=web /app/web/dist ./web/dist
 ENV GRIMBOX_HOST=0.0.0.0 \
     GRIMBOX_PORT=8080 \

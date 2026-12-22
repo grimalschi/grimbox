@@ -15,7 +15,7 @@ import { useConfirm } from '@/components/confirm.tsx';
 import { Choice, Copyable, Field, SecretInput } from '@/components/fields.tsx';
 import { Empty, Loading, Note, Page, Properties, Property, Section, table } from '@/components/page.tsx';
 import { KindTag, RunState, Status, Tag } from '@/components/tag.tsx';
-import { SignInTerminal } from '@/components/terminal.tsx';
+import { ContainerTerminal } from '@/components/terminal.tsx';
 import { ToolPanel } from '@/pages/tool-panel.tsx';
 
 export const toReview = (t: any) => !t.missing && (!t.confirmed || !!t.pending);
@@ -290,7 +290,7 @@ export function ConnectionPage() {
       {server?.signin && (
         <Section title="Sign-in to the service" description="Runs the server's sign-in command in this connection's container, instead of the server. What it keeps in the connection's data stays after the server sleeps. Calls wait meanwhile.">
           {terminal
-            ? <SignInTerminal connectionId={c.id} onEnd={() => setTerminal(false)} />
+            ? <ContainerTerminal operations="signin" owner={{ connection_id: c.id }} onEnd={() => setTerminal(false)} />
             : <Button variant="outline" onClick={() => setTerminal(true)}><SquareTerminal />Open sign-in terminal</Button>}
         </Section>
       )}

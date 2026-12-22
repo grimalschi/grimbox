@@ -2,17 +2,33 @@
 
 grimbox is a self-hosted hub for AI agents. The admin connects MCP servers to it, decides
 which of their tools agents may use and under which rules, and publishes sets of those
-tools as endpoints. An agent connects to an endpoint as to an ordinary MCP server. The hub
-also hosts functions: small HTTP services of the admin's own, which can, among other
-things, decide approval requests.
+tools as endpoints. An agent connects to an endpoint as to an ordinary MCP server.
+
+The hub also hosts agents and functions. A hosted agent is a folder with everything that
+makes the agent, and a container with Claude Code that works in it. It begins as a messenger,
+or as a list of consoles, and changes this interface when you ask it to. A function is a small
+HTTP service of the admin's own, which can, among other things, decide approval requests.
+Everything the hub runs in a container sleeps until it is used.
 
 What grimbox is and must do is written in [docs/specification.md](docs/specification.md).
 
 ## Requirements
 
-- Node.js 24 or later, or Bun 1.4 or later. The hub is TypeScript that either of them runs
-  directly; the same code runs on both.
+- Node.js 24.9 or later, or Bun 1.4 or later. The hub is TypeScript that either of them
+  runs directly; the same code runs on both.
 - Docker. The hub talks to the Docker daemon through `/var/run/docker.sock`.
+- For hosted agents, [gVisor](https://gvisor.dev) as a runtime of Docker. On Debian and
+  Ubuntu:
+
+  ```sh
+  sudo curl -fsSL https://gvisor.dev/archive.key -o /usr/share/keyrings/gvisor.asc
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor.asc] https://storage.googleapis.com/gvisor/releases release main" | sudo tee /etc/apt/sources.list.d/gvisor.list
+  sudo apt-get update && sudo apt-get install -y runsc
+  sudo runsc install && sudo systemctl reload docker
+  ```
+
+  Other ways are in [its documentation](https://gvisor.dev/docs/user_guide/install/).
+  `docker run --rm --runtime=runsc hello-world` shows whether it works.
 
 ## Running it
 
@@ -48,7 +64,8 @@ GRIMBOX_ADMIN_PASSWORD=choose-a-password GRIMBOX_PUBLIC_URL=https://grimbox.exam
 ```
 
 The service publishes its port on the machine itself only. To reach the hub from elsewhere,
-put a proxy that provides HTTPS in front of it, as Dokploy does.
+put a proxy that provides HTTPS in front of it, as Dokploy does. The proxy must not ask for
+a sign-in of its own: neither an agent nor the interface of a hosted agent could give it.
 
 ### On a server of your own
 
@@ -105,6 +122,48 @@ curl -c jar -H 'Content-Type: application/json' -d '{"password":"choose-a-passwo
 curl -b jar -H 'Content-Type: application/json' -d '{}' http://localhost:8080/api/connection_list
 ```
 
+## Hosted agents
+
+An agent needs a name and an interface to begin with. Its first start builds the container,
+which takes a minute or two and about 900 MB of disk space; further agents share most of it.
+
+- **Messenger** is ready to work with: chats with forks, attached files, a view of the files of
+  the agent, and a choice of the model.
+- **Minimal** is a list of consoles of Claude Code. It is small, and meant to be changed into
+  something else by the agent.
+
+The first chat asks to sign in to Claude; in a console, type `/login`. All agents then use this
+sign-in, new ones too. It ends after a few weeks, however much it is used, and somebody has to
+sign in again. An agent can have an account of its own: give it the variable
+`CLAUDE_CODE_OAUTH_TOKEN` in its settings, with a token as `claude setup-token` makes it on your
+computer for a paid plan of Claude. It lasts for a year.
+
+Everything that makes an agent is in its folder. This is `/workspace` in the container and
+`agents/<number>/files` in the hub's data:
+
+- `CLAUDE.md` is what Claude Code reads in every chat. A new agent asks in its first
+  conversation what it is for and writes it there. Add what else it should know.
+- `memory/` is what it remembers of people and their work.
+- `interface/` is the interface. Its `README.md` says what is where, and its `CLAUDE.md` how it
+  runs and what it has to keep to.
+
+What is the same for all agents comes from the hub and is new at every start: how an agent works
+and how it keeps its folder in order. It is in `agent/system/`. What the agent's own `CLAUDE.md`
+says comes before it.
+
+To let an agent use MCP servers, choose endpoints of the hub in its settings. It has their tools
+at once: there is no key to copy and nothing to sign in to. Rules, approvals and the journal work
+as for any other agent. The connectors of your Claude account are turned off in agents.
+
+To change the interface, ask the agent in a chat. It tries the change before it puts it in
+place, and the chat goes on meanwhile. The folder is a git repository, so a change can be taken
+back. If the interface breaks all the same, *Terminal* in the settings of the agent runs Claude
+Code without it.
+
+A program that has to be installed as root is added to the Dockerfile in the settings of the
+agent. A container of your own works too: name its image there after `FROM`. It has to serve an
+interface over HTTP on the port given in `PORT`.
+
 ## Tests
 
 ```sh
@@ -114,9 +173,12 @@ npm run typecheck
 ```
 
 The tests are acceptance tests. They start real hub processes, real containers, real MCP
-clients and a real browser, and use no service on the internet. They need Docker with the
-images `mcp/time` and `node:24-alpine` present, and Chromium for Playwright
-(`npx playwright install chromium`). The test of the web interface builds it first.
+clients and a real browser, and use no service on the internet. They need Docker with
+gVisor and the images `mcp/time` and `node:24-alpine`, and Chromium for Playwright
+(`npx playwright install chromium`). The tests of the web interface build it first. The
+first run also builds the container of the hosted agents and installs the packages of their
+interface, for which it does need the internet; both are kept for later runs, the container as
+the image `grimbox-test-cache`.
 
 ## Working on the web interface
 
@@ -133,8 +195,9 @@ GRIMBOX_DEV_HUB=http://localhost:8080 npx vite --config web/vite.config.ts
 | Path | Content |
 | --- | --- |
 | `src/` | The hub; `src/operations/` holds the operations |
+| `agent/` | What an agent is given: once its Dockerfile, its folder and its home; at every start `system/` |
 | `web/` | The web interface; `web/src/components/ui/` holds the shadcn/ui components |
-| `test/` | The acceptance tests; `test/fixtures/` holds the servers and the function they run |
+| `test/` | The acceptance tests; `test/fixtures/` holds the servers, the function and the agent they run |
 | `docs/` | The specification |
 
 ## License

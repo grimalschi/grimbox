@@ -1,6 +1,7 @@
 // Approvals: every request. The waiting ones can be decided here; the ended ones show how they ended.
 import { run, useOp } from '@/lib/api.ts';
 import { ago, when } from '@/lib/format.ts';
+import { decide } from '@/components/approval.tsx';
 import { Button } from '@/components/ui/button.tsx';
 import { CopyButton } from '@/components/fields.tsx';
 import { Empty, Loading, Note, Page, Section, table } from '@/components/page.tsx';
@@ -10,7 +11,6 @@ const ENDED: Record<string, TagColor> = { approved: 'green', rejected: 'red', 't
 
 export function ApprovalsPage() {
   const { data, error } = useOp<{ waiting: any[]; ended: any[] }>('approval_list', undefined, { every: 3000 });
-  const decide = (a: any, decision: 'approve' | 'reject') => run('approval_decide', { id: a.id, decision }, decision === 'approve' ? 'Approved' : 'Rejected');
   // An address decides the request, so the hub hands it out like a secret: only when asked.
   const address = (a: any, name: string) => async () => (await run<{ value: string }>('secret_show', { kind: 'approval_address', id: a.id, name }))?.value;
   return (
@@ -40,8 +40,8 @@ export function ApprovalsPage() {
                         </div>
                       </div>
                       <div className="flex shrink-0 gap-1.5">
-                        <Button variant="destructive" onClick={() => decide(a, 'reject')}>Reject</Button>
-                        <Button onClick={() => decide(a, 'approve')}>Approve</Button>
+                        <Button variant="destructive" onClick={() => decide(a.id, 'reject')}>Reject</Button>
+                        <Button onClick={() => decide(a.id, 'approve')}>Approve</Button>
                       </div>
                     </div>
                     <pre className="mt-3 max-h-72 overflow-auto rounded-lg bg-muted p-3 text-[12.5px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{JSON.stringify(a.request.arguments, null, 2)}</pre>

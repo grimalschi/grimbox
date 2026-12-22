@@ -3,7 +3,8 @@
 import crypto from 'node:crypto';
 import { config } from './config.ts';
 import { all, get, run, getSettings, getFunction } from './db.ts';
-import { requestFunction, functionSecrets, APPROVAL_EVENT } from './functions.ts';
+import { requestFunction, APPROVAL_EVENT } from './functions.ts';
+import { secretsOf } from './service.ts';
 import { mask, cut } from './mask.ts';
 
 export type ApprovalEnd = 'approved' | 'rejected' | 'timed out' | 'cancelled';
@@ -57,7 +58,7 @@ export function requestApproval(req: ApprovalRequest, functionId: number | null,
       const event = { id, ...req, approve_url: addressOf(approveToken), reject_url: addressOf(rejectToken), expires_at: new Date(expires).toISOString() };
       tellFunction(fn.id, event, ended.signal).catch((e) => {
         // The reason may quote what the function answered, so its secrets are masked like in its output.
-        if (waiting.has(id)) run('UPDATE approvals SET function_error = ? WHERE id = ?', mask(String(e.message), functionSecrets(fn)).slice(0, 2000), id);
+        if (waiting.has(id)) run('UPDATE approvals SET function_error = ? WHERE id = ?', mask(String(e.message), secretsOf(fn)).slice(0, 2000), id);
       });
     }
   });
@@ -114,7 +115,7 @@ export function approvalAddress(id: number, decision: 'approve' | 'reject'): str
 }
 
 // AP-8: every request: the waiting ones, and the latest of the ended ones with how they ended.
-export function listApprovals(): { waiting: unknown[]; ended: unknown[] } {
+export function listApprovals(withEnded: boolean): { waiting: unknown[]; ended: unknown[] } {
   const view = (r: any) => ({
     id: r.id,
     status: r.status,
@@ -134,7 +135,7 @@ export function listApprovals(): { waiting: unknown[]; ended: unknown[] } {
   };
   return {
     waiting: all(`SELECT * FROM approvals WHERE status = 'waiting' ORDER BY id DESC`).map(view),
-    ended: all(`SELECT * FROM approvals WHERE status != 'waiting' ORDER BY ended_at DESC, id DESC LIMIT 100`).map(ended),
+    ended: withEnded ? all(`SELECT * FROM approvals WHERE status != 'waiting' ORDER BY ended_at DESC, id DESC LIMIT 100`).map(ended) : [],
   };
 }
 

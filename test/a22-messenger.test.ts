@@ -1,0 +1,270 @@
+// A-22 The messenger, the interface an agent begins with unless another is chosen, in a real
+// browser at the address the hub gives it. A stand-in answers in place of the model.
+import { test, after, before } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { chromium, type Browser, type Page } from 'playwright';
+import { startHub, docker, dockerHostAddress, port, waitFor, ROOT } from './helpers.ts';
+import { startModel } from './doubles.ts';
+
+const hub = await startHub('a22');
+const model = await startModel(dockerHostAddress(), port());
+let browser: Browser;
+let page: Page;
+const problems: string[] = [];
+before(async () => {
+  await hub.signIn();
+  browser = await chromium.launch();
+  page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  page.setDefaultTimeout(15_000);
+  page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
+});
+after(async () => {
+  await browser?.close();
+  model.close();
+  await hub.cleanup();
+});
+
+test('A-22: a person works with an agent through its messenger', async (t) => {
+  const step = (name: string, fn: () => Promise<void>) => t.test(name, async () => {
+    try { await fn(); } catch (e) {
+      await page.screenshot({ path: path.join(ROOT, '.test-data', `a22-${name.replace(/\W+/g, '-')}.png`) }).catch(() => {});
+      throw e;
+    }
+  });
+  const field = () => page.getByLabel('Message', { exact: true });
+  const say = async (text: string) => { await field().fill(text); await page.keyboard.press('Enter'); };
+  const answered = (text: string) => page.locator('.answer').getByText(text).last().waitFor();
+  const atRest = () => page.getByRole('status').waitFor({ state: 'detached', timeout: 30_000 });
+  const button = (name: string | RegExp) => page.getByRole('button', { name, exact: true });
+  const chats = () => page.locator('aside li.chat').allInnerTexts();
+  const said = () => page.locator('.said p').allInnerTexts();
+  // The menu of a chat in the list.
+  const choose = async (title: string, what: string) => {
+    const row = page.locator('aside li.chat').filter({ hasText: title }).first();
+    await row.hover();
+    await row.getByRole('button', { name: `More about ${title}` }).click();
+    await row.getByRole('button', { name: what }).click();
+  };
+  const env = { ANTHROPIC_BASE_URL: model.url, ANTHROPIC_AUTH_TOKEN: 'any', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' };
+  let id = 0;
+  const folder = (...names: string[]) => path.join(hub.dataDir, 'agents', String(id), 'files', ...names);
+  const address = async (agent: number) => (await hub.op('secret_show', { kind: 'agent_address', id: agent })).value;
+  const running = (agent: number) => waitFor('the agent to run', async () => (await hub.op('agent_get', { id: agent })).state === 'running', 240_000);
+
+  await step('an agent of this template opens with a new chat', async () => {
+    id = (await hub.op('agent_create', { name: 'Clerk', template: 'messenger', idle_s: 300, env: Object.entries(env).map(([name, value]) => ({ name, value })) })).id;
+    await running(id);
+    // The next run finds the packages of the interface.
+    fs.cpSync(folder('interface', 'node_modules'), path.join(ROOT, 'agent/templates/messenger/interface/node_modules'), { recursive: true });
+    await page.goto(await address(id));
+    await page.getByText('What shall we do?').waitFor();
+  });
+
+  await step('Claude answers, and what it did can be opened', async () => {
+    await say(`replies: ${JSON.stringify([
+      [{ type: 'thinking', thinking: 'First a look around.' }, { type: 'text', text: 'I look first.' }, { type: 'tool_use', name: 'Bash', input: { command: 'pwd', description: 'Look where I am' } }],
+      [{ type: 'tool_use', name: 'Write', input: { file_path: '/workspace/reports/first.md', content: '# The first report\n\nWith a **table**:\n\n| a | b |\n| - | - |\n| 1 | 2 |\n' } }],
+      [{ type: 'text', text: 'It is in `reports/first.md`, and not in `reports/none.md`.' }],
+    ])}`);
+    await answered('It is in');
+    await atRest();
+    await page.getByText('Ran 1 command, wrote 1 file').click();
+    await page.getByText('Look where I am', { exact: true }).click();
+    await page.locator('pre').getByText('/workspace', { exact: true }).waitFor();
+    assert.equal(fs.readFileSync(folder('reports/first.md'), 'utf8').split('\n')[0], '# The first report');
+    // A file that is there opens beside the conversation.
+    assert.equal(await button('reports/none.md').count(), 0);
+    await button('reports/first.md').click();
+    await page.getByRole('complementary', { name: 'Files' }).getByRole('cell', { name: '2', exact: true }).waitFor();
+    await button('To its folder').click();
+    await button('first.md').waitFor();
+    await button('Close the files').click();
+  });
+
+  await step('a web page among the files runs, and does not learn where the agent is', async () => {
+    const tell = "document.body.textContent = ['It runs', location.href, document.baseURI, document.referrer, (() => { try { return parent.location.href; } catch { return 'kept out'; } })()].join(' | ')";
+    fs.writeFileSync(folder('page.html'), `<!doctype html><body><script>${tell}</script></body>`);
+    await say(`replies: ${JSON.stringify([[{ type: 'text', text: 'See `page.html`.' }]])}`);
+    await button('page.html').click();
+    const told = await page.frameLocator('iframe[title="page.html"]').getByText('It runs').innerText();
+    assert.match(told, /kept out$/);
+    assert.doesNotMatch(told, /agent\/|file\?|http/);
+    // At its own address nothing in it runs.
+    const own = await fetch(`${await address(id)}file?name=page.html`);
+    assert.match(own.headers.get('content-security-policy')!, /, sandbox; default-src 'none'/);
+    // Nor can a page from elsewhere, in a browser of the agent, ask the interface for anything.
+    assert.equal(docker('exec', `${hub.prefix}agent-${id}`, 'curl', '-s', '-o', '/dev/null', '-w', '%{http_code}', '-H', 'Origin: https://example.com', 'http://localhost:8080/ping'), '403');
+    await button('Close the files').click();
+    await atRest();
+  });
+
+  await step('a question is answered with a choice', async () => {
+    await say(`replies: ${JSON.stringify([
+      [{ type: 'tool_use', name: 'AskUserQuestion', input: { questions: [{ question: 'Which month?', header: 'Month', multiSelect: false, options: [{ label: 'December', description: 'The last one' }, { label: 'November', description: 'The one before' }] }] } }],
+      [{ type: 'text', text: 'Then that one.' }],
+    ])}`);
+    await page.getByLabel('November').check();
+    await button('Answer').click();
+    await answered('Then that one.');
+    await atRest();
+    assert.equal((await page.locator('dl').innerText()).replace(/\s+/g, ' '), 'Which month? November');
+    // Or in words of one's own, which stand in the chat like others.
+    await say(`replies: ${JSON.stringify([[{ type: 'tool_use', name: 'AskUserQuestion', input: { questions: [{ question: 'Which year?', header: 'Year', multiSelect: false, options: [{ label: 'This one', description: '' }, { label: 'The last one', description: '' }] }] } }]])}`);
+    await page.getByLabel('This one').waitFor();
+    await say('both, and compare them');
+    await page.locator('dl').getByText('Nothing chosen').waitFor();
+    await atRest();
+    await page.reload();
+    await page.locator('.said').getByText('both, and compare them', { exact: true }).waitFor();
+  });
+
+  await step('an attached file reaches Claude', async () => {
+    await button('New chat').click();
+    await page.locator('input[type=file]').setInputFiles({ name: 'letter of Łucja.txt', mimeType: 'text/plain', buffer: Buffer.from('Call me on Monday') });
+    await page.locator('.write .chip').getByText('letter of Łucja.txt').waitFor();
+    await say('read the letter');
+    await answered('You said: read the letter');
+    await atRest();
+    assert.ok(model.asked().some((text) => text.includes('Call me on Monday')), 'its content was in the request');
+    await page.locator('.said').getByText('letter of Łucja.txt').waitFor();
+    assert.equal((await chats())[0], 'read the letter');
+  });
+
+  await step('a chat is forked at an answer, and something is said differently', async () => {
+    await say('the second thing');
+    await answered('You said: the second thing');
+    await atRest();
+    const first = page.locator('.answer').first();
+    await first.hover();
+    await first.getByLabel('Fork the chat here').click();
+    await waitFor('the fork', async () => (await said()).join() === 'read the letter');
+    assert.equal((await chats()).length, 3);
+    await say('another second thing');
+    await answered('You said: another second thing');
+    await atRest();
+    await page.locator('.said').last().hover();
+    await page.locator('.said').last().getByLabel('Say it differently, in a fork').click();
+    await waitFor('the words to be written again', async () => await field().inputValue() === 'another second thing');
+    assert.deepEqual(await said(), ['read the letter']);
+    await say('a third thing');
+    await answered('You said: a third thing');
+    await atRest();
+    assert.equal((await chats()).length, 4);
+  });
+
+  await step('a chat is renamed, found by its name, and deleted', async () => {
+    const [title] = await chats();
+    await choose(title, 'Rename');
+    await page.getByLabel('Name of the chat').fill('The letter');
+    await page.keyboard.press('Enter');
+    await waitFor('the name', async () => (await chats())[0] === 'The letter');
+    await button('Search').click();
+    await page.getByPlaceholder('Search').fill('LETTER');
+    await waitFor('the search', async () => (await chats()).includes('The letter') && (await chats()).length < 4 || undefined);
+    await page.keyboard.press('Escape');
+    await choose('The letter', 'Delete');
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
+    await waitFor('the chat to be gone', async () => (await chats()).length === 3 && !(await chats()).includes('The letter'));
+    await page.getByText('What shall we do?').waitFor();
+  });
+
+  await step('what is said while Claude is at work waits, and work can be stopped', async () => {
+    await say('slowly 4 and with care');
+    await page.getByRole('status').waitFor();
+    await say('one more thing');
+    await page.locator('.said').last().getByText('Claude reads it as soon as it can').waitFor();
+    await answered('You said: one more thing');
+    await atRest();
+    assert.deepEqual(await page.locator('.said p, .answer .text').allInnerTexts(), ['slowly 4 and with care', 'You said: slowly 4 and with care', 'one more thing', 'You said: one more thing']);
+    await say('slowly 20 and with care');
+    await page.locator('.answer').getByText('You said: slowly 20').waitFor();
+    await button('Stop').click();
+    await page.getByText('Stopped', { exact: true }).waitFor();
+    await atRest();
+  });
+
+  await step('what Claude does in the background goes on when nobody looks', async () => {
+    await say(`replies: ${JSON.stringify([[{ type: 'tool_use', name: 'Bash', input: { command: 'sleep 6; echo ready > /workspace/background.txt', description: 'Wait for the export', run_in_background: true } }], [{ type: 'text', text: 'I tell you when it is ready.' }]])}`);
+    await answered('I tell you when it is ready.');
+    await page.getByText('In the background: Wait for the export').waitFor();
+    const { status } = await (await fetch(`${await address(id)}ping`)).json() as { status: string };
+    assert.equal(status, 'HealthyBusy', 'it keeps the agent awake');
+    await page.getByText('Background command "Wait for the export" completed').waitFor();
+    assert.equal(fs.readFileSync(folder('background.txt'), 'utf8'), 'ready\n');
+    await atRest();
+  });
+
+  await step('an answer and a question that nobody has seen are counted', async () => {
+    const unread = async () => (await hub.op('agent_list')).find((a: any) => a.id === id).unread;
+    assert.equal(await unread(), 0);
+    await say('slowly 1 and unseen');
+    await page.getByRole('status').waitFor();
+    await button('New chat').click();
+    await say(`replies: ${JSON.stringify([[{ type: 'tool_use', name: 'AskUserQuestion', input: { questions: [{ question: 'Shall I?', header: 'Go', multiSelect: false, options: [{ label: 'Yes', description: '' }, { label: 'No', description: '' }] }] } }]])}`);
+    await button('New chat').click();
+    await waitFor('both to be counted', async () => (await unread()) === 2);
+    await page.getByTitle('There is a new answer').waitFor();
+    await page.locator('aside li.chat').filter({ has: page.getByTitle('Waits for your answer') }).getByRole('button').first().click();
+    await page.getByLabel('Yes').check();
+    await waitFor('one to be seen', async () => (await unread()) === 1);
+    await button('Answer').click();
+    await atRest();
+    await page.locator('aside li.chat').filter({ has: page.getByTitle('There is a new answer') }).getByRole('button').first().click();
+    await answered('You said: slowly 1 and unseen');
+    await waitFor('all to be seen', async () => (await unread()) === 0);
+    // A page behind another tab of the browser is not looked at.
+    const hide = (isHidden: boolean) => page.evaluate((isHidden) => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => isHidden });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, isHidden);
+    await say('slowly 1 and behind');
+    await page.getByRole('status').waitFor();
+    await hide(true);
+    await waitFor('it to be counted', async () => (await unread()) === 1);
+    await hide(false);
+    await waitFor('it to be seen', async () => (await unread()) === 0);
+  });
+
+  await step('the agent changes its interface in the middle of a chat, which goes on', async () => {
+    await say('run: cd /workspace/interface && sed -i "s/What shall we do?/What now?/" page/app.tsx && bun restart.ts');
+    await answered('The command has finished.');
+    await atRest();
+    await button('New chat').click();
+    await page.getByText('What now?').waitFor();
+    await page.locator('aside li.chat').first().getByRole('button').first().click();
+    // A mistake is not put in place.
+    await say('run: cd /workspace/interface && echo "const x = <b>;" >> page/app.tsx; bun restart.ts; git checkout --quiet page/app.tsx');
+    await waitFor('the command to end', async () => (await page.locator('.answer').getByText('The command has finished.').count()) === 2);
+    await atRest();
+    await page.locator('.step > summary').last().click();
+    await page.getByText('The one that is running was left alone.').waitFor();
+  });
+
+  await step('the agent sleeps, and a message wakes it', async () => {
+    await hub.op('agent_update', { id, idle_s: 2 });
+    await running(id);
+    await page.reload();
+    await page.getByText('The agent is asleep.').waitFor({ timeout: 40_000 });
+    await waitFor('the container to be gone', async () => (await hub.op('agent_get', { id })).state === 'asleep');
+    await say('good morning');
+    await answered('You said: good morning');
+    assert.ok((await said()).length > 1, 'in the chat that was open');
+  });
+
+  await step('an agent that is not signed in to Claude is signed in from the page', async () => {
+    // Nobody outside is asked anything: the sign-in is begun, not made.
+    const blocked = { ...env, ANTHROPIC_AUTH_TOKEN: '', HTTPS_PROXY: 'http://127.0.0.1:9', NO_PROXY: new URL(model.url).hostname };
+    const other = (await hub.op('agent_create', { name: 'Stranger', template: 'messenger', idle_s: 300, env: Object.entries(blocked).map(([name, value]) => ({ name, value })) })).id;
+    await running(other);
+    await page.goto(await address(other));
+    await say('hello');
+    await page.getByText('The agent is not signed in to Claude').waitFor();
+    await button('Sign in').click();
+    assert.match((await page.getByRole('link', { name: 'Open Claude' }).getAttribute('href'))!, /^https:\/\/claude\.(ai|com)\//);
+    await page.getByLabel('The code').waitFor();
+  });
+
+  assert.deepEqual(problems, []);
+});

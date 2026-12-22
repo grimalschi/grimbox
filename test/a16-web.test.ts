@@ -50,8 +50,8 @@ test('A-16: the admin works through the web interface', async (t) => {
     await page.fill('input[name=password]', PASSWORD);
     await button('Sign in').click();
     await heading('Endpoints').waitFor();
-    // AD-4: the sections, the first three under the heading MCP.
-    assert.deepEqual(await page.locator('aside nav a').allInnerTexts(), ['Endpoints', 'Connections', 'Servers', 'Functions', 'Approvals', 'Journal', 'Settings']);
+    // AD-4: the sections of this side, three of them under the heading MCP.
+    assert.deepEqual(await page.locator('aside nav a').allInnerTexts(), ['Agents', 'Functions', 'Endpoints', 'Connections', 'Servers', 'Journal', 'Settings']);
     assert.equal(await page.locator('aside nav > div').first().innerText(), 'MCP');
   });
 
@@ -123,7 +123,7 @@ test('A-16: the admin works through the web interface', async (t) => {
     await client.close();
   });
 
-  await step('sets a rule on a tool, decides the waiting request, finds the call in the journal', async () => {
+  await step('sets a rule on a tool, decides the requests that come, finds the calls in the journal', async () => {
     await section('Connections');
     await page.getByRole('link', { name: 'time', exact: true }).click();
     await page.locator('[data-tool=get_current_time]').click();
@@ -135,26 +135,43 @@ test('A-16: the admin works through the web interface', async (t) => {
     await page.getByTestId('tool-detail').waitFor({ state: 'detached' });
 
     const client = await mcpClient(`${hub.url}/mcp/assistant`, key);
-    const call = client.callTool({ name: 'time_get_current_time', arguments: { timezone: 'Asia/Tokyo' } });
-
+    const call = (timezone: string) => client.callTool({ name: 'time_get_current_time', arguments: { timezone } });
+    // AP-8: a request comes up in the corner of the page that is open, the one that waits longest first.
+    const corner = page.getByRole('region', { name: 'Approval request' });
+    const first = call('Asia/Tokyo');
+    await corner.getByText('"Asia/Tokyo"').waitFor({ timeout: 10_000 });
+    assert.match(await corner.innerText(), /^Claude Code wants to call\s+get_current_time\s+of time\s/);
+    const second = call('Europe/Paris');
+    await corner.getByText('1 more').waitFor({ timeout: 10_000 });
+    await button('Approve', corner).click();
+    assert.match(textOf(await first), /Asia\/Tokyo/);
+    // One that is put off waits in the list, on the side of the agents.
+    await corner.getByText('"Europe/Paris"').waitFor();
+    await button('Later', corner).click();
+    await corner.waitFor({ state: 'detached' });
+    await page.locator('aside').getByRole('link', { name: 'Agents: 1 approval waiting' }).click();
+    await page.getByText('No agents yet').waitFor();
+    assert.equal(await page.locator('aside').getByTestId('count').innerText(), '1');
     await section('Approvals');
     const card = page.getByTestId('approval');
-    await card.waitFor({ timeout: 10_000 });
-    assert.match(await card.innerText(), /get_current_time/);
-    assert.match(await card.innerText(), /Asia\/Tokyo/);
+    assert.match(await card.innerText(), /get_current_time[^]*Europe\/Paris/);
     await card.getByRole('button', { name: 'Copy approve address' }).waitFor();
-    await page.locator('aside').getByTestId('count').waitFor();
-    await button('Approve', card).click();
-    const r = await call;
-    assert.match(textOf(r), /Asia\/Tokyo/);
+    await button('Reject', card).click();
+    assert.match(textOf(await second), /^Rejected/);
     await client.close();
-    // AP-8: the request stays listed after it ended.
-    await page.getByTestId('approvals-ended').locator('tr', { hasText: 'get_current_time' }).getByText('Approved', { exact: true }).waitFor();
+    // Requests stay listed after they ended.
+    const ended = page.getByTestId('approvals-ended');
+    await ended.locator('tr', { hasText: 'Europe/Paris' }).getByText('Rejected', { exact: true }).waitFor();
+    await ended.locator('tr', { hasText: 'Asia/Tokyo' }).getByText('Approved', { exact: true }).waitFor();
 
+    // The other side opens where it was left.
+    await section('Manage');
+    await heading('time').waitFor();
     await section('Journal');
     await page.fill('input[name=search]', 'Tokyo');
+    // The rejected call is not among what is found.
+    await page.getByTestId('journal-row').filter({ hasText: 'Rejected' }).waitFor({ state: 'detached' });
     const row = page.getByTestId('journal-row').filter({ hasText: 'get_current_time' }).first();
-    await row.waitFor();
     const text = await row.innerText();
     assert.match(text, /Claude Code/);
     assert.match(text, /Approved/);

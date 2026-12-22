@@ -5,6 +5,25 @@ import { cn } from '@/lib/utils.ts';
 
 export type Crumb = { label: string; to?: string };
 
+// The bar at the top of a page: where you are, and what can be done here.
+function Bar({ crumbs, actions }: { crumbs: Crumb[]; actions?: ReactNode }) {
+  return (
+    <header className="sticky top-0 z-10 flex h-11 shrink-0 items-center justify-between gap-4 bg-background/85 px-3 backdrop-blur-sm">
+      <nav className="flex min-w-0 items-center text-[13px] text-muted-foreground" aria-label="Where you are">
+        {crumbs.map((c, i) => (
+          <span key={i} className="flex min-w-0 items-center">
+            {i > 0 && <span className="px-0.5 text-faint">/</span>}
+            {c.to
+              ? <Link to={c.to} className="truncate rounded px-1.5 py-0.5 transition-colors hover:bg-accent hover:text-foreground">{c.label}</Link>
+              : <span className="truncate px-1.5 py-0.5 text-foreground">{c.label}</span>}
+          </span>
+        ))}
+      </nav>
+      {actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
+    </header>
+  );
+}
+
 export function Page({ crumbs, title, badge, description, actions, wide, children }: {
   crumbs: Crumb[];
   title: ReactNode;
@@ -16,19 +35,7 @@ export function Page({ crumbs, title, badge, description, actions, wide, childre
 }) {
   return (
     <>
-      <header className="sticky top-0 z-10 flex h-11 items-center justify-between gap-4 bg-background/85 px-3 backdrop-blur-sm">
-        <nav className="flex min-w-0 items-center text-[13px] text-muted-foreground" aria-label="Where you are">
-          {crumbs.map((c, i) => (
-            <span key={i} className="flex min-w-0 items-center">
-              {i > 0 && <span className="px-0.5 text-faint">/</span>}
-              {c.to
-                ? <Link to={c.to} className="truncate rounded px-1.5 py-0.5 transition-colors hover:bg-accent hover:text-foreground">{c.label}</Link>
-                : <span className="truncate px-1.5 py-0.5 text-foreground">{c.label}</span>}
-            </span>
-          ))}
-        </nav>
-        {actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
-      </header>
+      <Bar crumbs={crumbs} actions={actions} />
       <div className={cn('mx-auto w-full px-12 pt-7 pb-28', wide ? 'max-w-[1280px]' : 'max-w-[1040px]')}>
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="min-w-0 text-[28px] leading-9 font-bold wrap-anywhere">{title}</h1>

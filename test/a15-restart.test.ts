@@ -77,10 +77,10 @@ test('AD-3: the password is a deployment parameter; the hub started with another
 test('DEP-7: a hub brings older data up to date and does not start on newer data', async () => {
   await hub.stop();
   const file = path.join(hub.dataDir, 'grimbox.db');
-  const layout = (set?: number) => {
+  const layout = (set?: number, change = '') => {
     const db = new DatabaseSync(file);
     try {
-      if (set !== undefined) db.exec(`PRAGMA user_version = ${set}`);
+      if (set !== undefined) db.exec(`${change}; PRAGMA user_version = ${set}`);
       return (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
     } finally {
       db.close();
@@ -89,11 +89,18 @@ test('DEP-7: a hub brings older data up to date and does not start on newer data
   const current = layout();
   assert.ok(current >= 1, 'the data says which layout it has');
 
-  // Data of the time before the layout was counted: the hub takes it over as it is.
-  layout(0);
+  // Data of the time before the layout was counted, when there were no agents either: the hub
+  // takes it over as it is and adds what is new.
+  layout(0, `DROP TABLE agent_endpoints; DROP TABLE agents; DELETE FROM tools WHERE name LIKE 'agent_%'`);
   await hub.start('another-password');
   await hub.signIn();
   assert.deepEqual((await hub.op('endpoint_list')).map((e: any) => e.name), ['admin', 'main'], 'nothing is lost');
+  assert.deepEqual(await hub.op('agent_list'), []);
+  // AD-11: an agent that was allowed the old operations is not given the new ones by the update.
+  const own = (await hub.op('connection_list')).find((c: any) => c.name === 'grimbox').id;
+  const { tools } = await hub.op('connection_get', { id: own });
+  const enabled = (name: string) => tools.find((t: any) => t.name === name).enabled;
+  assert.deepEqual(['agent_create', 'agent_terminal_start', 'endpoint_list'].map(enabled), [false, false, true]);
   await hub.stop();
   assert.equal(layout(), current);
 

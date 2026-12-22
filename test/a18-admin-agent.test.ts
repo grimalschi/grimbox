@@ -96,7 +96,12 @@ test('A-18: the hub\'s own tools obey rules and can be turned off like any other
 test('A-19: every operation is a tool of the connection grimbox, and the other way round', async () => {
   // The operations as the source defines them.
   const dir = path.join(ROOT, 'src', 'operations');
-  const defined = fs.readdirSync(dir).flatMap((f) => [...fs.readFileSync(path.join(dir, f), 'utf8').matchAll(/^operation\(\{\n  name: '([a-z_]+)'/gm)].map((m) => m[1])).sort();
+  const source = fs.readdirSync(dir).map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n');
+  const names = (begin: RegExp) => [...source.matchAll(begin)].map((m) => m[1]);
+  const defined = [
+    ...names(/^operation\(\{\n  name: '([a-z_]+)'/gm),
+    ...names(/^terminalOperations\(\n  '([a-z_]+)'/gm).flatMap((terminal) => ['start', 'read', 'write', 'resize', 'end'].map((does) => `${terminal}_${does}`)),
+  ].sort();
   assert.ok(defined.length > 40, `found ${defined.length} operations`);
   for (const name of defined) assert.match(name, /^[a-z]+(_[a-z]+)+$/, 'AD-1: the thing first, then the action');
 

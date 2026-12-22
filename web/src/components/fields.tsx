@@ -8,13 +8,15 @@ import { Input } from '@/components/ui/input.tsx';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select.tsx';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip.tsx';
 
-export function Field({ label, hint, children, className }: { label: ReactNode; hint?: ReactNode; children: ReactNode; className?: string }) {
+// `group` is for a field of several buttons: pressing its name must not press the first of them.
+export function Field({ label, hint, children, className, group }: { label: ReactNode; hint?: ReactNode; children: ReactNode; className?: string; group?: boolean }) {
+  const Box = group ? 'div' : 'label';
   return (
-    <label className={cn('flex flex-col gap-1.5', className)}>
+    <Box className={cn('flex flex-col gap-1.5', className)}>
       <span className="flex items-center gap-1.5 text-[13px] font-medium">{label}</span>
       {children}
       {hint && <span className="text-[12.5px] leading-relaxed text-muted-foreground">{hint}</span>}
-    </label>
+    </Box>
   );
 }
 

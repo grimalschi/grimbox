@@ -152,6 +152,25 @@ CREATE TABLE IF NOT EXISTS approvals (
   expires_at INTEGER NOT NULL,
   ended_at INTEGER
 );
+`, `
+CREATE TABLE agents (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  files TEXT NOT NULL,
+  env TEXT NOT NULL DEFAULT '[]',
+  idle_s INTEGER,
+  stop_s INTEGER,
+  error TEXT,
+  output TEXT NOT NULL DEFAULT '',
+  unread INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+-- The endpoints whose tools an agent has (HA-15).
+CREATE TABLE agent_endpoints (
+  agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  endpoint_id INTEGER NOT NULL REFERENCES endpoints(id) ON DELETE CASCADE,
+  PRIMARY KEY (agent_id, endpoint_id)
+);
 `];
 
 // How many steps the data has seen is kept in the file itself.
@@ -290,11 +309,10 @@ export function getConnection(id: number): Connection | undefined {
 
 export type EnvVar = { name: string; value: string; secret: boolean };
 
-export type Fn = {
+// What functions and hosted agents have in common: both are HTTP services in containers.
+export type Service = {
   id: number;
   name: string;
-  kind: 'image' | 'files';
-  image: string;
   files: FileEntry[];
   env: EnvVar[];
   idle_s: number | null;
@@ -303,8 +321,12 @@ export type Fn = {
   output: string;
   created_at: number;
 };
+// A function can also be a finished image, and has no files then.
+export type Fn = Service & { kind: 'image' | 'files'; image: string };
+// `unread` is how many chats of an agent hold something that nobody has seen (HA-8).
+export type Agent = Service & { unread: number };
 
-export function parseFunction(row: any): Fn {
+export function parseService<S extends Service>(row: any): S {
   row.files = JSON.parse(row.files);
   row.env = JSON.parse(row.env);
   return row;
@@ -312,7 +334,12 @@ export function parseFunction(row: any): Fn {
 
 export function getFunction(id: number): Fn | undefined {
   const row = get('SELECT * FROM functions WHERE id = ?', id);
-  return row ? parseFunction(row) : undefined;
+  return row ? parseService<Fn>(row) : undefined;
+}
+
+export function getAgent(id: number): Agent | undefined {
+  const row = get('SELECT * FROM agents WHERE id = ?', id);
+  return row ? parseService<Agent>(row) : undefined;
 }
 
 export type ToolDef = {

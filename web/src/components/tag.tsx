@@ -43,14 +43,23 @@ const RUN: Record<string, [TagColor, string, boolean?]> = {
   running: ['green', 'Running'],
   stopping: ['gray', 'Stopping', true],
   'signing in': ['purple', 'Signing in', true],
+  terminal: ['purple', 'Terminal open', true],
 };
 
-// The state of the container of a connection or of a function.
+const failed = (state: string, error?: string | null) => !!error && state === 'asleep';
+
+// The state of the container of a connection, a function or an agent.
 export function RunState({ state, error, signinNeeded }: { state: string; error?: string | null; signinNeeded?: boolean }) {
   if (signinNeeded) return <Status color="orange">Sign-in needed</Status>;
-  if (error && state === 'asleep') return <Status color="red" title={error}>Failed</Status>;
+  if (failed(state, error)) return <Status color="red" title={error!}>Failed</Status>;
   const [color, label, pulse] = RUN[state] ?? ['gray', state];
   return <Status color={color} pulse={pulse}>{label}</Status>;
+}
+
+// The same where there is room for a dot only.
+export function RunDot({ state, error }: { state: string; error?: string | null }) {
+  const [color, label, pulse] = failed(state, error) ? ['red', 'Failed'] as const : RUN[state] ?? ['gray', state];
+  return <span role="img" aria-label={label} title={label} className={cn('size-[7px] shrink-0 rounded-full', DOTS[color], pulse && 'animate-pulse')} />;
 }
 
 const KIND: Record<string, string> = { image: 'Image', files: 'Files', remote: 'Remote', hub: 'The hub itself' };

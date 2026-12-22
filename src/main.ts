@@ -1,5 +1,7 @@
-// The hub: one HTTP server for the web interface, the API, endpoints, functions, OAuth and approval addresses.
+// The hub: one HTTP server for the web interface, the API, endpoints, functions, hosted agents,
+// OAuth and approval addresses.
 import http from 'node:http';
+import type net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,11 +11,12 @@ import { run, tx, getConnection, getServer, getSettings } from './db.ts';
 import { handleApi } from './api.ts';
 import { handleEndpoint } from './endpoint.ts';
 import { handleFunctionRequest, functionRunners } from './functions.ts';
+import { handleAgentRequest, handleAgentUpgrade, handleFromAgent, agentsReachTheHubAt, agentRunners } from './agents.ts';
 import * as oauthServer from './oauth-server.ts';
 import { oauthProvider, connectionForState, CALLBACK_PATH } from './oauth-client.ts';
 import { approvalForToken, cancelLeftovers, decide } from './approvals.ts';
 import { runners, fieldValues, substitute } from './runtime.ts';
-import { locateHub, removeLeftovers } from './containers.ts';
+import { addressForAgents, locateHub, removeLeftovers } from './containers.ts';
 import { prepareHubConnection } from './hub-connection.ts';
 import { closeSandbox } from './sandbox.ts';
 import { esc, page } from './html.ts';
@@ -22,7 +25,7 @@ import { HttpError, readJson, readForm, sendJson as json, sendHtml as html, SMAL
 // The web interface as `npm run build` leaves it: one page, and files whose names change with their content.
 const webDir = path.join(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), 'web', 'dist');
 // The addresses of the web interface: for each of them a browser gets the page, which then shows the section.
-const SECTIONS = /^\/(?:(?:endpoints|connections|servers|functions|approvals|journal|settings)(?:\/.*)?)?$/;
+const SECTIONS = /^\/(?:(?:agents|manage|endpoints|connections|servers|functions|approvals|journal|settings)(?:\/.*)?)?$/;
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.svg': 'image/svg+xml',
@@ -100,14 +103,18 @@ function named(part: string): string {
   try { return decodeURIComponent(part); } catch { return ''; }
 }
 
+// The addresses of functions and of agents: the name or the key, and what follows it. A service
+// receives its request with that as the whole address (FN-4).
+const FUNCTION = /^\/fn\/([^/?#]+)([^#]*)/;
+const AGENT = /^\/agent\/([\w-]+)([^#]*)/;
+const fromRoot = (rest: string) => (rest.startsWith('/') ? rest : `/${rest}`);
+
 async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   const target = req.url ?? '/';
   let m: RegExpExecArray | null;
 
-  // A function receives its request as it is, without the name in the path (FN-4).
-  if ((m = /^\/fn\/([^/?#]+)([^#]*)/.exec(target))) {
-    return handleFunctionRequest(req, res, named(m[1]), m[2].startsWith('/') ? m[2] : `/${m[2]}`);
-  }
+  if ((m = FUNCTION.exec(target))) return handleFunctionRequest(req, res, named(m[1]), fromRoot(m[2]));
+  if ((m = AGENT.exec(target))) return handleAgentRequest(req, res, m[1], fromRoot(m[2]));
 
   let url: URL;
   try { url = new URL(target, 'http://hub'); } catch { throw new HttpError(400, 'The address of the request is not valid.'); }
@@ -129,13 +136,22 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   throw new HttpError(404, 'Not found');
 }
 
-const server = http.createServer((req, res) => {
-  handle(req, res).catch((e) => {
+// The interface of an agent is the only thing that uses WebSockets (HA-6). A request that offers to
+// change to another protocol is answered as an ordinary one.
+const opensAgentSocket = (req: http.IncomingMessage) => req.headers.upgrade?.toLowerCase() === 'websocket' && AGENT.test(req.url ?? '');
+
+const answering = (serve: typeof handle): http.RequestListener => (req, res) => {
+  serve(req, res).catch((e) => {
     if (!(e instanceof HttpError)) console.error(e);
     if (res.headersSent) { res.destroy(); return; }
     res.writeHead(e instanceof HttpError ? e.status : 500, { 'Content-Type': 'text/plain' });
     res.end(e instanceof HttpError ? e.message : 'Internal error');
   });
+};
+const server = http.createServer({ shouldUpgradeCallback: opensAgentSocket }, answering(handle));
+server.on('upgrade', (req, socket, head) => {
+  const [, key, rest] = AGENT.exec(req.url!)!;
+  void handleAgentUpgrade(req, socket as net.Socket, head, key, fromRoot(rest));
 });
 
 // One request or one server that misbehaves must not take the hub down with everything agents rely on.
@@ -161,6 +177,17 @@ pruneJournal();
 setInterval(pruneJournal, 3600_000).unref();
 prepareHubConnection();
 
+// Where hosted agents reach their endpoints (HA-15): on the network they are on and on nothing else.
+const inside = http.createServer(answering(handleFromAgent));
+try {
+  const address = await addressForAgents();
+  await new Promise<void>((resolve, reject) => { inside.once('error', reject).listen(0, address, resolve); });
+  inside.on('error', (e) => console.error('The server for hosted agents reported an error:', e));
+  agentsReachTheHubAt(`http://${address}:${(inside.address() as net.AddressInfo).port}`);
+} catch (e: any) {
+  console.error(`The hub cannot listen where hosted agents could reach it, so they will not have the tools of endpoints: ${e.message}`);
+}
+
 // A hub that cannot listen is of no use: say why and end. Any later error of the server is only logged.
 server.on('error', (e: NodeJS.ErrnoException) => {
   if (e.syscall !== 'listen') return console.error('The HTTP server reported an error:', e);
@@ -178,9 +205,11 @@ async function shutdown(): Promise<void> {
   if (stopping) process.exit(1);
   stopping = true;
   console.log('grimbox stopping: stopping containers');
-  server.close();
-  server.closeAllConnections();
-  await Promise.all([runners.stopAll(), functionRunners.stopAll()]);
+  for (const s of [server, inside]) {
+    s.close();
+    s.closeAllConnections();
+  }
+  await Promise.all([runners.stopAll(), functionRunners.stopAll(), agentRunners.stopAll()]);
   await closeSandbox();
   process.exit(0);
 }

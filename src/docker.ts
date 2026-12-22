@@ -17,8 +17,10 @@ export class DockerError extends Error {
 const QUICK_MS = 60_000;
 const SLOW_MS = 30 * 60_000;
 
-function raw(method: string, path: string, opts: { body?: Buffer | string; headers?: Record<string, string>; timeoutMs?: number } = {}): Promise<{ status: number; body: Buffer }> {
+// Docker gives up a pull or a build when the request for it is ended, which `stopped` does.
+function raw(method: string, path: string, opts: { body?: Buffer | string; headers?: Record<string, string>; timeoutMs?: number; stopped?: AbortSignal } = {}): Promise<{ status: number; body: Buffer }> {
   return new Promise((resolve, reject) => {
+    opts.stopped?.throwIfAborted();
     const req = http.request({ socketPath: SOCKET, method, path: API + path, headers: opts.headers ?? {} }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (c) => chunks.push(c));
@@ -26,6 +28,7 @@ function raw(method: string, path: string, opts: { body?: Buffer | string; heade
       res.on('error', reject);
     });
     req.setTimeout(opts.timeoutMs ?? QUICK_MS, () => req.destroy(new Error('Docker did not answer in time.')));
+    opts.stopped?.addEventListener('abort', () => req.destroy(opts.stopped!.reason));
     req.on('error', reject);
     if (opts.body !== undefined) req.write(opts.body);
     req.end();
@@ -58,6 +61,11 @@ function parseProgress(text: string): string {
   return log;
 }
 
+// The runtimes Docker can run a container with, by their names.
+export async function runtimes(): Promise<string[]> {
+  return Object.keys((await call('GET', '/info')).Runtimes ?? {});
+}
+
 export async function imageExists(ref: string): Promise<boolean> {
   try {
     await call('GET', `/images/${encodeURIComponent(ref)}/json`);
@@ -68,14 +76,14 @@ export async function imageExists(ref: string): Promise<boolean> {
   }
 }
 
-export async function pullImage(ref: string): Promise<void> {
+export async function pullImage(ref: string, stopped?: AbortSignal): Promise<void> {
   let name = ref;
   let tag = 'latest';
   const at = ref.indexOf('@');
   const colon = ref.lastIndexOf(':');
   if (at >= 0) { name = ref.slice(0, at); tag = ref.slice(at + 1); }
   else if (colon > ref.lastIndexOf('/')) { name = ref.slice(0, colon); tag = ref.slice(colon + 1); }
-  const res = await raw('POST', `/images/create?fromImage=${encodeURIComponent(name)}&tag=${encodeURIComponent(tag)}`, { timeoutMs: SLOW_MS });
+  const res = await raw('POST', `/images/create?fromImage=${encodeURIComponent(name)}&tag=${encodeURIComponent(tag)}`, { timeoutMs: SLOW_MS, stopped });
   const text = res.body.toString('utf8');
   if (res.status >= 400) throw new DockerError(res.status, safeMessage(text));
   parseProgress(text);
@@ -113,9 +121,9 @@ export function tar(files: { path: string; content: string }[]): Buffer {
 }
 
 // Builds an image with the classic builder (no BuildKit needed).
-export async function buildImage(files: { path: string; content: string }[], tag: string, labels: Record<string, string>): Promise<string> {
-  const q = `t=${encodeURIComponent(tag)}&rm=1&forcerm=1&labels=${encodeURIComponent(JSON.stringify(labels))}`;
-  const res = await raw('POST', `/build?${q}`, { body: tar(files), headers: { 'Content-Type': 'application/x-tar' }, timeoutMs: SLOW_MS });
+export async function buildImage(files: { path: string; content: string }[], tag: string, stopped?: AbortSignal): Promise<string> {
+  const q = `t=${encodeURIComponent(tag)}&rm=1&forcerm=1`;
+  const res = await raw('POST', `/build?${q}`, { body: tar(files), headers: { 'Content-Type': 'application/x-tar' }, timeoutMs: SLOW_MS, stopped });
   const text = res.body.toString('utf8');
   if (res.status >= 400) throw new DockerError(res.status, safeMessage(text));
   return parseProgress(text);
@@ -164,6 +172,19 @@ export async function containerAddress(id: string, network?: string): Promise<st
   const address = (network ? networks[network] : Object.values<any>(networks)[0])?.IPAddress;
   if (!address) throw new DockerError(500, 'The container has no network address.');
   return address;
+}
+
+// The address of the machine itself on one of Docker's networks.
+export async function gatewayAddress(network: string): Promise<string> {
+  const { IPAM } = await call('GET', `/networks/${encodeURIComponent(network)}`);
+  const address = (IPAM?.Config ?? []).map((c: any) => c.Gateway).find((a: string) => a?.includes('.'));
+  if (!address) throw new DockerError(500, `The network ${network} has no gateway.`);
+  return address;
+}
+
+// Puts a running container on one more network.
+export async function connectNetwork(network: string, container: string): Promise<void> {
+  await call('POST', `/networks/${encodeURIComponent(network)}/connect`, { Container: container });
 }
 
 export async function listContainers(label: string): Promise<{ Id: string; Names: string[] }[]> {

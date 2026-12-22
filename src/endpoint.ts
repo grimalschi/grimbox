@@ -119,10 +119,14 @@ async function runEval(ctx: CallContext, endpointId: number, code: string, jid: 
 // ---------- authentication (EP-4, EP-5) ----------
 
 // Who calls: the label the journal shows, and what tells this caller's requests from another's.
-function authenticate(req: http.IncomingMessage, endpointId: number): { label: string; credential: string } | undefined {
-  const m = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? '');
-  if (!m) return undefined;
-  const token = m[1];
+export type Caller = { label: string; credential: string };
+
+// What the caller proves itself with.
+export const bearer = (req: http.IncomingMessage) => /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
+
+function authenticate(req: http.IncomingMessage, endpointId: number): Caller | undefined {
+  const token = bearer(req);
+  if (!token) return undefined;
   const key = get<{ id: number; label: string }>('SELECT id, label FROM keys WHERE key = ? AND endpoint_id = ?', token, endpointId);
   if (key) {
     run('UPDATE keys SET last_used_at = ? WHERE id = ?', Date.now(), key.id);
@@ -156,7 +160,7 @@ const isCancellation = (m: any) => m && typeof m === 'object' && m.method === 'n
 // How often a waiting call tells an agent that asked for progress that it is still in progress (AP-5).
 const PROGRESS_MS = 15_000;
 
-function mcpServer(endpoint: { id: number; name: string }, who: { label: string }, caller: string, gone: AbortSignal): Server {
+function mcpServer(endpoint: Endpoint, who: Caller, caller: string, gone: AbortSignal): Server {
   const server = new Server({ name: `grimbox ${endpoint.name}`, version: '1.0.0' }, { capabilities: { tools: {} } });
   const evalOn = () => !!get<{ eval_code: number }>('SELECT eval_code FROM endpoints WHERE id = ?', endpoint.id)?.eval_code;
   server.setRequestHandler(ListToolsRequestSchema, async () => {
@@ -212,8 +216,11 @@ function mcpServer(endpoint: { id: number; name: string }, who: { label: string 
   return server;
 }
 
+type Endpoint = { id: number; name: string; enabled: number };
+
+// A request to the address of an endpoint (EP-1).
 export async function handleEndpoint(req: http.IncomingMessage, res: http.ServerResponse, name: string): Promise<void> {
-  const endpoint = get<{ id: number; name: string; enabled: number }>('SELECT * FROM endpoints WHERE name = ?', name);
+  const endpoint = get<Endpoint>('SELECT * FROM endpoints WHERE name = ?', name);
   if (!endpoint) return jsonError(res, 404, 'There is no such endpoint.');
   const who = authenticate(req, endpoint.id);
   if (!who) {
@@ -221,6 +228,17 @@ export async function handleEndpoint(req: http.IncomingMessage, res: http.Server
       'WWW-Authenticate': `Bearer resource_metadata="${config.publicUrl}/.well-known/oauth-protected-resource/mcp/${endpoint.name}"`,
     });
   }
+  return serveEndpoint(req, res, endpoint, who);
+}
+
+// A request of a hosted agent, which the hub knows without a key (HA-15).
+export async function handleOwnEndpoint(req: http.IncomingMessage, res: http.ServerResponse, endpointId: number, who: Caller | undefined): Promise<void> {
+  const endpoint = get<Endpoint>('SELECT * FROM endpoints WHERE id = ?', endpointId);
+  if (!endpoint || !who) return jsonError(res, 403, 'This agent has no such endpoint.');
+  return serveEndpoint(req, res, endpoint, who);
+}
+
+async function serveEndpoint(req: http.IncomingMessage, res: http.ServerResponse, endpoint: Endpoint, who: Caller): Promise<void> {
   if (!endpoint.enabled) return jsonError(res, 403, 'This endpoint is turned off.');
   // The hub pushes nothing by itself and keeps no session to end.
   if (req.method !== 'POST') return jsonError(res, 405, 'This endpoint answers POST requests only.', { Allow: 'POST' });

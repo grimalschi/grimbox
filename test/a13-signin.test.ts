@@ -44,9 +44,12 @@ test('A-13: the admin signs in through the terminal; the server works, also afte
     }
   };
   await hub.op('signin_start', terminal);
-  await hub.op('signin_resize', { ...terminal, columns: 100, rows: 30 });
-  await assert.rejects(hub.op('signin_start', terminal), /already running/);
   await shown('the account prompt', () => screen.includes('Phone number or account name:'));
+  // Whoever starts it anew, after leaving the page for example, has a new one at once.
+  screen = '';
+  await hub.op('signin_start', terminal);
+  await hub.op('signin_resize', { ...terminal, columns: 100, rows: 30 });
+  await shown('the account prompt again', () => screen.includes('Phone number or account name:'));
   assert.equal((await hub.op('connection_get', { id: conn.id })).state, 'signing in');
   // A call that arrives during sign-in waits (SI-3).
   const waitingCall = client.callTool({ name: 'whoami', arguments: {} });
@@ -56,7 +59,7 @@ test('A-13: the admin signs in through the terminal; the server works, also afte
   await hub.op('signin_write', { ...terminal, input: `${code}\r` });
   await shown('success', () => screen.includes('Signed in.'));
   while (ended === undefined) await read();
-  assert.match(ended, /The sign-in command has ended/);
+  assert.match(ended, /The sign-in has ended/);
   await assert.rejects(hub.op('signin_write', { ...terminal, input: 'x' }), /No sign-in is running/);
 
   const waited = await waitingCall;
@@ -92,7 +95,7 @@ test('A-13: the admin signs in through the terminal; the server works, also afte
     await page.keyboard.type('bob\r');
     const browserCode = (await waitFor<RegExpExecArray>('the code on the screen', async () => /shows it here:\s*(\d{6})/.exec(await term.innerText()) ?? undefined))[1];
     await page.keyboard.type(`${browserCode}\r`);
-    await page.getByTestId('terminal-status').filter({ hasText: 'The sign-in command has ended' }).waitFor({ timeout: 10_000 });
+    await page.getByTestId('terminal-status').filter({ hasText: 'The sign-in has ended' }).waitFor({ timeout: 10_000 });
   } finally {
     await browser.close();
   }

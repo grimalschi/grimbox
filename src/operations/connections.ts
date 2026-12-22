@@ -2,7 +2,7 @@
 import { auth as oauthFlow } from '@modelcontextprotocol/sdk/client/auth.js';
 import { all, get, run, getServer, getConnection, getFunction, isAvailable, type Connection, type Server, type Tool } from '../db.ts';
 import { runners, connectionData, fieldValues, substitute } from '../runtime.ts';
-import { dataFolder, removeData } from '../containers.ts';
+import { dataFolder } from '../containers.ts';
 import { toolsOf, confirmTools, enableTools, reviewMark } from '../tools.ts';
 import { oauthProvider, setManualClient, redirectUrl } from '../oauth-client.ts';
 import { validatorOf } from '../schema.ts';
@@ -179,9 +179,7 @@ operation({
   run: async (b) => {
     const c = existingConnection(b.id);
     withServer(c);
-    await runners.forget(c.id);
-    removeData(connectionData(c.id));
-    run('DELETE FROM connections WHERE id = ?', c.id);
+    await runners.remove(c.id, connectionData(c.id), () => run('DELETE FROM connections WHERE id = ?', c.id));
   },
 });
 

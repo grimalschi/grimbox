@@ -66,6 +66,11 @@
   --sidebar-accent: #eaeae8;
 }
 
+/* What comes up on its own cannot be pressed at once: the click was meant for what was there before. */
+@keyframes settle {
+  from, to { pointer-events: none; }
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;

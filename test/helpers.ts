@@ -9,8 +9,9 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const PASSWORD = 'test-password';
 
-// Ports 4580-4599 are for tests; files run one at a time.
-let nextPort = 4580;
+// Files run one at a time, each from port 4580 on. Tests that run beside others are given another
+// range, another GRIMBOX_DOCKER_PREFIX, and a web interface that is built already.
+let nextPort = Number(process.env.GRIMBOX_TEST_PORT ?? 4580);
 export function port(): number {
   return nextPort++;
 }
@@ -24,7 +25,7 @@ export function exampleFiles(dir: string): { path: string; content: string }[] {
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // The hub serves the web interface as it was built, so a test that opens it builds it from the present source first.
-let built = false;
+let built = !!process.env.GRIMBOX_TEST_BUILT;
 export function buildInterface(): void {
   if (built) return;
   execFileSync(process.execPath, [path.join(ROOT, 'node_modules/vite/bin/vite.js'), 'build', '--config', path.join(ROOT, 'web/vite.config.ts'), '--logLevel', 'error'], { stdio: 'inherit' });

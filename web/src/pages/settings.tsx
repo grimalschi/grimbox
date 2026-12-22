@@ -34,7 +34,7 @@ export function SettingsPage() {
           </Section>
           <Section title="Containers">
             <form className="flex flex-col gap-4" onSubmit={save(() => ({ idle_s: Number(s.idle_s), stop_s: Number(s.stop_s) }), 'Defaults saved')}>
-              <Field label="Idle time, seconds" hint="A server or a function sleeps after this long without use, unless it sets its own.">
+              <Field label="Idle time, seconds" hint="A server, a function or an agent sleeps after this long without use, unless it sets its own.">
                 <Input type="number" min={1} name="idle" className="max-w-[160px]" value={s.idle_s} onChange={set('idle_s')} />
               </Field>
               <Field label="Stop time, seconds" hint="Time to save state when stopped, before a kill.">

@@ -1,4 +1,4 @@
-// Editors for what servers and functions are made of: files, lists of words, names with values.
+// Editors for what servers, functions and agents are made of: files, lists of words, names with values.
 import { useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import { cn } from '@/lib/utils.ts';
@@ -9,7 +9,7 @@ import { CodeEditor, languageOf } from '@/components/code-editor.tsx';
 
 export type FileEntry = { path: string; content: string };
 
-// The files of a files server or of a function: the list on the left, the chosen file on the right.
+// The files from which an image is built: the list on the left, the chosen file on the right.
 export function FilesEditor({ files, onChange }: { files: FileEntry[]; onChange: (files: FileEntry[]) => void }) {
   const [current, setCurrent] = useState(0);
   const i = Math.min(current, files.length - 1);

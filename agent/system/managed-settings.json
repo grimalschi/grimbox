@@ -1,0 +1,22 @@
+{
+  "autoMemoryDirectory": "/workspace/memory",
+  "disableClaudeAiConnectors": true,
+  "attribution": { "commit": "", "pr": "" },
+  "permissions": {
+    "deny": ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "ReportFindings"]
+  },
+  "skillOverrides": {
+    "loop": "off",
+    "claude-api": "user-invocable-only",
+    "code-review": "user-invocable-only",
+    "fewer-permission-prompts": "user-invocable-only",
+    "init": "user-invocable-only",
+    "keybindings-help": "user-invocable-only",
+    "plugin-authoring": "user-invocable-only",
+    "run": "user-invocable-only",
+    "security-review": "user-invocable-only",
+    "simplify": "user-invocable-only",
+    "update-config": "user-invocable-only",
+    "workflow-authoring": "user-invocable-only"
+  }
+}

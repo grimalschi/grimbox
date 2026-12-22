@@ -10,6 +10,7 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import * as docker from './docker.ts';
 import { Sleeper, Sleepers, ensureImage, startContainer, stopContainer, type ContainerSpec, type ImageSource, type Running, type SleepState } from './containers.ts';
+import { Terminal } from './terminal.ts';
 import { run, getConnection, getServer, getSettings, type Server, type Connection } from './db.ts';
 import { refreshTools } from './tools.ts';
 import { oauthProvider } from './oauth-client.ts';
@@ -81,14 +82,14 @@ export function connectionData(connectionId: number): string {
 }
 
 // The container that runs the server, or the sign-in command in its place (SI-3).
-async function containerSpec(server: Server, conn: Connection, io: 'stdio' | 'terminal'): Promise<ContainerSpec> {
+async function containerSpec(server: Server, conn: Connection, io: 'stdio' | 'terminal', stopped?: AbortSignal): Promise<ContainerSpec> {
   const values = fieldValues(server, conn);
   const filled = (items: string[]) => items.map((x) => substitute(x, values));
   const spec: ContainerSpec = {
     name: `conn-${conn.id}`,
-    image: await ensureImage(imageSource(server)),
+    image: await ensureImage(imageSource(server), stopped),
     env: containerEnv(server, values),
-    data: connectionData(conn.id),
+    folders: { '/data': connectionData(conn.id) },
     io,
   };
   if (io === 'terminal') {
@@ -163,8 +164,8 @@ type Session = { client: Client; container?: string };
 
 class Runner {
   readonly id: number;
-  // Set while a sign-in runs in place of the server: how to end it.
-  private signInEnd: (() => void) | undefined;
+  // Runs the sign-in command in place of the server (SI-2, SI-3).
+  readonly signIn: Terminal;
   private readonly sleeper: Sleeper<Session>;
 
   constructor(id: number) {
@@ -174,10 +175,21 @@ class Runner {
       close: (session) => this.close(session),
       idleSeconds: () => this.server()?.idle_s ?? getSettings().idle_s,
     });
+    this.signIn = new Terminal({
+      what: 'sign-in',
+      instead: (fn) => this.sleeper.instead(fn),
+      container: (stopped) => {
+        const conn = getConnection(this.id);
+        const server = this.server();
+        if (!conn || !server?.signin.length) throw new Error('This server has no sign-in command.');
+        return containerSpec(server, conn, 'terminal', stopped);
+      },
+      stop: (container) => this.stopContainer(container),
+    });
   }
 
   get state(): RunState {
-    return this.signInEnd ? 'signing in' : this.sleeper.state;
+    return this.signIn.open ? 'signing in' : this.sleeper.state;
   }
 
   // Runs `fn` with a started server; the first call starts it (RUN-1).
@@ -192,18 +204,14 @@ class Runner {
 
   // Stops the server: the stop signal first, a kill after the stop time (RUN-3). A sign-in is ended too.
   stop(): Promise<void> {
-    this.endSignIn();
+    this.signIn.end();
     return this.sleeper.stop();
   }
 
   // The connection is being removed (CON-9).
   remove(): Promise<void> {
-    this.endSignIn();
+    this.signIn.end();
     return this.sleeper.remove();
-  }
-
-  endSignIn(): void {
-    this.signInEnd?.();
   }
 
   private server(): Server | undefined {
@@ -284,39 +292,6 @@ class Runner {
       reason += `\nServer output:\n${transport.stderr.trim().split('\n').slice(-15).join('\n')}`;
     }
     return reason;
-  }
-
-  // Runs the sign-in command in place of the server (SI-2, SI-3). `attach` is given the terminal of the
-  // started command. Resolves when the command has ended or the sign-in was ended.
-  signIn(attach: (terminal: Running) => void): Promise<void> {
-    if (this.signInEnd) return Promise.reject(new Error('A sign-in for this connection is already running.'));
-    if (!this.server()?.signin.length) return Promise.reject(new Error('This server has no sign-in command.'));
-    let ended = false;
-    let wake = () => {};
-    this.signInEnd = () => { ended = true; wake(); };
-    return this.sleeper.exclusive(async () => {
-      let container: Running | undefined;
-      try {
-        await this.sleeper.closeNow();
-        const conn = getConnection(this.id);
-        const server = conn && this.server();
-        if (!conn || !server?.signin.length) throw new Error('This server has no sign-in command.');
-        if (ended) return;
-        container = await startContainer(await containerSpec(server, conn, 'terminal'));
-        const terminal = container;
-        if (!ended) {
-          await new Promise<void>((resolve) => {
-            wake = resolve;
-            terminal.stream.on('end', resolve);
-            terminal.stream.on('close', resolve);
-            attach(terminal);
-          });
-        }
-      } finally {
-        if (container) await this.stopContainer(container.id);
-        this.signInEnd = undefined;
-      }
-    });
   }
 }
 

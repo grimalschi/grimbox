@@ -16,7 +16,7 @@ async function post(path: string, body?: unknown): Promise<any> {
   const res = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && path !== '/api/login') queryClient.setQueryData(SESSION, { signed_in: false });
-  if (!res.ok) throw new Error(data.error || `The request failed (${res.status}).`);
+  if (!res.ok) throw Object.assign(new Error(data.error || `The request failed (${res.status}).`), { status: res.status });
   return data;
 }
 
@@ -26,13 +26,15 @@ export function op<T = any>(name: string, input?: unknown): Promise<T> {
 }
 
 // What an operation returns, kept fresh: read again after every change and, if asked, every few seconds.
+// What is shown stays while the hub cannot be reached for a moment, and goes when it is gone there.
 export function useOp<T = any>(name: string, input?: unknown, options: { every?: number; enabled?: boolean } = {}) {
-  return useQuery<T, Error>({
+  const { data, error } = useQuery<T, Error & { status?: number }>({
     queryKey: [name, input ?? {}],
     queryFn: () => op<T>(name, input),
     refetchInterval: options.every,
     enabled: options.enabled,
   });
+  return { data, error: data === undefined || error?.status === 404 ? error : null };
 }
 
 // Runs an operation that changes something: says how it went, and has everything shown read again.

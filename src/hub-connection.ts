@@ -21,7 +21,9 @@ export function prepareHubConnection(): void {
       const toolId = known.get(op.name);
       known.delete(op.name);
       if (toolId === undefined) {
-        run('INSERT INTO tools (connection_id, name, definition, confirmed, enabled) VALUES (?, ?, ?, 1, ?)', own.id, op.name, JSON.stringify(definition), op.offByDefault ? 0 : 1);
+        // What a newer version of the hub brings is off at first, like a new tool of any server
+        // (TL-4): the admin may have chosen which operations an agent can call.
+        run('INSERT INTO tools (connection_id, name, definition, confirmed, enabled) VALUES (?, ?, ?, 1, ?)', own.id, op.name, JSON.stringify(definition), newHub && !op.offByDefault ? 1 : 0);
       } else {
         run('UPDATE tools SET definition = ?, pending = NULL, confirmed = 1, missing = 0 WHERE id = ?', JSON.stringify(definition), toolId);
       }

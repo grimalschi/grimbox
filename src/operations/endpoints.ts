@@ -48,6 +48,7 @@ function summary(e: EndpointRow): Record<string, unknown> {
     tools: endpointTools(e.id).length,
     keys: count('keys'),
     oauth_access: count('oauth_grants'),
+    agents: count('agent_endpoints'),
   };
 }
 
@@ -60,7 +61,7 @@ operation({
 
 operation({
   name: 'endpoint_get',
-  description: 'Returns one endpoint: its address, the attached connections with their prefixes and rules, its keys (masked), the access obtained through OAuth, and the tools agents see.',
+  description: 'Returns one endpoint: its address, the attached connections with their prefixes and rules, its keys (masked), the access obtained through OAuth, the hosted agents that have its tools, and the tools agents see.',
   input: { id },
   required: ['id'],
   run: (b) => {
@@ -93,6 +94,7 @@ operation({
       oauth_access: all(
         `SELECT g.id, c.name AS application, g.created_at, g.last_used_at FROM oauth_grants g
          JOIN oauth_clients c ON c.client_id = g.client_id WHERE g.endpoint_id = ? ORDER BY g.id`, e.id),
+      agents: all('SELECT a.id, a.name FROM agent_endpoints x JOIN agents a ON a.id = x.agent_id WHERE x.endpoint_id = ? ORDER BY a.name COLLATE NOCASE', e.id),
       offered: endpointTools(e.id).map((x) => ({ name: x.name, connection: x.connection, description: x.tool.definition.description ?? '' })),
     };
   },

@@ -75,7 +75,7 @@ export function EndpointsPage() {
                 </td>
                 <td className={table.cell} onClick={(ev) => ev.stopPropagation()}><Copyable text={e.url} /></td>
                 <td className={`${table.cell} whitespace-nowrap`}>{plural(e.tools, 'tool')}<span className="text-muted-foreground"> of {plural(e.connections, 'connection')}</span></td>
-                <td className={`${table.cell} whitespace-nowrap`}>{plural(e.keys, 'key')}{e.oauth_access ? <span className="text-muted-foreground">, {e.oauth_access} through OAuth</span> : ''}</td>
+                <td className={`${table.cell} whitespace-nowrap`}>{plural(e.keys, 'key')}{e.oauth_access ? <span className="text-muted-foreground">, {e.oauth_access} through OAuth</span> : ''}{e.agents ? <span className="text-muted-foreground">, {plural(e.agents, 'hosted agent')}</span> : ''}</td>
                 <td className={table.cell}>{e.enabled ? <Status color="green">Active</Status> : <Status>Off</Status>}</td>
               </tr>
             ))}

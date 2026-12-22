@@ -1,0 +1,152 @@
+// Operations on hosted agents (section 16).
+import { all, get, run, tx, getAgent, parseService, type Agent } from '../db.ts';
+import { agentRunners, agentData, fillFolders, newAgentFiles, TEMPLATES } from '../agents.ts';
+import { removeBuiltImage } from '../containers.ts';
+import { operation, invalid, missing, conflict, files, id, text } from './registry.ts';
+import { serviceInput, definition, insert, update, maskEnv, redactEnv } from './services.ts';
+
+const agentInput = {
+  name: text('The name the admin sees'),
+  files: files('The files from which the hub builds the container of the agent, one of them the Dockerfile'),
+  ...serviceInput('agent'),
+  endpoint_ids: {
+    type: 'array',
+    items: { type: 'integer' },
+    description: 'The endpoints of the hub whose tools the agent has, without a key. With at least one of them, Claude Code in the container uses no other MCP servers.',
+  },
+};
+
+const named = (name: string) => {
+  if (!name) throw invalid('The agent needs a name.');
+  return name;
+};
+const RESERVED = ['PORT', 'GRIMBOX_SECRET'];
+
+const endpointIds = (agentId: number) => all<{ endpoint_id: number }>('SELECT endpoint_id FROM agent_endpoints WHERE agent_id = ? ORDER BY endpoint_id', agentId).map((r) => r.endpoint_id);
+
+// Gives an agent the tools of these endpoints and of no others (HA-15).
+function setEndpoints(agentId: number, ids: number[]): void {
+  run('DELETE FROM agent_endpoints WHERE agent_id = ?', agentId);
+  for (const endpoint of new Set(ids)) run('INSERT INTO agent_endpoints (agent_id, endpoint_id) VALUES (?, ?)', agentId, endpoint);
+}
+
+function checkEndpoints(ids: number[] = []): number[] {
+  for (const endpoint of ids) if (!get('SELECT 1 FROM endpoints WHERE id = ?', endpoint)) throw invalid(`There is no endpoint ${endpoint}.`);
+  return ids;
+}
+
+export function existingAgent(agentId: number): Agent {
+  const agent = getAgent(agentId);
+  if (!agent) throw missing('There is no such agent.');
+  return agent;
+}
+
+const summary = (agent: Agent) => ({ id: agent.id, name: agent.name, state: agentRunners.state(agent.id), error: agent.error, unread: agent.unread });
+
+// HA-5: building the image can take minutes, so nobody waits here for the start. How it went is
+// what agent_get returns.
+function start(agentId: number): void {
+  run('UPDATE agents SET error = NULL WHERE id = ?', agentId);
+  agentRunners.of(agentId).start().catch(() => {});
+}
+
+operation({
+  name: 'agent_list',
+  description: 'Lists the hosted agents, each with its state and the number of its chats that hold something nobody has seen, if its interface tells that. A hosted agent is a folder with everything that makes the agent, its interface included, and a container with Claude Code that works in it and sleeps until it is used.',
+  input: {},
+  run: async () => {
+    // What is new in an agent only its interface knows.
+    const running = all<{ id: number }>('SELECT id FROM agents').filter(({ id }) => agentRunners.state(id) === 'running');
+    await Promise.all(running.map(({ id }) => agentRunners.of(id).look()));
+    return all('SELECT * FROM agents ORDER BY name COLLATE NOCASE').map((r) => summary(parseService<Agent>(r)));
+  },
+});
+
+operation({
+  name: 'agent_get',
+  description: 'Returns one hosted agent with everything that defines its container (secret values masked), its state, why it could not be started if it could not, and what its container printed last.',
+  input: { id },
+  required: ['id'],
+  run: (b) => {
+    const agent = existingAgent(b.id);
+    const { files, env, idle_s, stop_s } = agent;
+    return { ...summary(agent), files, env: maskEnv(env), idle_s, stop_s, endpoint_ids: endpointIds(agent.id), output: agentRunners.of(agent.id).output() };
+  },
+});
+
+operation({
+  name: 'agent_create',
+  description: 'Creates a hosted agent and starts it, without waiting for the start: agent_get tells how it went. It needs nothing but a name: its folder begins with the interface of a template, and the agent can change it. With files of its own its container can be another one, which has to serve an interface over HTTP on the port given in the environment variable PORT; only /workspace and /home/agent are kept in it.',
+  input: {
+    ...agentInput,
+    template: { enum: TEMPLATES, description: 'What the interface of the agent begins as. messenger, when not given: chats with forks, attached files and a view of the files of the agent; minimal: a list of consoles of Claude Code, small enough to be changed into anything' },
+  },
+  required: ['name'],
+  redact: redactEnv,
+  run: ({ template = 'messenger', ...b }) => {
+    const a = definition({ files: newAgentFiles, ...b }, named, RESERVED);
+    if (get('SELECT 1 FROM agents WHERE name = ?', a.name)) throw conflict('Another agent has this name.');
+    const endpoints = checkEndpoints(b.endpoint_ids);
+    const created = tx(() => {
+      const agentId = insert('agents', a);
+      setEndpoints(agentId, endpoints);
+      return agentId;
+    });
+    try {
+      fillFolders(created, template);
+    } catch (e: any) {
+      run('DELETE FROM agents WHERE id = ?', created);
+      throw new Error(`The folder of the agent could not be made: ${e.message}`);
+    }
+    start(created);
+    return { id: created };
+  },
+});
+
+operation({
+  name: 'agent_update',
+  description: 'Changes the name of a hosted agent, its container, or the endpoints whose tools it has. What is not given stays as it is. The container is stopped and started again, without waiting for the start.',
+  input: { id, ...agentInput },
+  required: ['id'],
+  redact: redactEnv,
+  run: async ({ id: agentId, ...changes }) => {
+    const old = existingAgent(agentId);
+    const a = definition({ ...old, ...changes }, named, RESERVED, old.env);
+    if (get('SELECT 1 FROM agents WHERE name = ? AND id != ?', a.name, old.id)) throw conflict('Another agent has this name.');
+    const endpoints = changes.endpoint_ids && checkEndpoints(changes.endpoint_ids);
+    await agentRunners.of(old.id).change(() => tx(() => {
+      update('agents', old.id, a);
+      if (endpoints) setEndpoints(old.id, endpoints);
+    }));
+    if (JSON.stringify(old.files) !== JSON.stringify(a.files)) await removeImage(old);
+    start(old.id);
+  },
+});
+
+operation({
+  name: 'agent_restart',
+  description: 'Stops the container of a hosted agent if it runs and starts it again, without waiting for the start. This is also how to try again after a failure.',
+  input: { id },
+  required: ['id'],
+  run: async (b) => {
+    const agent = existingAgent(b.id);
+    await agentRunners.of(agent.id).stop();
+    start(agent.id);
+  },
+});
+
+operation({
+  name: 'agent_remove',
+  description: 'Removes a hosted agent: stops its container and deletes its folder with everything in it.',
+  input: { id },
+  required: ['id'],
+  run: async (b) => {
+    const agent = existingAgent(b.id);
+    await agentRunners.remove(agent.id, agentData(agent.id), async () => {
+      run('DELETE FROM agents WHERE id = ?', agent.id);
+      await removeImage(agent);
+    });
+  },
+});
+
+const removeImage = ({ id, files }: Agent) => removeBuiltImage(`agent-${id}`, files);

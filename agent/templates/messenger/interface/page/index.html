@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<title>Chats</title>
+<script>
+  // The agent does not see this page, so what goes wrong in it is told to the server, which writes
+  // it down: the first things only, because more would keep the agent awake.
+  let told = 0;
+  const failed = (e) => {
+    const what = e.reason?.stack ?? e.error?.stack ?? e.message ?? `${e.target.src ?? e.target.href} was not loaded`;
+    if (told++ < 10) fetch('failed', { method: 'POST', body: what }).catch(() => {});
+  };
+  addEventListener('error', failed, true);
+  addEventListener('unhandledrejection', failed);
+</script>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<div id="root"></div>
+<script type="module" src="./app.tsx"></script>
+</body>
+</html>

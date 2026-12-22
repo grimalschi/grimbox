@@ -1,7 +1,7 @@
 // The page of one endpoint: its address, the connections attached to it, who may use it, and what agents see.
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { Code, Ellipsis, Link2, Pencil, Plus, Power, Trash2 } from 'lucide-react';
+import { Bot, Code, Ellipsis, Link2, Pencil, Plus, Power, Trash2 } from 'lucide-react';
 import { run, useOp } from '@/lib/api.ts';
 import { ago, periodText, plural } from '@/lib/format.ts';
 import { Button } from '@/components/ui/button.tsx';
@@ -253,6 +253,12 @@ export function EndpointPage() {
             <span className="text-muted-foreground">Let agents run Python that calls the tools of this endpoint: 30 seconds, 128 MB, 50 calls a run, no network.</span>
           </label>
         </Property>
+        {e.agents.length > 0 && (
+          <Property icon={Bot} label="Hosted agents">
+            {e.agents.map((a: any) => <Link key={a.id} to={`/manage/agents/${a.id}`}><Tag>{a.name}</Tag></Link>)}
+            <span className="text-[13px] text-muted-foreground">They need no key.</span>
+          </Property>
+        )}
       </Properties>
 
       <Section title="Connections" description="Agents see the enabled tools of these connections. Which tools are enabled, and their rules, are set on each connection."

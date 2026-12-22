@@ -1,7 +1,7 @@
 // The web interface: the sign-in page, then the sections inside the shell.
 import type { ComponentType } from 'react';
 import { Navigate, Route, Routes, useParams } from 'react-router';
-import { useSession } from '@/lib/api.ts';
+import { useOp, useSession } from '@/lib/api.ts';
 import { Shell } from '@/components/shell.tsx';
 import { SignInPage } from '@/pages/sign-in.tsx';
 import { EndpointsPage } from '@/pages/endpoints.tsx';
@@ -11,6 +11,9 @@ import { ConnectionPage } from '@/pages/connection.tsx';
 import { NewConnectionPage } from '@/pages/connection-new.tsx';
 import { ServersPage } from '@/pages/servers.tsx';
 import { ServerPage } from '@/pages/server.tsx';
+import { AgentsPage } from '@/pages/agents.tsx';
+import { AgentPage, LastAgent } from '@/pages/agent.tsx';
+import { AgentSettingsPage } from '@/pages/agent-settings.tsx';
 import { FunctionsPage } from '@/pages/functions.tsx';
 import { FunctionPage } from '@/pages/function.tsx';
 import { ApprovalsPage } from '@/pages/approvals.tsx';
@@ -24,14 +27,26 @@ function ById({ page: PageOf }: { page: ComponentType }) {
   return <PageOf key={id ?? 'new'} />;
 }
 
+// The hub opens with its agents, if it has any.
+function Home() {
+  const { data, error } = useOp<any[]>('agent_list');
+  if (!data && !error) return null;
+  return <Navigate to={data?.length ? '/agents' : '/endpoints'} replace />;
+}
+
 export function App() {
   const session = useSession();
   if (!session.data) return null;
   if (!session.data.signed_in) return <SignInPage />;
   return (
     <Routes>
+      <Route index element={<Home />} />
       <Route element={<Shell />}>
-        <Route index element={<Navigate to="/endpoints" replace />} />
+        {/* An agent has two pages: its interface, and its settings among everything that is managed. */}
+        <Route path="agents" element={<LastAgent />} />
+        <Route path="agents/:id" element={<ById page={AgentPage} />} />
+        <Route path="manage/agents" element={<AgentsPage />} />
+        <Route path="manage/agents/:id" element={<ById page={AgentSettingsPage} />} />
         <Route path="endpoints" element={<EndpointsPage />} />
         <Route path="endpoints/:id" element={<ById page={EndpointPage} />} />
         <Route path="connections" element={<ConnectionsPage />} />

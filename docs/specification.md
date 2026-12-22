@@ -6,7 +6,9 @@ This document says what grimbox is and what it must do. Each requirement has an 
 ## 1. Purpose
 
 grimbox is a self-hosted hub for AI agents. It is a gateway between agents and MCP
-servers, and it hosts functions: small HTTP services of the admin's own.
+servers, and it hosts two kinds of things of the admin's own: agents, each of them a
+folder with everything that makes the agent and a container with Claude Code that works in
+it, and functions, which are small HTTP services.
 
 The admin connects MCP servers to the hub, decides which of their tools agents may use and
 under which rules, and publishes sets of those tools as endpoints. An agent connects to an
@@ -25,8 +27,8 @@ Principles:
 - **The admin decides what agents see.** An agent sees only tools the admin has enabled
   and reviewed.
 - **Everything agents do is recorded.**
-- **Containers run only when they are needed.** A server or a function sleeps until it is
-  used.
+- **Containers run only when they are needed.** A server, a function or a hosted agent
+  sleeps until it is used.
 - **Whatever the admin can do, an agent can be allowed to do.** The web interface has no
   abilities of its own.
 
@@ -36,9 +38,13 @@ Principles:
   secrets, reach tools it was not given, or act outside the rules.
 - **The servers the hub runs.** A server is someone else's code. It must not change what
   agents see without the admin noticing.
-- **Strangers on the network.** Nobody uses an endpoint or administers the hub without
-  the key or password for it. The address of a function is the exception: it is public,
-  and the function decides itself whom it answers.
+- **The agents the hub hosts.** Such an agent runs any program it likes. gVisor stands
+  between its container and the machine, and its interface cannot reach the hub's own
+  pages. What it was given it can use and give away: its folder, its values, the account
+  it is signed in to and the network, which the hub does not restrict.
+- **Strangers on the network.** Nobody uses an endpoint or a hosted agent, or administers
+  the hub, without the key, the address or the password for it. The address of a function
+  is the exception: it is public, and the function decides itself whom it answers.
 
 The hub does **not** protect against its admin, against other users of the admin's
 machine, or against someone who holds a copy of the hub's data. The admin owns every
@@ -56,8 +62,10 @@ something from the admin or to make the admin's own work harder.
 | Tool | An MCP tool reported by the server of a connection. |
 | Endpoint | An MCP server published by the hub at its own address. It offers the tools of the connections attached to it. |
 | Key | What an agent presents to use one endpoint. |
+| Hosted agent | A folder with everything that makes an agent, its interface included, and a container with Claude Code that works in it. The web interface calls it just an agent. |
+| Interface of an agent | What the container of a hosted agent serves over HTTP and the hub shows: at first chats with Claude Code, later whatever the agent makes of it. |
 | Function | An HTTP service of the admin's own that the hub runs in a container and publishes at an address. |
-| Container | What the hub runs the server of a connection or a function in. |
+| Container | What the hub runs the server of a connection, a function or a hosted agent in. |
 | Approval | A decision about one tool call, made before the call is carried out. |
 | Journal | The record of what agents did. |
 | Code | Python source run inside the sandbox. There are two uses of code, see section 11. |
@@ -71,6 +79,7 @@ grimbox consists of:
 - rules on tools: restriction of input by schema and by code, rate limit, approval;
 - endpoints with keys and with OAuth;
 - functions;
+- hosted agents, each with an interface of its own;
 - approvals, decided through addresses and through a function chosen for the connection;
 - the `eval_code` tool;
 - OAuth towards remote servers;
@@ -84,8 +93,9 @@ grimbox consists of:
 
 - **C-1 Stack.** TypeScript. The same code runs under Node.js and under Bun. SQLite for
   stored state.
-- **C-2 Containers.** Servers and functions run in Docker containers. The hub starts and
-  stops them itself, so it needs access to the Docker daemon of the machine it runs on.
+- **C-2 Containers.** Servers, functions and hosted agents run in Docker containers. The
+  hub starts and stops them itself, so it needs access to the Docker daemon of the machine
+  it runs on. Hosted agents also need gVisor installed in Docker (HA-3).
 - **C-3 Sandbox.** All code (section 11) runs in Monty, the Python sandbox by Pydantic
   (<https://github.com/pydantic/monty>, npm package `@pydantic/monty`). No other engine is
   used for code.
@@ -93,14 +103,14 @@ grimbox consists of:
   MCP over its standard input and output. A remote server is reached over Streamable HTTP.
 - **C-5 One hub, one admin.** A single instance; no clustering.
 - **C-6 One controller.** Administration is a set of operations, each defined once
-  (section 17). The web interface, which the hub serves itself, and the hub's own tools
+  (section 18). The web interface, which the hub serves itself, and the hub's own tools
   are two ways to call them.
 - **C-7 Only tools.** Of the MCP features the hub passes tools through. Resources and
   prompts of servers are not offered to agents.
 - **C-8 One container layer.** Building or pulling images, starting and stopping
   containers, their limits, their data folders and the cleaning up are done by one part of
-  the hub that knows nothing about MCP or about HTTP. Servers and functions both use it
-  (section 12).
+  the hub that knows nothing about MCP or about HTTP. Servers, functions and hosted agents
+  all use it (section 12).
 
 ## 5. Servers
 
@@ -164,7 +174,9 @@ grimbox consists of:
   the machine the hub runs on.
 - **CON-7 Where data lives.** The data folders of all connections are folders inside the
   hub's own data volume. A container is given only the sub-folder of its own connection.
-  One backup of the hub's volume covers them all.
+  One backup of the hub's volume covers them all. If the hub may not delete a folder when
+  its connection is removed, the connection is removed all the same, and the admin is told
+  which folder is left.
 - **CON-8 Several connections per server.** Any number of connections may use the same
   server. Each has its own values, data, tools and rules, and its own container when it
   runs.
@@ -262,15 +274,16 @@ Rules are set per tool of a connection.
   authorization specification describes it for MCP servers. The hub is its own
   authorization server. Signing in means entering the admin's password. Access obtained
   this way is for one endpoint: the request names the endpoint, and a request that names
-  none is refused. An access token lasts one hour and is renewed with a refresh token.
-  The admin can list the access obtained this way next to the keys of the endpoint, with
-  the name of the application, when it was granted and when it was last used, and can
-  revoke it; a revoked application is refused at once. The page on which the admin signs
-  in names the application and says where the access will be handed. That is an HTTPS
-  address, an address on the same machine, or the address of an application, which has a
-  scheme of its own; nothing else is accepted. Any application can register itself with
-  the hub, as that specification asks. The hub keeps the applications that obtained
-  access and the latest thousand of the others.
+  none is refused. An access token lasts one hour and is renewed with a refresh token. The
+  admin can list the access obtained this way next to the keys of the endpoint, with the
+  name of the application, when it was granted and when it was last used, and can revoke
+  it; a revoked application is refused at once. The page on which the admin signs in names
+  the application and says where the access will be handed. That is an HTTPS address, an
+  address on the same machine, or the address of an application, which has a scheme of its
+  own; nothing else is accepted. Any application can register itself with the hub, as that
+  specification asks. The hub keeps the applications that obtained access and the latest
+  thousand of the others. A hosted agent needs neither a key nor OAuth for the endpoints
+  chosen for it (HA-15).
 - **EP-6 Turning off.** An endpoint can be turned off without being removed. An agent
   that uses it with a valid key is told that the endpoint is turned off.
 - **EP-7 `eval_code`.** An endpoint can have the `eval_code` tool turned on. It is offered
@@ -309,10 +322,14 @@ There is one mechanism.
   15 minutes.
 - **AP-7 An agent that stops waiting.** When the agent is no longer waiting for the call,
   the request is cancelled and the call is not made.
-- **AP-8 Every request is listed.** The admin sees every approval request, whether or not
-  its connection names an approval function: the waiting ones, each with a way to decide
-  it, and the latest hundred of the ended ones with how each ended. Deciding there does
-  the same as a `POST` to the address. An address decides, so the hub shows the two
+- **AP-8 Every request is shown.** A request that comes shows itself in the lower left
+  corner of whatever page of the web interface is open: who wants to call which tool with
+  which arguments, and a button to approve it and one to reject it. Of several it is the
+  one that has waited longest. It leaves the keyboard to what the admin is typing, and it
+  can be put off. All requests are listed, whether or not their connection names an
+  approval function: the waiting ones, each with a way to decide it, and the latest
+  hundred of the ended ones with how each ended. Deciding in the corner or in the list
+  does the same as a `POST` to the address. An address decides, so the hub shows the two
   addresses of a waiting request the way it shows secrets (AD-11). Ended requests are
   kept as long as the journal (J-5).
 - **AP-9 No record of who decided.** The hub records how a request ended: approved,
@@ -364,9 +381,9 @@ There is one mechanism.
 
 ## 12. Running containers
 
-This section applies to the container of a connection and to the container of a function
+This section applies to the containers of connections, of functions and of hosted agents
 alike. A container is *used* by a tool call, for a connection, or by an HTTP request, for
-a function.
+a function or an agent. What else is use of an agent is said in HA-8.
 
 - **RUN-1 Asleep by default.** A container is not running until something uses it. The
   first use starts it. Uses that arrive while it starts wait for it, and a start that
@@ -378,10 +395,13 @@ a function.
   once the stop time has passed. Containers are started with Docker's init process
   (`docker run --init`), so that a program which does not handle the stop signal stops at
   once instead of after its stop time.
-- **RUN-4 What survives.** Only the data folder survives a stop. Saving everything that
-  matters into it is the job of the server or the function.
-- **RUN-5 One container each.** A connection or a function never has more than one
-  container at a time. A new start waits until the previous stop has finished.
+- **RUN-4 What survives.** Only the data folder survives a stop, for an agent its two
+  folders (HA-4). Saving everything that matters there is the job of the server, the
+  function or the agent.
+- **RUN-5 One container each.** A connection, a function or an agent never has more than
+  one container at a time. A new start waits until the previous stop has finished. When a
+  function or an agent is stopped while it still starts, the start is given up, the build
+  of its image included.
 - **RUN-6 Missing image.** If the image is gone when the container has to start, the hub
   pulls or builds it again.
 - **RUN-7 Start and stop of the hub.** When the hub starts it removes containers left over
@@ -390,7 +410,8 @@ a function.
   not start, and never removes an image it did not build. When such a container holds a
   name the hub needs, the start fails with the reason.
 - **RUN-9 Limits of a container.** A container is limited to 1 processor and 2 GB of
-  memory.
+  memory, the container of a hosted agent to 2 processors and 4 GB. Of what a container
+  prints, Docker keeps the last 10 MB.
 - **RUN-10 Waiting for an answer.** The hub waits for the answer to a call or a request
   for at most one hour. The caller can stop waiting earlier, which cancels it.
 
@@ -402,7 +423,7 @@ a function.
   server in the container of the connection, with the connection's values and data. What
   the command prints the admin sees, and what the admin types the command receives. The
   hub does not know the steps of any particular sign-in. The terminal works through
-  operations (section 17): one starts the sign-in, one returns what the command has
+  operations (section 18): one starts the sign-in, one returns what the command has
   printed since it was last asked and waits when there is nothing new, one passes on what
   was typed, one tells the command the size of the terminal, one ends it. The web
   interface shows them as a terminal on the page of the connection; an agent can use the
@@ -411,8 +432,8 @@ a function.
 - **SI-3 Instead of the server.** During sign-in the container of the connection runs the
   sign-in command instead of the server: the command is the whole command line and
   replaces the image's entry point. The server is stopped first, and calls that arrive
-  meanwhile wait. Ending the sign-in stops the command. A sign-in that nobody has read
-  from or typed into for ten minutes is ended by the hub.
+  meanwhile wait. Ending the sign-in stops the command, and so does starting another one. A
+  sign-in that nobody has read from or typed into for ten minutes is ended by the hub.
 - **SI-4 Result.** The command keeps the outcome of the sign-in in the connection's data,
   so that it does not have to be repeated after the server sleeps.
 - **SI-5 The hub does not track sign-in.** The hub does not know whether a connection is
@@ -497,7 +518,173 @@ a function.
   misbehaves. A secret value of the function that appears in a line is replaced by a
   mask.
 
-## 16. Journal
+## 16. Hosted agents
+
+- **HA-1 What a hosted agent is.** A hosted agent is a folder with everything that makes
+  the agent, and a container with Claude Code that works in this folder. The interface of
+  the agent is what the container serves over HTTP. It lies in the folder as well, so the
+  agent can change it. The hub knows nothing about what the interface is; it starts the
+  container, passes requests on to it, shows it to the admin and puts it to sleep. The
+  name of an agent is any text that no other agent has.
+- **HA-2 A new agent.** To create an agent the admin gives its name and chooses what its
+  interface begins as: the messenger (HA-9) or the minimal interface (HA-10). The hub gives
+  it a `Dockerfile` and a folder in which there are this interface, the program that starts
+  it, notes on how it runs and how to change it, and a `CLAUDE.md` in which the agent
+  writes what it is for, once it has found that out in its first conversation. From then
+  on all of this belongs to the agent. The hub never changes it, also not when a newer
+  version of the hub gives new agents something else, and it has no other interface to put
+  in its place. What the hub itself tells an agent is kept apart from this (HA-16).
+- **HA-3 gVisor.** The container of an agent always runs under gVisor
+  (<https://gvisor.dev>), the Docker runtime `runsc`: the programs in it talk to a kernel
+  of gVisor instead of the kernel of the machine. The hub does not install gVisor. Without
+  it an agent does not start, and the reason says what to install.
+- **HA-4 Container and folders.** An agent has two folders of its own, which are kept:
+  `/workspace`, the folder in which Claude Code works, and `/home/agent`, its home, with
+  the chats, the settings of Claude Code and the programs the agent installs for itself.
+  Everything CON-5, CON-6 and CON-7 say about the data of a connection holds for them. The
+  container is built from the files of the agent, one of them its `Dockerfile`. It is
+  built outside gVisor, so the admin changes these files and the agent cannot. The port
+  (FN-3), the environment variables (FN-6), the idle time, the stop time (FN-8) and the
+  output (FN-13) are as for a function.
+- **HA-5 Starting.** Creating, changing or restarting an agent starts its container, so
+  that a mistake shows. Building the image can take minutes, so the operation does not
+  wait for it. A browser that opens the interface meanwhile gets a page that says so and
+  shows the interface as soon as it is there. An agent that cannot be built or started is
+  kept, marked as failed, with the reason, which is shown in place of its interface.
+  Opening the page of a failed agent does not start it again; restarting, changing or
+  repairing it (HA-13) does.
+- **HA-6 Address.** The interface of an agent is reached at an address on the hub's public
+  address that cannot be guessed. Whoever has it can use the agent, so the hub hands it
+  out like a secret (AD-11). It stays the same until the hub is started again. The hub
+  passes HTTP requests and WebSockets on with this part removed from the path, and names
+  it in `X-Forwarded-Prefix`. The pages of an interface use relative addresses, because
+  the interface does not stand at the root.
+- **HA-7 Kept apart.** The web interface shows the interface of an agent in a frame. The
+  browser is told, by the frame and by a header of every answer, to treat the interface as
+  a stranger to the hub: it cannot reach the hub's pages or its API, and has no cookies
+  and no storage in the browser. Cookies the browser has for the hub's address are not
+  passed on to the agent, and headers of an answer that would hold for the whole address,
+  such as `Set-Cookie`, are not passed on to the browser. Other containers on the machine
+  can reach the port of an agent. So the hub sends the header `X-Grimbox-Secret` with
+  every request, and gives the container the same secret in `GRIMBOX_SECRET`: an interface
+  that compares them answers only the hub. Both interfaces a new agent can have do so. They
+  also answer the agent itself, but not a page from elsewhere that is open in a browser of
+  the agent.
+- **HA-8 Sleep.** An agent sleeps and wakes as section 12 describes. What is said over a
+  WebSocket is use of the agent; an open WebSocket on which nothing is said is not. Before
+  the hub puts an agent to sleep it asks for `/ping`. The answer
+  `{"status": "HealthyBusy"}` means that the agent is at work although nobody uses it, and
+  it is left running for another idle time. Any other answer lets it sleep. An interface
+  that does not answer at all, because the agent is repairing it for example, is asked
+  again after another idle time and once more after that. The answer can also have a
+  number `unread`: how many chats hold something that nobody has seen. The hub asks for it
+  while somebody looks at the list of agents, and before it stops the container, and keeps
+  it for as long as the agent sleeps. `/ping` is the health check of Amazon Bedrock
+  AgentCore, so an agent made for it is understood.
+- **HA-9 Messenger.** The interface most agents begin with. A chat is a conversation with
+  Claude Code, shown the way messengers show one: a list of chats on the left, the open
+  chat beside it, and the place to write below.
+  1. The list has the chats people held with the agent, the last used first, by the
+     titles Claude Code gives them. It marks those in which Claude is working, those in
+     which it waits for an answer, and those with something new that nobody has seen. A
+     chat can be renamed, searched for by its title, forked and deleted, with the files
+     attached in it. The page opens with the chat used last.
+  2. Answers appear while they are written, with Markdown shown as it is meant. What Claude
+     did in between is one line, such as “Ran 3 commands, read 2 files”, which can be
+     opened down to each command and its output. What Claude asks is a form with its
+     choices, and an answer in one's own words is possible.
+  3. A fork is a new chat that has everything said up to an answer and goes on from there;
+     the first chat stays as it is. What a person said can be said differently in the same
+     way.
+  4. Files are attached with a button, by dropping or by pasting them, and Claude
+     receives them together with the message. A file that Claude names in an answer opens
+     beside the chat with a click, Markdown, pictures and web pages as they are meant to
+     be seen; from there the whole folder of the agent can be looked through and every
+     file downloaded. A web page among the files may be from a stranger, so it runs apart
+     from the interface and does not learn the address of the agent (HA-6).
+  5. What is said while Claude is working waits until Claude reads it, and stands where
+     it was read. Work can be stopped. What was said and did not arrive, because the
+     connection was lost or the interface was restarted at that moment, is said again by
+     itself.
+  6. What Claude started in the background keeps the chat and the agent running for up to
+     an hour after Claude has ended its work, and the chat says what goes on.
+  7. The model and its effort are chosen for all chats of the agent. The commands and
+     skills of Claude Code are offered after `/`.
+  8. Without a sign-in to Claude the chat offers to sign in: it leads to the page of
+     Claude, takes the code shown there, and what was said is then said again (HA-14).
+- **HA-10 Minimal interface.** A list of chats on the left and the open chat beside it, as
+  small as this can be, for an agent that makes something else of it. What is shown of a
+  chat is the console of Claude Code itself: everything that works in a terminal works
+  there. Only Ctrl+Z takes back what was typed, because there is no shell to bring Claude
+  Code back from the background. The console has the size of the browser used last.
+- **HA-11 Chats go on.** This holds for both interfaces.
+  1. Several chats can go on at the same time, also while none of them is open, and a chat
+     can be open in several browsers at once.
+  2. Claude Code does not ask for permissions. What keeps it from doing harm to the
+     machine is the container.
+  3. An agent in which some chat is working is not put to sleep. When it sleeps, an open
+     page says so, and writing in it wakes the agent and goes on with the chat. A chat
+     that waits for an answer does not keep the agent awake; after the sleep it shows
+     that its question was not answered.
+  4. A chat in which Claude ended its work, or asked something, while nobody had the chat
+     open is marked in the list until somebody opens it. The number of these chats is
+     what the hub is told (HA-8).
+- **HA-12 Changing the interface.** The agent changes the files of its interface, and the
+  change takes effect when it restarts the interface. The command for this starts the
+  changed interface beside the running one first, and looks whether the page and
+  everything it loads is there and its scripts can be read. If not, the running one stays.
+  Chats go on while the interface is restarted, the one in which the agent does this
+  included. Open pages load the new interface by themselves, and what goes wrong in them
+  the agent is told. The folder is a git repository from the first start on, so that a
+  change can be taken back. When something is committed, the agent decides, for example
+  once it has checked that it works.
+- **HA-13 Terminal.** An agent whose interface does not work is repaired in a terminal in
+  its settings. In it Claude Code runs in the folder of the agent, and a shell when Claude
+  Code has ended. The terminal takes the place of the interface, as the sign-in takes the
+  place of a server (SI-3), and works through operations of the same kind (SI-2). When it
+  is closed, the next use starts the interface again.
+- **HA-14 Signing in to Claude.** All agents use the same sign-in to Claude. Whoever signs
+  in in one agent, with `/login` in a console or in the messenger, has signed in for all
+  of them: for those that are running, for those that sleep and for those created later. A
+  later sign-in takes the place of the one before, and `/logout` in a console signs all of
+  them out. The sign-in is in a folder of the hub's data that all containers have, and
+  Claude Code itself keeps and renews it there. Sign-ins to MCP servers that somebody
+  makes in Claude Code lie in the same place, so all agents have them too. Only an API
+  key, which `/login` can create for an account of the Claude Console, stays with the one
+  agent. Claude Code lets no other user read the sign-in, so the container of an agent has
+  to run as the same user as those of the others, which is number 1000 unless the admin
+  changes it. An agent that has a variable `CLAUDE_CODE_OAUTH_TOKEN` of its own, with a
+  token as `claude setup-token` makes it, signs in with that and has no part in the
+  sign-in of the others.
+- **HA-15 Endpoints.** The admin chooses in the settings of an agent the endpoints whose
+  tools it has. Claude Code in its container has these tools from the start, without a key
+  and without a sign-in: the hub recognises the agent by a secret that it makes up itself
+  and writes into its part of the agent (HA-16). The agent reaches the endpoints at an
+  address on the network of its container, which answers nobody else. What holds for the
+  calls of other agents holds for its calls: rules, approvals, and the journal, which
+  names the agent in place of a key. An agent that has an endpoint uses no other MCP
+  servers in Claude Code. The connectors of the Claude account it is signed in to no agent
+  has: they would pass by the hub with its rules and its journal. An endpoint that is
+  taken from an agent refuses it at once.
+- **HA-16 The part of the hub.** The container of an agent has one more folder,
+  `/etc/claude-code`, which it can only read. The hub writes it anew at every start, so it
+  is always of the present version of the hub. Claude Code reads instructions there, and
+  settings that no others change:
+  1. `CLAUDE.md` tells the agent its name, that it is there to do the work people give it
+     and not to develop a product, how it works, where it lives, and how it keeps its
+     folder in order. Claude Code reads it in every chat, so it is brief and says only
+     what the agent could not find out by itself. What the `CLAUDE.md` in the folder of
+     the agent says comes before it.
+  2. The settings keep the memory of Claude Code in the folder of the agent, in `memory`,
+     where people can read it and git has its history. They turn off the connectors of the
+     Claude account (HA-15), the timers of Claude Code, which would not go off while the
+     agent sleeps, and the line about Claude under every commit. They hide from the model
+     what is meant for developers.
+  3. The endpoints of the agent (HA-15), if it has any.
+- **HA-17 Removal.** Removing an agent stops its container and deletes its folders. The
+  sign-in to Claude stays (HA-14).
+
+## 17. Journal
 
 - **J-1 Every call.** The journal records every call of a tool that reaches the hub, the
   hub's own tools included (AD-9): time, endpoint, key, connection, tool, arguments,
@@ -514,9 +701,9 @@ a function.
 - **J-5 Retention.** How long entries are kept is a setting of the hub. The default is
   90 days.
 - **J-6 Not recorded.** What the admin does in the web interface is not recorded.
-  Requests to functions are not recorded.
+  Requests to functions and what hosted agents do in their containers are not recorded.
 
-## 17. Administration
+## 18. Administration
 
 - **AD-1 Operations.** Everything the admin can do is an operation: add a server, enable
   a tool, read the journal and so on. An operation has a name, a description and a schema
@@ -525,13 +712,15 @@ a function.
   lowercase with underscores, the thing first and the action second: `connection_create`,
   `tool_enable`, `journal_read`.
 - **AD-2 What the operations cover.** Add, list, change and remove servers, connections,
-  endpoints and functions; see and change the values of a connection and of a function;
-  make the hub read the tools of a connection again; review, enable and disable tools; set
-  rules on tools; choose the approval function of a connection; attach and detach
-  connections and set prefixes; issue, see and revoke keys; list and revoke access
-  obtained through OAuth; list approval requests and decide the waiting ones; see what a
-  function printed; sign in to the service behind a connection (SI-2); start the OAuth
-  sign-in to a remote server; read the journal; read and change the settings.
+  endpoints, functions and hosted agents; see and change the values of a connection, of a
+  function and of an agent; restart a function or an agent; choose the endpoints of an
+  agent (HA-15), see its address and open its terminal (HA-13); make the hub read the
+  tools of a connection again; review, enable and disable tools; set rules on tools;
+  choose the approval function of a connection; attach and detach connections and set
+  prefixes; issue, see and revoke keys; list and revoke access obtained through OAuth;
+  list approval requests and decide the waiting ones; see what a function or an agent
+  printed; sign in to the service behind a connection (SI-2); start the OAuth sign-in to a
+  remote server; read the journal; read and change the settings.
 - **AD-3 Password.** The admin's password is a deployment parameter (DEP-6). The hub does
   not start without one. Changing the password means changing the parameter and starting
   the hub again. The sessions of the web interface end whenever the hub stops. The same
@@ -539,13 +728,24 @@ a function.
   within a minute the hub refuses every sign-in, the right password included, until a
   minute has passed since the first of them, so that guessing over the network is slow
   however many requests arrive at once.
-- **AD-4 Sections.** The web interface has these sections: Endpoints, Connections,
-  Servers, Functions, Approvals, Journal, Settings. The first three stand together under
-  the heading MCP.
+- **AD-4 Two sides.** The web interface has two sides, with a switch between them at the
+  top of the sidebar.
+  1. Agents is for working with the hosted agents. The sidebar lists them, each with a
+     dot for its state and the number of its chats with something new (HA-8). Under the
+     pointer a menu takes the place of the number; it leads to the settings of the agent
+     and restarts it. The page is the interface of the agent that is open, and nothing
+     else. Below the list is the section Approvals.
+  2. Manage is for everything the hub is made of, in the sections Agents, Functions,
+     Endpoints, Connections, Servers, Journal and Settings. Endpoints, Connections,
+     Servers and Journal stand together under the heading MCP. Agents are created here,
+     and the page of an agent is its settings.
+
+  The hub, and the side Agents, open with the agent that was open last in this browser. A
+  hub without agents opens with Endpoints. The side Manage opens where it was left.
 - **AD-5 Settings.** The hub has these settings and no others: the waiting time of
   approval requests; the default idle time and stop time of containers; the retention of
-  the journal. What the hub has to know before it can serve anything is not a setting,
-  see DEP-6.
+  the journal. What the hub has to know before it can serve anything is not a setting, see
+  DEP-6.
 - **AD-6 HTTP API.** The web interface calls operations through an HTTP API of the hub:
   one request calls one operation by its name, with the input as JSON. The API needs the
   admin's password: a request with the password opens a session, kept in a cookie that
@@ -573,35 +773,37 @@ a function.
   `grimbox` attached under an empty prefix. The admin's agent connects to it through OAuth
   with the admin's password (EP-5) or with a key. The admin can change or remove this
   endpoint like any other. An agent with the tools that change the hub can do whatever
-  the admin can: turn on any tool, the one that shows secrets included, change a server
-  or a function and so run its own code next to their secrets, decide approval requests.
-  Access to such tools is worth the admin's password. An agent that should only look is
-  given the tools that only read, with the rest turned off.
-- **AD-11 Secrets and operations.** An operation that returns connections, functions or
-  keys gives a mask in place of each secret value and each key, and the list of approval
-  requests does not carry their addresses. Issuing a key returns the new key. One
-  operation returns a real value: a secret, a key or an address of an approval request.
-  As a tool it is turned off in a new hub; every other tool of the connection `grimbox`
-  is turned on. A value sent back as the mask is left as it is. The journal and approval
-  requests show the input of an operation with its secret values masked; input that the
-  operation refuses is not shown at all.
+  the admin can: turn on any tool, the one that shows secrets included, change a server,
+  a function or a hosted agent and so run its own code next to their secrets, decide
+  approval requests. Access to such tools is worth the admin's password. An agent that
+  should only look is given the tools that only read, with the rest turned off.
+- **AD-11 Secrets and operations.** An operation that returns connections, functions,
+  hosted agents or keys gives a mask in place of each secret value and each key,
+  and does not carry the address of an agent or of an approval request. Issuing a key
+  returns the new key. One operation returns a real value: a secret, a key, the address of
+  an agent or an address of an approval request. As a tool it is turned off in a new hub;
+  every other tool of the connection `grimbox` is turned on. An operation that a newer
+  version brings to a hub is turned off there, like a new tool of any server (TL-4). A
+  value sent back as the mask is left as it is. The journal and approval requests show the
+  input of an operation with its secret values masked; input that the operation refuses is
+  not shown at all.
 
-## 18. Deployment
+## 19. Deployment
 
 - **DEP-1 Self-hosted.** The hub runs on the admin's own machine or server.
 - **DEP-2 In a container.** The hub runs as a container that has access to the Docker
   daemon of its host. Its data is a named volume. The containers it starts are ordinary
   containers on the same host; each is given its own sub-folder of that volume. The hub
   finds out by itself which volume holds its data; the admin does not name it. The hub
-  reaches the port of a function's container over a Docker network, which it arranges
-  itself.
+  reaches the port of a function or of a hosted agent over a Docker network, which it
+  arranges itself.
 - **DEP-3 Dokploy.** It must be possible to run the hub under Dokploy as a Docker Compose
   service. Dokploy provides the domain and HTTPS in front of the hub.
 - **DEP-4 Outside a container.** The hub can also be run directly on a machine, for
   development.
 - **DEP-5 Public address.** The hub is told its public address. The addresses of approval
-  requests and of functions are on it. OAuth in both directions needs the hub to be
-  reachable over HTTPS or at `localhost`; keys work without that.
+  requests, of functions and of hosted agents are on it. OAuth in both directions needs the
+  hub to be reachable over HTTPS or at `localhost`; keys work without that.
 - **DEP-6 Deployment parameters.** What the hub has to know before it can serve anything
   is given to it in environment variables when it is started: the admin's password, its
   public address, the address and port it listens on, and the folder that holds its data.
@@ -611,7 +813,7 @@ a function.
   brings that data up to date by itself and loses nothing of it. A hub does not start on
   data written by a newer version than itself: it says so and ends.
 
-## 19. Acceptance scenarios
+## 20. Acceptance scenarios
 
 Each scenario must be demonstrated by an automated test or a repeatable script. No
 scenario may depend on a service on the internet.
@@ -664,8 +866,8 @@ scenario may depend on a service on the internet.
   configured is still there and no container from the earlier run is left behind.
 - **A-16 Web interface.** In a real browser the admin signs in with the password, then
   carries out scenario A-1 from adding the server to issuing the key, sets a rule on a
-  tool, sees a waiting approval request and decides it, finds the call in the journal,
-  creates a function and opens its address.
+  tool, approves a request that comes up in the corner, puts another off and rejects it in
+  the list, finds the calls in the journal, creates a function and opens its address.
 - **A-17 Function.** A function made from a list of files answers at its address. It
   receives the path without `/fn/<name>`. After the idle time its container is gone; the
   next request brings it back, and data it wrote to `/data` earlier is there. What it
@@ -676,3 +878,39 @@ scenario may depend on a service on the internet.
   of any other tool.
 - **A-19 One set of operations.** A test shows that every operation the HTTP API offers is
   a tool of the connection `grimbox`, and the other way round.
+- **A-20 Hosted agent.** An agent whose container is made from a list of files runs under
+  gVisor and answers at its address, over HTTP and over a WebSocket. A changed address
+  answers nothing. After the idle time its container is gone, also while a WebSocket on
+  which nothing is said is open; the next request brings it back with its folder. An agent
+  that says it is busy is left running. The number of unread chats that its interface
+  tells is known also while it sleeps. While an agent starts, its page says so; an agent
+  that cannot start shows the reason until it is corrected. In the terminal of such an
+  agent a missing file is made, after which it starts. An agent that is given an endpoint
+  calls its tools without a key, and the journal names the agent; once the endpoint is
+  taken away, it is refused. The token in the settings reaches every agent that has none
+  of its own. A sign-in to Claude made in one agent is there for an agent created later,
+  also when the first is gone, but not for one with a token of its own. Removing an agent
+  whose image is being built ends the build.
+- **A-21 Minimal interface.** In a real browser the admin creates an agent with the
+  minimal interface, talks to Claude Code in its console, has it make a file in the folder
+  of the agent, opens a second chat, goes back to the first while the second goes on, and
+  finds both in the list by their titles, the second marked because its answer came while
+  nobody looked. Claude Code uses a tool of an endpoint chosen in the settings, and finds
+  the sign-in to Claude made in another agent. The agent sleeps under the open page; a key
+  wakes it and the conversation goes on. In a chat the agent changes its interface: the
+  page shows the change by itself and the chat goes on; a change that does not work is not
+  put in place. An agent whose interface no longer starts is repaired by Claude Code in
+  the terminal. The list of agents tells how many chats of another agent hold something
+  new, and the menu there leads to its settings and restarts it. The interface of an agent
+  cannot reach the hub's pages, API, cookies or storage. A stand-in answers in place of
+  the model.
+- **A-22 Messenger.** In a real browser a person works with an agent through the
+  messenger: opens what Claude did, down to a command and its output, and a file it names;
+  opens a web page among the files, which does not learn the address of the agent; answers
+  a question with a choice and another in words; attaches a file, whose content reaches
+  the model; forks the chat at an answer and says something differently; renames, finds
+  and deletes a chat; says something while Claude is at work, and stops the work. Work in
+  the background keeps the agent awake, and its end is told. An answer and a question that
+  came while nobody looked are counted until they are seen. The agent changes the
+  interface in the middle of a chat, sleeps and is woken by a message. An agent that is
+  not signed in to Claude leads to the sign-in. A stand-in answers in place of the model.

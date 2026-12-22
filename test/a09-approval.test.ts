@@ -67,6 +67,7 @@ test('A-9: approved through its address', async () => {
   assert.equal(list.waiting.length, 0);
   assert.equal(list.ended[0].status, 'approved');
   assert.deepEqual(list.ended[0].request.arguments, { text: 'approved note' });
+  assert.deepEqual(await hub.op('approval_list', { ended: false }), { waiting: [], ended: [] });
 });
 
 test('A-9: rejected through its address', async () => {
