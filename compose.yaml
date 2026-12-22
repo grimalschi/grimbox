@@ -8,6 +8,8 @@ services:
       GRIMBOX_ADMIN_PASSWORD: ${GRIMBOX_ADMIN_PASSWORD:?set the admin password}
       # The address agents and browsers use to reach the hub, e.g. https://grimbox.example.com
       GRIMBOX_PUBLIC_URL: ${GRIMBOX_PUBLIC_URL:-http://localhost:8080}
+      # Optional: a domain below which every agent gets a name of its own, e.g. grimbox.example.com
+      GRIMBOX_AGENT_DOMAIN: ${GRIMBOX_AGENT_DOMAIN:-}
     volumes:
       - grimbox-data:/data
       - /var/run/docker.sock:/var/run/docker.sock

@@ -51,6 +51,7 @@ The hub reads its deployment from environment variables at start:
 | `GRIMBOX_PUBLIC_URL` | `http://localhost:<port>` | The address agents and browsers use to reach the hub |
 | `GRIMBOX_HOST` | `127.0.0.1` | The address to listen on |
 | `GRIMBOX_PORT` | `8080` | The port to listen on |
+| `GRIMBOX_AGENT_DOMAIN` | none | A domain below which every agent gets a name of its own; see [below](#names-for-agents) |
 | `GRIMBOX_DATA` | `./data` | The folder that holds the hub's data |
 | `GRIMBOX_DOCKER_PREFIX` | `grimbox-` | The prefix of the names of containers and images the hub creates |
 
@@ -97,6 +98,34 @@ brought up to date by the hub:
 ```sh
 git pull && docker compose up -d --build
 ```
+
+### Names for agents
+
+Without more ado the interface of an agent is at the address of the hub, kept apart by the browser.
+It opens faster and can use the storage of the browser when each agent has a name of its own, such
+as `1.grimbox.example.com`. For this:
+
+1. Let `*.grimbox.example.com` point to the server.
+2. Start the hub with `GRIMBOX_AGENT_DOMAIN=grimbox.example.com`.
+3. Let the proxy obtain certificates for these names. Caddy can do so when a name is first used, and
+   asks the hub whether there is such an agent. Its `Caddyfile`:
+
+   ```
+   {
+     on_demand_tls {
+       ask http://127.0.0.1:8080/agent-name
+     }
+   }
+   grimbox.example.com {
+     reverse_proxy 127.0.0.1:8080
+   }
+   *.grimbox.example.com {
+     tls {
+       on_demand
+     }
+     reverse_proxy 127.0.0.1:8080
+   }
+   ```
 
 ## Administering it
 

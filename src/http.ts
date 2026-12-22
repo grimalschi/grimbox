@@ -60,7 +60,10 @@ export function sendJson(res: http.ServerResponse, status: number, body: unknown
   res.end(JSON.stringify(body));
 }
 
-export function sendHtml(res: http.ServerResponse, status: number, body: string): void {
-  res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+// A page of the hub in a frame of another could be clicked on by someone who does not see what it is.
+export const UNFRAMED = { 'Content-Security-Policy': "frame-ancestors 'none'" };
+
+export function sendHtml(res: http.ServerResponse, status: number, body: string, headers: http.OutgoingHttpHeaders = UNFRAMED): void {
+  res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
   res.end(body);
 }

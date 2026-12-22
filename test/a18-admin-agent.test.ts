@@ -130,7 +130,11 @@ test('AD-6: the API answers only to the admin', async () => {
   // The session is a cookie that goes to the API alone, so a function never receives it (FN-5).
   const opened = await post('login', JSON.stringify({ password: 'test-password' }));
   assert.equal(opened.status, 200);
-  const set = opened.headers.get('set-cookie')!;
+  const [set, forAgents] = opened.headers.getSetCookie();
+  assert.equal(forAgents, set.replace('/api', '/agents'));
+  // A cookie of the same name that somebody else has set does not end it.
+  const both = await fetch(`${hub.url}/api/session`, { headers: { Cookie: `grimbox_session=made-up; ${set.split(';')[0]}` } });
+  assert.deepEqual(await both.json(), { signed_in: true });
   assert.match(set, /^grimbox_session=[A-Za-z0-9_-]{40,}; Path=\/api; HttpOnly; SameSite=Strict; Max-Age=\d+$/);
   const session = { 'Content-Type': 'application/json', Cookie: set.split(';')[0] };
   assert.equal((await post('connection_list', '{}', session)).status, 200);

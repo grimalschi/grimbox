@@ -697,6 +697,16 @@ a function or an agent. What else is use of an agent is said in HA-8.
   3. The endpoints of the agent (HA-15), if it has any.
 - **HA-17 Removal.** Removing an agent stops its container and deletes its folders. The
   sign-in to Claude stays (HA-14).
+- **HA-18 A name of its own.** The hub can be given a domain for agents (DEP-6). Then the
+  address of an agent (HA-6) begins with a name below this domain, its number:
+  `1.grimbox.example.com`. At this name there is nothing but this agent. To a browser the
+  interface is then a stranger to the hub without further ado. So it may use the storage
+  of the browser and cookies it sets in its pages, and the browser keeps its files, which
+  makes it open faster. It still cannot reach the hub: the API refuses requests that a
+  browser sends from another name, and no page of the hub shows itself in a frame. The
+  names have to lead to the hub, over HTTPS if the hub is reached so. A proxy that obtains
+  a certificate for each name when it is first used can ask the hub at
+  `/agent-name?domain=…` whether there is an agent of this name.
 
 ## 17. Journal
 
@@ -762,8 +772,9 @@ a function or an agent. What else is use of an agent is said in HA-8.
   DEP-6.
 - **AD-6 HTTP API.** The web interface calls operations through an HTTP API of the hub:
   one request calls one operation by its name, with the input as JSON. The API needs the
-  admin's password: a request with the password opens a session, kept in a cookie that
-  the browser sends to the API only. The admin's own scripts use the API in the same way.
+  admin's password: a request with the password opens a session, kept in a cookie that the
+  browser sends to the API and to the pages of agents only. The admin's own scripts use
+  the API in the same way.
 - **AD-7 Look.** The look of a present-day admin panel, close to that of Notion: a light
   theme, warm greys on white, thin lines instead of boxes, and one blue, `#2383E2`, for
   what can be pressed or is turned on. Text `#37352F`, sidebar `#F7F7F5`. Inter for text;
@@ -822,7 +833,8 @@ a function or an agent. What else is use of an agent is said in HA-8.
   is given to it in environment variables when it is started: the admin's password, its
   public address, the address and port it listens on, and the folder that holds its data.
   One more variable sets the prefix of the names of the Docker objects the hub creates, so
-  that two hubs can share a machine.
+  that two hubs can share a machine. Another can give the domain below which agents have
+  names of their own (HA-18).
 - **DEP-7 Updates.** A newer version of the hub that starts on the data of an older one
   brings that data up to date by itself and loses nothing of it. A hub does not start on
   data written by a newer version than itself: it says so and ends.

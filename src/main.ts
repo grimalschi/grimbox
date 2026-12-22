@@ -8,11 +8,12 @@ import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { auth as oauthFlow } from '@modelcontextprotocol/sdk/client/auth.js';
 import { config } from './config.ts';
-import { run, tx, getConnection, getServer, getSettings } from './db.ts';
+import { run, tx, getAgent, getConnection, getServer, getSettings } from './db.ts';
 import { handleApi } from './api.ts';
+import { isAdmin } from './auth.ts';
 import { handleEndpoint } from './endpoint.ts';
 import { handleFunctionRequest, functionRunners } from './functions.ts';
-import { handleAgentRequest, handleAgentUpgrade, handleFromAgent, agentsReachTheHubAt, agentRunners } from './agents.ts';
+import { handleAgentRequest, handleAgentUpgrade, handleFromAgent, agentAddress, agentNamed, agentsReachTheHubAt, agentRunners } from './agents.ts';
 import * as oauthServer from './oauth-server.ts';
 import { oauthProvider, connectionForState, CALLBACK_PATH } from './oauth-client.ts';
 import { approvalForToken, cancelLeftovers, decide, stopTelling } from './approvals.ts';
@@ -50,6 +51,15 @@ function sendFile(req: http.IncomingMessage, res: http.ServerResponse, file: str
     res.writeHead(200, headers);
     res.end(headers['Content-Encoding'] ? smaller.get(file) : data);
   });
+}
+
+// The page of the web interface. Opened at an agent by the admin, it has the address of the agent
+// with it, so that it does not have to ask for it first.
+async function sendPage(req: http.IncomingMessage, res: http.ServerResponse, agentId: number): Promise<void> {
+  const text = await fs.promises.readFile(path.join(webDir, 'index.html'), 'utf8').catch(() => undefined);
+  if (!text) throw new HttpError(404, 'The web interface is missing. Build it with: npm run build');
+  const known = agentId && getAgent(agentId) && isAdmin(req) ? { id: agentId, address: agentAddress(agentId) } : undefined;
+  html(res, 200, known ? text.replace('<head>', () => `<head><script>window.openAgent = ${JSON.stringify(known)}</script>`) : text);
 }
 
 // ---------- approval addresses (AP-2, AP-3) ----------
@@ -126,6 +136,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   const target = req.url ?? '/';
   let m: RegExpExecArray | null;
 
+  // At the name of an agent there is nothing but the agent.
+  if (agentNamed(req.headers.host) !== undefined && !AGENT.test(target)) throw new HttpError(404, 'Not found');
   if ((m = FUNCTION.exec(target))) return handleFunctionRequest(req, res, named(m[1]), fromRoot(m[2]));
   if ((m = AGENT.exec(target))) return handleAgentRequest(req, res, m[1], fromRoot(m[2]));
 
@@ -145,7 +157,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   if (p === CALLBACK_PATH) return handleOAuthCallback(res, url);
 
   if ((m = /^\/assets\/([A-Za-z0-9._-]+)$/.exec(p))) return sendFile(req, res, path.join(webDir, 'assets', m[1]), 'public, max-age=31536000, immutable');
-  if (SECTIONS.test(p)) return sendFile(req, res, path.join(webDir, 'index.html'), 'no-cache');
+  // HA-18: a proxy asks whether it shall obtain a certificate for a name.
+  if (p === '/agent-name') return json(res, agentNamed(url.searchParams.get('domain') ?? '') ? 200 : 404, {});
+  if (SECTIONS.test(p)) return sendPage(req, res, Number(/^\/agents\/(\d+)$/.exec(p)?.[1] ?? 0));
   throw new HttpError(404, 'Not found');
 }
 

@@ -54,7 +54,7 @@ export function dockerHostAddress(): string {
   return docker('network', 'inspect', 'bridge', '--format', '{{(index .IPAM.Config 0).Gateway}}');
 }
 
-export async function startHub(name: string, opts: { port?: number; dataDir?: string; prefix?: string; password?: string; host?: string } = {}) {
+export async function startHub(name: string, opts: { port?: number; dataDir?: string; prefix?: string; password?: string; host?: string; env?: Record<string, string> } = {}) {
   const p = opts.port ?? port();
   const dataDir = opts.dataDir ?? path.join(ROOT, '.test-data', `${name}-${Date.now()}`);
   const prefix = opts.prefix ?? `${process.env.GRIMBOX_DOCKER_PREFIX ?? 'grimbox-test-'}${name}-`;
@@ -73,6 +73,7 @@ export async function startHub(name: string, opts: { port?: number; dataDir?: st
         GRIMBOX_PUBLIC_URL: url,
         GRIMBOX_DATA: dataDir,
         GRIMBOX_DOCKER_PREFIX: prefix,
+        ...opts.env,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });

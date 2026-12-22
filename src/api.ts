@@ -10,6 +10,8 @@ const STATUS: Record<OpError['kind'], number> = { invalid: 400, missing: 404, co
 export async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, name: string): Promise<void> {
   if (name === 'session' && req.method === 'GET') return send(res, 200, { signed_in: isAdmin(req) });
   if (req.method !== 'POST') return send(res, 405, { error: 'The API answers POST requests.' });
+  // To the browser an agent at a name below that of the hub is the same site, which gets the cookie sent.
+  if (/-site$/.test(String(req.headers['sec-fetch-site']))) return send(res, 403, { error: 'Only the pages of the hub use its API in a browser.' });
   // A request another web site makes the browser send cannot carry this content type.
   if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 415, { error: 'Send the input as JSON.' });
 

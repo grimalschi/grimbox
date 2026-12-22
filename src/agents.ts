@@ -256,12 +256,24 @@ export const agentRunners = new Sleepers((agentId) => new AgentRunner(agentId));
 // ---------- the address ----------
 
 export function agentAddress(agentId: number): string {
-  return `${config.publicUrl}/agent/${agentId}-${madeUp('key', agentId)}/`;
+  const { protocol, port } = new URL(config.publicUrl);
+  const origin = config.agentDomain ? `${protocol}//${agentId}.${config.agentDomain}${port && `:${port}`}` : config.publicUrl;
+  return `${origin}/agent/${agentId}-${madeUp('key', agentId)}/`;
 }
 
-// The identifier of the agent with this key in its address.
-function agentWithKey(key: string): number | undefined {
+// The agent to whose own name a request came (HA-18), or 0 if there is none of this name. At the
+// name of the hub it is undefined.
+export function agentNamed(host = ''): number | undefined {
+  const name = host.toLowerCase().replace(/:\d+$/, '');
+  if (!config.agentDomain || !name.endsWith(`.${config.agentDomain}`) || name === new URL(config.publicUrl).hostname) return undefined;
+  const agentId = Number(/^[1-9]\d{0,14}$/.exec(name.slice(0, -config.agentDomain.length - 1))?.[0] ?? 0);
+  return agentId && getAgent(agentId) ? agentId : 0;
+}
+
+// The identifier of the agent with this key in its address. At the name of an agent only its own is right.
+function agentWithKey(key: string, host?: string): number | undefined {
   const agentId = Number(key.split('-', 1)[0]);
+  if (![undefined, agentId].includes(agentNamed(host))) return undefined;
   const right = Buffer.from(`${agentId}-${madeUp('key', agentId)}`);
   const given = Buffer.from(key);
   return given.length === right.length && crypto.timingSafeEqual(given, right) && getAgent(agentId) ? agentId : undefined;
@@ -272,7 +284,8 @@ const NO_AGENT = 'There is no agent at this address.';
 // ---------- requests ----------
 
 // HA-7: the interface has the address of the hub, so the browser is told to treat it as a stranger
-// there: it has no cookies and no storage, and it cannot reach the hub's own pages.
+// there: it has no cookies and no storage, and it cannot reach the hub's own pages. At a name of its
+// own it is one already, and may keep something in the browser.
 const SANDBOX = 'sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads';
 // To a stranger the browser gives an answer only if the answer allows it. Who sends a request here
 // knows the address, which is all it takes.
@@ -286,14 +299,14 @@ const ALLOWED = {
 // To some proxies, others are orders about files of the machine.
 const ANSWER_HEADERS = /^(?:content-(?!security).*|x-(?!frame-options|accel-|sendfile|lighttpd-).*|accept-ranges|cache-control|etag|expires|last-modified|link|location|retry-after|vary)$/;
 
-function answerHeaders(headers: http.IncomingHttpHeaders): http.OutgoingHttpHeaders {
+const answerHeaders = (req: http.IncomingMessage) => (headers: http.IncomingHttpHeaders): http.OutgoingHttpHeaders => {
   return {
     ...Object.fromEntries(Object.entries(headers).filter(([name]) => ANSWER_HEADERS.test(name))),
     ...ALLOWED,
-    'Content-Security-Policy': [SANDBOX, ...[headers['content-security-policy'] ?? []].flat()],
+    'Content-Security-Policy': [`${SANDBOX}${agentNamed(req.headers.host) ? ' allow-same-origin' : ''}`, ...[headers['content-security-policy'] ?? []].flat()],
     'Referrer-Policy': 'no-referrer',
   };
-}
+};
 
 // The agent is not told what the browser says for the hub's own pages.
 function headersFor(req: http.IncomingMessage, agentId: number, key: string): http.OutgoingHttpHeaders {
@@ -318,7 +331,7 @@ async function startForPage(agentId: number): Promise<'running' | 'starting' | '
 
 // Passes a request for /agent/<key>/… on to the interface of the agent, with the key removed from the path.
 export async function handleAgentRequest(req: http.IncomingMessage, res: http.ServerResponse, key: string, rest: string): Promise<void> {
-  const agentId = agentWithKey(key);
+  const agentId = agentWithKey(key, req.headers.host);
   if (agentId === undefined) {
     res.writeHead(404, { 'Content-Type': 'text/plain' });
     res.end(NO_AGENT);
@@ -332,7 +345,7 @@ export async function handleAgentRequest(req: http.IncomingMessage, res: http.Se
   // What a person sees while there is no interface. All but a failure passes, so it is looked at again.
   const say = (status: number, title: string, more: string, passes = true) => {
     if (passes) res.setHeader('Refresh', '2');
-    sendHtml(res, status, page('Agent', `<h1>${title}</h1>${more}`));
+    sendHtml(res, status, page('Agent', `<h1>${title}</h1>${more}`), {});
   };
   const forPerson = /^(GET|HEAD)$/.test(req.method!) && req.headers.accept?.includes('text/html');
   if (forPerson) {
@@ -342,7 +355,7 @@ export async function handleAgentRequest(req: http.IncomingMessage, res: http.Se
     if (state === 'failed') return say(502, 'The agent could not be started', `<p>Correct it in its settings, or repair it in the terminal there.</p><pre class="code">${esc(getAgent(agentId)?.error)}</pre>`, false);
   }
   try {
-    await agentRunners.of(agentId).use((address) => pipe(req, res, address, rest, headersFor(req, agentId, key), answerHeaders, true));
+    await agentRunners.of(agentId).use((address) => pipe(req, res, address, rest, headersFor(req, agentId, key), answerHeaders(req), true));
   } catch (e: any) {
     if (res.headersSent) { res.destroy(); return; }
     if (forPerson) return say(502, 'The interface does not answer', '<p class="muted">The agent may be restarting it. If this stays, the agent can be repaired in the terminal in its settings.</p>');
@@ -354,7 +367,7 @@ export async function handleAgentRequest(req: http.IncomingMessage, res: http.Se
 // The same for a request that opens a WebSocket.
 export async function handleAgentUpgrade(req: http.IncomingMessage, socket: net.Socket, head: Buffer, key: string, rest: string): Promise<void> {
   socket.on('error', () => {});
-  const agentId = agentWithKey(key);
+  const agentId = agentWithKey(key, req.headers.host);
   try {
     if (agentId === undefined) throw new Error(NO_AGENT);
     const runner = agentRunners.of(agentId);

@@ -414,7 +414,7 @@ const server = Bun.serve<PageData>({
     const name = pathname.slice(1) || 'index.html';
     const part = PAGE.get(name);
     const font = /^files\/((inter|jetbrains-mono)-[\w-]+\.woff2)$/.exec(name);
-    if (font) return new Response(Bun.file(path.join(import.meta.dir, 'node_modules/@fontsource-variable', font[2], name)));
+    if (font) return new Response(Bun.file(path.join(import.meta.dir, 'node_modules/@fontsource-variable', font[2], name)), { headers: { 'Cache-Control': 'max-age=604800' } });
     if (part) return new Response(part, { headers: { 'Cache-Control': name === 'index.html' ? 'no-cache' : 'max-age=31536000, immutable' } });
     if (name === 'beginning') return Response.json(await beginning(searchParams.get('chat') ?? ''));
     if (name === 'chats' && server.upgrade(req, { data: {} })) return;

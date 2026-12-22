@@ -4,6 +4,7 @@
 import { test, after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
 import { startHub, setupNotes, buildInterface, docker, dockerHostAddress, exampleFiles, port, waitFor, ROOT, PASSWORD } from './helpers.ts';
@@ -333,6 +334,64 @@ test('A-21: an interface cannot reach the pages of the hub around it', async () 
   const { value } = await hub.op('secret_show', { kind: 'agent_address', id });
   await page.goto(value);
   assert.deepEqual(JSON.parse(await page.locator('#reached:not(:empty)').innerText()), { ...kept, 'the page around it': 'An interface' });
+});
+
+test('HA-18: with a domain for agents an interface has a name of its own, and what belongs to it', async () => {
+  const named = await startHub('a21-named', { env: { GRIMBOX_AGENT_DOMAIN: 'localhost' } });
+  const context = await browser.newContext();
+  try {
+    await named.signIn();
+    const { id } = await named.op('agent_create', { name: 'Stranger', files: exampleFiles('agent') });
+    const { value } = await named.op('secret_show', { kind: 'agent_address', id });
+    assert.match(value, new RegExp(`^http://${id}\\.localhost:${named.port}/agent/${id}-[\\w-]{43}/$`));
+
+    const own = await context.newPage();
+    own.setDefaultTimeout(30_000);
+    await own.goto(named.url);
+    await own.fill('input[name=password]', PASSWORD);
+    await own.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await own.locator('aside').waitFor();
+    // The page of an agent has its address with it.
+    let asked = 0;
+    own.on('request', (r) => { if (r.url().startsWith(value)) asked ||= 1; if (r.url().endsWith('/api/secret_show')) asked ||= 2; });
+    await own.goto(`${named.url}/agents/${id}`);
+    const text = await own.frameLocator('iframe').locator('#reached:not(:empty)').innerText();
+    assert.deepEqual(JSON.parse(text), { 'the page around it': 'refused', cookies: '', storage: 0, 'the API of the hub': 404, 'its own container': 'kept' });
+    assert.equal(asked, 1, 'the interface was asked for before its address');
+
+    // To the browser both are one site, so the hub itself refuses what comes from there.
+    const refused = await own.frames()[1].evaluate(async (hub) => {
+      const tries = [['text/plain', 'no-cors'], ['application/json', 'cors']].map(([type, mode]) =>
+        fetch(`${hub}/api/agent_list`, { method: 'POST', mode: mode as RequestMode, credentials: 'include', headers: { 'Content-Type': type }, body: '{}' }).then((r) => r.type, () => 'refused'));
+      const frame = Object.assign(document.createElement('iframe'), { src: `${hub}/approvals` });
+      const shown = new Promise((resolve) => { frame.onload = () => resolve('loaded'); });
+      document.body.append(frame);
+      await shown;
+      return [...await Promise.all(tries), frame.contentDocument === null];
+    }, named.url);
+    assert.deepEqual(refused, ['opaque', 'refused', true]);
+    assert.equal(await own.frames().at(-1)!.locator('aside').count(), 0, 'the hub is not shown in a frame');
+    // It cannot sign the admin out either by adding a cookie of the same name.
+    await own.frames()[1].evaluate(() => { document.cookie = 'grimbox_session=made-up; domain=localhost; path=/api'; });
+    const status = await fetch(`${named.url}/api/agent_list`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-site' }, body: '{}' });
+    assert.equal(status.status, 403);
+
+    // At the name of an agent there is only this agent, and at that of the hub it is kept apart as ever.
+    const at = (host: string, path: string) => new Promise<{ status: number; policy: string }>((resolve, reject) => {
+      http.get({ host: '127.0.0.1', port: named.port, path, headers: { Host: `${host}:${named.port}`, Accept: 'text/html' } }, (r) => { r.resume(); resolve({ status: r.statusCode!, policy: String(r.headers['content-security-policy']) }); }).on('error', reject);
+    });
+    const { pathname } = new URL(value);
+    const allowed = await at(`${id}.localhost`, pathname);
+    assert.equal(allowed.status, 200);
+    assert.match(allowed.policy, /^sandbox .* allow-same-origin/);
+    assert.doesNotMatch((await at('localhost', pathname)).policy, /allow-same-origin/);
+    for (const [host, where] of [[`${id}.localhost`, '/'], [`${id}.localhost`, '/api/session'], [`${id + 1}.localhost`, pathname], ['x.localhost', '/']]) assert.equal((await at(host, where)).status, 404, `${host}${where}`);
+    // A proxy obtains certificates for the agents that there are.
+    for (const [name, status] of [[`${id}.localhost`, 200], [`${id + 1}.localhost`, 404], ['localhost', 404]] as const) assert.equal((await at('localhost', `/agent-name?domain=${name}`)).status, status, name);
+  } finally {
+    await context.close();
+    await named.cleanup();
+  }
 });
 
 test('A-21: the admin goes from one agent to another, and to what is managed and back', async () => {

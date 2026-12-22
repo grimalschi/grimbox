@@ -37,9 +37,10 @@ export function useOp<T = any>(name: string, input?: unknown, options: { every?:
   return { data, error: data === undefined || error?.status === 404 ? error : null };
 }
 
-// Asks for what an operation returns before anything shows it.
-export function prefetchOp(name: string, input: unknown): void {
-  void queryClient.prefetchQuery({ queryKey: [name, input], queryFn: () => op(name, input) });
+// Takes down what an operation would return and is known already. Whoever knows it is signed in.
+export function knowOp(name: string, input: unknown, result: unknown): void {
+  queryClient.setQueryData(SESSION, { signed_in: true });
+  queryClient.setQueryData([name, input], result);
 }
 
 // Runs an operation that changes something: says how it went, and has everything shown read again.

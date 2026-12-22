@@ -1,15 +1,17 @@
 // A hosted agent: its own interface, in a frame that keeps it apart from the pages of the hub.
 import { useEffect } from 'react';
 import { Link, Navigate, useLocation, useParams } from 'react-router';
-import { prefetchOp, useOp } from '@/lib/api.ts';
+import { knowOp, useOp } from '@/lib/api.ts';
 import { Empty, Note, Page } from '@/components/page.tsx';
 
 const LAST = 'last-agent';
 const addressOf = (id: number) => ({ kind: 'agent_address', id });
 
-// A page that is loaded at an agent asks for its address at once, before it is known who is signed in.
-const first = /^\/agents\/(\d+)$/.exec(location.pathname);
-if (first) prefetchOp('secret_show', addressOf(Number(first[1])));
+// A page that is loaded at an agent has the address of the agent with it (`sendPage` of the hub).
+const { openAgent } = window as { openAgent?: { id: number; address: string } };
+if (openAgent) knowOp('secret_show', addressOf(openAgent.id), { value: openAgent.address });
+
+const SANDBOX = 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads';
 
 // The side of the agents opens with the one that was open last.
 export function LastAgent() {
@@ -40,7 +42,8 @@ export function AgentPage() {
       title={agent?.name ?? 'Agent'}
       src={address.value}
       className="block size-full"
-      sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
+      // At a name of its own the interface is a stranger to the hub anyway, and may use the browser's storage.
+      sandbox={new URL(address.value).origin === location.origin ? SANDBOX : `${SANDBOX} allow-same-origin`}
       allow="clipboard-write"
       // What is typed goes to the interface without a click on it first.
       onLoad={(e) => e.currentTarget.focus()}
