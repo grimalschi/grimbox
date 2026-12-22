@@ -1,6 +1,6 @@
 // Operations on connections and on their tools (sections 6, 7, 8 and 14).
 import { auth as oauthFlow } from '@modelcontextprotocol/sdk/client/auth.js';
-import { all, get, run, getServer, getConnection, getFunction, isAvailable, type Connection, type Server, type Tool } from '../db.ts';
+import { all, get, run, tx, getServer, getConnection, getFunction, isAvailable, type Connection, type Server, type Tool } from '../db.ts';
 import { runners, connectionData, fieldValues, substitute } from '../runtime.ts';
 import { dataFolder } from '../containers.ts';
 import { toolsOf, confirmTools, enableTools, reviewMark } from '../tools.ts';
@@ -126,6 +126,28 @@ operation({
       name, server.id, JSON.stringify(mergeValues(server, {}, b.values)), Date.now()).id;
     await tryStart(created);
     return { id: created, error: getConnection(created)!.error };
+  },
+});
+
+operation({
+  name: 'connection_duplicate',
+  description: 'Creates a connection like another one: to the same server, with the same values, approval function, enabled tools and rules. It has a data folder of its own, which is empty, so somebody has to sign in to the service again where that is needed. It is in no endpoint, and its server is not started.',
+  input: { id, name: text('The name of the new connection: letters, digits, _ and -') },
+  required: ['id', 'name'],
+  run: (b) => {
+    const c = existingConnection(b.id);
+    withServer(c);
+    const name = checkConnectionName(b.name.trim());
+    if (get('SELECT 1 FROM connections WHERE name = ?', name)) throw conflict('Another connection has this name.');
+    // Whoever signed in did so for the other one. What the hub is registered as there stays right.
+    const oauth = { client: c.oauth.client?.manual ? c.oauth.client : undefined, needed: c.oauth.tokens || c.oauth.needed ? true : undefined };
+    return tx(() => {
+      const created = run('INSERT INTO connections (name, server_id, vals, oauth, approval_function_id, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        name, c.server_id, JSON.stringify(c.vals), JSON.stringify(oauth), c.approval_function_id, Date.now()).id;
+      const kept = 'name, definition, pending, confirmed, enabled, missing, rule_schema, rule_code, rate_count, rate_period_s, approval';
+      run(`INSERT INTO tools (connection_id, ${kept}) SELECT ?, ${kept} FROM tools WHERE connection_id = ? ORDER BY id`, created, c.id);
+      return { id: created };
+    });
   },
 });
 

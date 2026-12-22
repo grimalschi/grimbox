@@ -228,6 +228,29 @@ test('A-16: the admin works through the web interface', async (t) => {
     await popover.waitFor({ state: 'detached' });
   });
 
+  await step('duplicates a connection', async () => {
+    await section('Connections');
+    await page.getByRole('link', { name: 'clock', exact: true }).click();
+    await heading('clock').waitFor();
+    await button('More').click();
+    await page.getByRole('menuitem', { name: 'Duplicate' }).click();
+    const dialog = page.getByRole('dialog');
+    assert.equal(await dialog.locator('input[name=name]').inputValue(), 'clock_2');
+    await button('Duplicate', dialog).click();
+    await heading('clock_2').waitFor();
+    assert.equal(await turnedOn(page.locator('[data-tool=get_current_time]').getByRole('switch')), true);
+    await page.getByText('Not in any endpoint').waitFor();
+  });
+
+  await step('no page is longer than the window', async () => {
+    await page.setViewportSize({ width: 1280, height: 400 });
+    await section('Functions');
+    await page.locator('main table a').first().click();
+    await button('Save function').waitFor();
+    assert.deepEqual(await page.evaluate(() => [document.documentElement.scrollHeight, document.querySelector('main')!.scrollHeight > 400]), [400, true]);
+    await page.setViewportSize({ width: 1280, height: 900 });
+  });
+
   await step('sees the hub itself among the connections, with the operations as its tools', async () => {
     await section('Connections');
     await page.getByRole('link', { name: 'grimbox', exact: true }).click();

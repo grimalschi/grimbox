@@ -3,7 +3,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { startHub, mcpClient, setupNotes, textOf, waitFor, confirmTools } from './helpers.ts';
+import { startHub, mcpClient, setupNotes, textOf, waitFor, confirmTools, setRules } from './helpers.ts';
 
 const hub = await startHub('a05');
 after(() => hub.cleanup());
@@ -79,4 +79,30 @@ test('TL-5: a tool that changed while its server slept is not called by the call
   assert.match(textOf(refused), /reports a definition the admin has not confirmed/);
   assert.ok(!(await client.listTools()).tools.some((t) => t.name === 'sleepy_list_notes'));
   await client.close();
+});
+
+test('CON-12: a duplicate has the values, tools and rules of the other connection, but not its data', async () => {
+  const s = await setupNotes(hub, { connection: 'first', endpoint: 'first', values: { NOTES_TOKEN: 'made-up' } });
+  await setRules(hub, s.connectionId, 'add_note', { approval: true });
+  await hub.op('tool_disable', { connection_id: s.connectionId, names: ['list_notes'] });
+  fs.writeFileSync(path.join(hub.dataDir, 'connections', String(s.connectionId), 'mine'), 'of the first');
+
+  await assert.rejects(hub.op('connection_duplicate', { id: s.connectionId, name: 'first' }), /Another connection has this name/);
+  const { id } = await hub.op('connection_duplicate', { id: s.connectionId, name: 'second' });
+  const [first, second] = await Promise.all([s.connectionId, id].map((id) => hub.op('connection_get', { id })));
+  assert.equal(second.server.id, first.server.id);
+  assert.equal((await hub.op('secret_show', { kind: 'connection_value', id, name: 'NOTES_TOKEN' })).value, 'made-up');
+  const known = (tools: any[]) => tools.map(({ id, connection_id, ...tool }) => tool);
+  assert.deepEqual(known(second.tools), known(first.tools));
+  assert.deepEqual([second.state, second.endpoints], ['asleep', []]);
+
+  // It works by itself, with data of its own; a change of one is no change of the other.
+  await hub.op('connection_update', { id, values: { NOTES_TOKEN: 'another' } });
+  assert.equal((await hub.op('secret_show', { kind: 'connection_value', id: s.connectionId, name: 'NOTES_TOKEN' })).value, 'made-up');
+  await hub.op('connection_restart', { id });
+  assert.deepEqual(known((await hub.op('connection_get', { id })).tools), known(first.tools), 'the tools need no review');
+  assert.ok(!fs.existsSync(path.join(hub.dataDir, 'connections', String(id), 'mine')));
+
+  const own = (await hub.op('connection_list')).find((c: any) => !c.server).id;
+  await assert.rejects(hub.op('connection_duplicate', { id: own, name: 'third' }), /is the hub itself/);
 });

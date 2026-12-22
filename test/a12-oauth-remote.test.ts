@@ -41,6 +41,11 @@ test('A-12: a connection to an OAuth remote server signs in, calls, and survives
   detail = await hub.op('connection_get', { id: conn.id });
   assert.equal(detail.error, null);
   assert.equal(detail.oauth.signed_in, true);
+  // CON-12: a duplicate has to be signed in to by itself.
+  const like = await hub.op('connection_duplicate', { id: detail.id, name: 'like_it' });
+  const { oauth } = await hub.op('connection_get', { id: like.id });
+  assert.deepEqual([oauth.signed_in, oauth.needed], [false, true]);
+  await hub.op('connection_remove', { id: like.id });
   assert.equal(detail.oauth.needed, false);
   assert.equal(detail.oauth.registered, true, 'the hub registered itself');
   assert.deepEqual(detail.tools.map((t: any) => t.name).sort(), ['convert', 'forecast']);

@@ -1,7 +1,7 @@
 // The page of one connection: what it is, its tools with their rules, and its values.
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { Cable, ChevronRight, Ellipsis, Folder, Pencil, RotateCw, Server, ShieldCheck, SquareTerminal, Trash2, Waypoints } from 'lucide-react';
+import { Cable, ChevronRight, CopyPlus, Ellipsis, Folder, Pencil, RotateCw, Server, ShieldCheck, SquareTerminal, Trash2, Waypoints } from 'lucide-react';
 import { run, useOp } from '@/lib/api.ts';
 import { periodText } from '@/lib/format.ts';
 import { cn } from '@/lib/utils.ts';
@@ -123,26 +123,39 @@ function Values({ c }: { c: any }) {
   );
 }
 
-function Rename({ c, onClose }: { c: any; onClose: () => void }) {
-  const [name, setName] = useState<string>(c.name);
+// Asks for a name: for the connection itself, or for one that is made like it.
+function Naming({ c, isCopy, onClose }: { c: any; isCopy: boolean; onClose: () => void }) {
+  const others = useOp<any[]>('connection_list').data ?? [];
+  const [given, setName] = useState<string>();
+  const navigate = useNavigate();
+  const base = c.name.replace(/_\d+$/, '');
+  let free = 2;
+  while (others.some((o) => o.name === `${base}_${free}`)) free++;
+  const name = given ?? (isCopy ? `${base}_${free}` : c.name);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (await run('connection_update', { id: c.id, name }, 'Connection renamed')) onClose();
+    if (!isCopy) return void ((await run('connection_update', { id: c.id, name }, 'Connection renamed')) && onClose());
+    const created = await run<{ id: number }>('connection_duplicate', { id: c.id, name }, 'Connection duplicated');
+    if (created) navigate(`/connections/${created.id}`);
   };
   return (
     <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
       <DialogContent>
         <form onSubmit={submit} className="flex flex-col gap-4">
           <DialogHeader>
-            <DialogTitle>Rename the connection</DialogTitle>
-            <DialogDescription>Endpoints keep their prefixes, so agents see its tools under the same names.</DialogDescription>
+            <DialogTitle>{isCopy ? 'Duplicate the connection' : 'Rename the connection'}</DialogTitle>
+            <DialogDescription>
+              {isCopy
+                ? 'The new one has the same values, enabled tools and rules. Its data folder is empty, so a sign-in to the service is not taken over. It is in no endpoint yet.'
+                : 'Endpoints keep their prefixes, so agents see its tools under the same names.'}
+            </DialogDescription>
           </DialogHeader>
           <Field label="Name" hint="Letters, digits, _ and -.">
             <Input name="name" autoFocus required className="font-mono text-[13px]" value={name} onChange={(e) => setName(e.target.value.trim())} />
           </Field>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
-            <Button type="submit">Rename</Button>
+            <Button type="submit">{isCopy ? 'Duplicate' : 'Rename'}</Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -202,7 +215,7 @@ export function ConnectionPage() {
   const [tool, setTool] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [terminal, setTerminal] = useState(false);
-  const [renaming, setRenaming] = useState(false);
+  const [naming, setNaming] = useState<'rename' | 'duplicate'>();
   const confirm = useConfirm();
   const navigate = useNavigate();
   const crumbs = [{ label: 'Connections', to: '/connections' }, { label: c?.name ?? '…' }];
@@ -232,7 +245,8 @@ export function ConnectionPage() {
           <DropdownMenu>
             <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label="More" />}><Ellipsis /></DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-52">
-              <DropdownMenuItem onClick={() => setRenaming(true)}><Pencil />Rename</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setNaming('rename')}><Pencil />Rename</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setNaming('duplicate')}><CopyPlus />Duplicate</DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem variant="destructive" onClick={remove}><Trash2 />Remove connection</DropdownMenuItem>
             </DropdownMenuContent>
@@ -297,7 +311,7 @@ export function ConnectionPage() {
       <Tools c={c} open={setTool} />
       {server && <Values c={c} />}
       <ToolPanel c={c} name={tool} onClose={() => setTool(null)} />
-      {renaming && <Rename c={c} onClose={() => setRenaming(false)} />}
+      {naming && <Naming c={c} isCopy={naming === 'duplicate'} onClose={() => setNaming(undefined)} />}
     </Page>
   );
 }

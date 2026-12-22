@@ -159,7 +159,8 @@ export function Shell() {
           </nav>
         </div>
       </aside>
-      <main className="min-w-0 flex-1 overflow-y-auto" id="main">
+      {/* `relative`: the hidden fields of checkboxes would make the whole page longer otherwise. */}
+      <main className="relative min-w-0 flex-1 overflow-y-auto" id="main">
         <Outlet />
       </main>
     </div>

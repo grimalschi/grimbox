@@ -187,6 +187,11 @@ grimbox consists of:
 - **CON-11 Approval function.** A connection can name one function that receives the
   approval requests for its tools (section 10). It is one function for all tools of the
   connection. Different connections can name different functions.
+- **CON-12 Duplicating.** A connection can be made like another one: to the same server,
+  with the same values, approval function, tools as they were confirmed and enabled, and
+  rules. The data of the other one and its sign-ins are not taken over, because two
+  servers would change the same data. The new connection is in no endpoint, and its server
+  starts when it is first used. The connection of the hub itself cannot be duplicated.
 
 ## 7. Tools: discovery and review
 
