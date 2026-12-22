@@ -36,6 +36,10 @@ function about({ kind, name = '', input = {} }: Item): [IconName, string, string
   return [icon, String(text(input) ?? name).split('\n')[0], counted ?? 'used $ tool'];
 }
 
+// The same while it goes on: “Reading notes.md”.
+const NOW: Record<string, string> = { Read: 'Reading', Wrote: 'Writing', Changed: 'Changing', Looked: 'Looking', Searched: 'Searching', Opened: 'Opening', Used: 'Using', Planned: 'Planning', Thought: 'Thinking' };
+const aboutNow = (step: Item) => (step.name === 'Bash' || step.done ? about(step)[1] : about(step)[1].replace(/^\w+/, (word) => NOW[word] ?? word));
+
 // What several steps were, in a few words: “Ran 3 commands, read 2 files”.
 function summary(steps: Item[]): string {
   const counts = new Map<string, number>();
@@ -59,7 +63,7 @@ function Details({ step, items, onFile }: { step: Item; items: Items; onFile: On
         : name === 'Write' ? <pre>{input.content}</pre>
         : name === 'TodoWrite' ? <pre>{input.todos?.map((todo: any) => `${{ completed: '✓', in_progress: '→' }[todo.status as string] ?? '·'} ${todo.content}`).join('\n')}</pre>
         : isHelper ? <Text text={input.prompt ?? ''} />
-        : name !== 'Read' && Object.keys(input).length > 0 && <pre>{JSON.stringify(input, null, 2)}</pre>}
+        : name !== 'Read' && Object.keys(input).length > 0 && <pre>{JSON.stringify(input, null, 2).replaceAll('\\n', '\n')}</pre>}
       {inner.map((item) => (item.kind === 'text' ? <Text key={item.id} text={item.text!} files={item.files} onFile={onFile} /> : <Step key={item.id} step={item} items={items} onFile={onFile} />))}
       {pictures?.map((picture, i) => <img key={i} src={picture} alt="" />)}
       {result && (bad || !['Edit', 'Write', 'TodoWrite'].includes(name!)) && (isHelper && !bad ? <Text text={result} /> : <pre className={bad ? 'bad' : undefined}>{result}</pre>)}
@@ -78,15 +82,34 @@ function Step({ step, items, onFile }: { step: Item; items: Items; onFile: OnFil
   );
 }
 
+// The step that goes on, open: the end of it, where something happens. It does not get lower from
+// one step to the next, so that the text above stays where it is.
+function Now({ step, items, onFile }: { step: Item; items: Items; onFile: OnFile }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState(0);
+  const [isLong, setLong] = useState(false);
+  useLayoutEffect(() => {
+    const { scrollHeight, clientHeight, offsetHeight } = box.current!;
+    box.current!.scrollTop = scrollHeight;
+    setHeight((height) => Math.max(height, offsetHeight));
+    setLong(scrollHeight > clientHeight);
+  }, [step, items]);
+  return <div ref={box} className={`now${isLong ? ' long' : ''}`} aria-live="off" style={{ minHeight: height }}><Details step={step} items={items} onFile={onFile} /></div>;
+}
+
 // Several steps in a row are one line, which tells what goes on or what was done.
 function Steps({ steps, items, onFile, isLast }: { steps: Item[]; items: Items; onFile: OnFile; isLast: boolean }) {
-  if (steps.length === 1) return <Step step={steps[0]} items={items} onFile={onFile} />;
-  const [icon, text] = isLast ? about(steps.at(-1)!) : ['right' as const, summary(steps)];
+  if (steps.length === 1 && !isLast) return <Step step={steps[0]} items={items} onFile={onFile} />;
+  const now = steps.findLast((step) => step.kind === 'tool' && !step.done) ?? steps.at(-1)!;
+  const icon = isLast ? about(now)[0] : steps.some((s) => s.bad) ? 'alert' : about(steps.find((s) => s.kind === 'tool') ?? steps[0])[0];
   return (
-    <details className="steps">
-      <summary>{isLast ? <Icon name={icon} /> : <Icon name={steps.some((s) => s.bad) ? 'alert' : about(steps.find((s) => s.kind === 'tool') ?? steps[0])[0]} />}<span>{text}</span>{isLast && <i className="working" />}</summary>
-      <div className="inside">{steps.map((step) => <Step key={step.id} step={step} items={items} onFile={onFile} />)}</div>
-    </details>
+    <div>
+      <details className="steps">
+        <summary><Icon name={icon} /><span>{isLast ? aboutNow(now) : summary(steps)}</span>{isLast && <i className="working" />}</summary>
+        <div className="inside">{steps.map((step) => <Step key={step.id} step={step} items={items} onFile={onFile} />)}</div>
+      </details>
+      {isLast && <Now step={now} items={items} onFile={onFile} />}
+    </div>
   );
 }
 

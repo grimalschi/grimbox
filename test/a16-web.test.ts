@@ -50,6 +50,11 @@ test('A-16: the admin works through the web interface', async (t) => {
     await page.fill('input[name=password]', PASSWORD);
     await button('Sign in').click();
     await heading('Endpoints').waitFor();
+    // DEP-8: the files of the page are sent compressed, and as they are to whoever does not accept that.
+    const file = await page.locator('script[src]').getAttribute('src');
+    const [small, plain] = await Promise.all(['gzip', 'identity'].map((accepts) => fetch(`${hub.url}${file}`, { headers: { 'Accept-Encoding': accepts } })));
+    assert.deepEqual([small.headers.get('content-encoding'), plain.headers.get('content-encoding')], ['gzip', null]);
+    assert.equal(await small.text(), await plain.text());
     // AD-4: the sections of this side, three of them under the heading MCP.
     assert.deepEqual(await page.locator('aside nav a').allInnerTexts(), ['Agents', 'Functions', 'Endpoints', 'Connections', 'Servers', 'Journal', 'Settings']);
     assert.equal(await page.locator('aside nav > div').first().innerText(), 'MCP');

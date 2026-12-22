@@ -88,6 +88,13 @@ test('A-20: an agent runs under gVisor and its interface is reached at its addre
   assert.equal(asked.status, 204);
   assert.equal(asked.headers.get('access-control-allow-methods'), '*');
 
+  // DEP-8: text of some length is compressed on the way for whoever accepts that.
+  for (const [file, method, accepts, encoding] of [['long.css', 'GET', 'br, gzip', 'gzip'], ['long.css', 'GET', 'identity', null], ['long.css', 'HEAD', 'gzip', null], ['long.png', 'GET', 'gzip', null]] as const) {
+    const sent = await fetch(`${base}${file}`, { method, headers: { 'Accept-Encoding': accepts } });
+    assert.equal(sent.headers.get('content-encoding'), encoding, `${method} ${file} for ${accepts}`);
+    assert.equal((await sent.text()).length, method === 'HEAD' ? 0 : 8500);
+  }
+
   // The address cannot be guessed, and the one of another agent does not help.
   const other = await create('Other', { idle_s: 300 });
   const key = new URL(base).pathname.split('/')[2];

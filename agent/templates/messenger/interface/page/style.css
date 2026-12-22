@@ -135,12 +135,16 @@ summary:hover { background: var(--soft); }
 summary svg { width: 14px; color: var(--faint); }
 summary span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .step.failed > summary svg { color: var(--bad); }
-.inside { display: grid; gap: 2px; margin: 2px 0 4px 7px; padding-left: 12px; border-left: 1px solid var(--line); }
-.step > .inside { gap: 7px; margin-bottom: 8px; }
-.inside > * { min-width: 0; }
-.inside .text { color: var(--dim); font-size: 13.5px; }
-.inside img { max-width: 100%; border-radius: 6px; }
-.inside > pre, .card pre { max-height: 340px; margin: 0; padding: 8px 11px; overflow: auto; border-radius: 6px; background: var(--side); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.inside, .now { display: grid; gap: 2px; margin: 2px 0 4px 7px; padding-left: 12px; border-left: 1px solid var(--line); }
+.step > .inside, .now { gap: 7px; margin-bottom: 8px; }
+.inside > *, .now > * { min-width: 0; }
+.inside .text, .now .text { color: var(--dim); font-size: 13.5px; }
+.inside img, .now img { max-width: 100%; border-radius: 6px; }
+.inside > pre, .now > pre, .card pre { max-height: 340px; margin: 0; padding: 8px 11px; overflow: auto; border-radius: 6px; background: var(--side); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* The step that goes on: its last lines, the first of them fading. */
+.now { align-content: start; max-height: 134px; overflow: hidden; font-size: 13px; line-height: 1.45; }
+.now.long { mask-image: linear-gradient(transparent, #000 36px); }
+.now > pre { max-height: none; overflow: hidden; }
 pre.bad { background: var(--bad-soft) !important; color: var(--bad); }
 .minus { display: block; background: var(--bad-soft); color: var(--bad); }
 .plus { display: block; background: var(--good-soft); color: var(--good); }

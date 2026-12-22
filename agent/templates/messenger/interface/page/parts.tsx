@@ -1,7 +1,6 @@
 // Small parts that are used in several places.
-import { memo, useId, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { memo, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import Markdown from 'react-markdown';
-import rehypeHighlight from 'rehype-highlight';
 import remarkBreaks from 'remark-breaks';
 import remarkGfm from 'remark-gfm';
 import { Icon, type IconName } from './icons';
@@ -48,18 +47,27 @@ export function Copy({ text }: { text: string }) {
 }
 
 const textOf = (node: any): string => (typeof node === 'string' ? node : Array.isArray(node) ? node.map(textOf).join('') : node?.props ? textOf(node.props.children) : '');
-const HIGHLIGHT = [[rehypeHighlight, { detect: false }]];
+// What colours code is large, so it is loaded only when there is code to be shown.
+let highlight: ComponentProps<typeof Markdown>['rehypePlugins'];
+function useHighlight(hasCode: boolean) {
+  const [plugins, setPlugins] = useState(highlight);
+  useEffect(() => {
+    if (hasCode && !plugins) void import('rehype-highlight').then(({ default: plugin }) => setPlugins(highlight ??= [[plugin, { detect: false }]]));
+  }, [hasCode, plugins]);
+  return plugins;
+}
 const [IN_CHAT, IN_FILE] = [[remarkGfm, remarkBreaks], [remarkGfm]];
 
 // A text as it is meant. Of the names in it, those in `files` open a file. In a chat a new line is
 // meant as one; in a file it may only be there because the lines are kept short.
 export const Text = memo(function Text({ text, files = [], onFile, isFile = false }: { text: string; files?: string[]; onFile?: (name: string) => void; isFile?: boolean }) {
+  const highlighted = useHighlight(text.includes('```'));
   const file = (name: string, shown: ReactNode) => <button type="button" className="file" onClick={() => onFile?.(name)}>{shown}</button>;
   return (
     <div className="text">
       <Markdown
         remarkPlugins={isFile ? IN_FILE : IN_CHAT}
-        rehypePlugins={HIGHLIGHT}
+        rehypePlugins={highlighted}
         urlTransform={(url) => (/^(https?:|mailto:|#)/.test(url) || files.includes(url) ? url : '')}
         components={{
           a: ({ href = '', children }) => (files.includes(href) ? file(href, children) : <a href={href} target="_blank" rel="noreferrer">{children}</a>),

@@ -14,7 +14,15 @@
   };
   addEventListener('error', failed, true);
   addEventListener('unhandledrejection', failed);
+
+  // While the rest of the page is still on its way, the chat is asked for and the connection is made.
+  // What arrives waits here for state.ts.
+  const early = { socket: new WebSocket(new URL('chats', location.href.split('#')[0]).href.replace('http', 'ws')), heard: [] };
+  early.socket.onmessage = ({ data }) => early.heard.push(data);
+  early.beginning = fetch(`beginning?chat=${location.hash.slice(1) || 'last'}`).then((answer) => (answer.ok ? answer.json() : undefined)).catch(() => {});
 </script>
+<link rel="preload" as="font" type="font/woff2" crossorigin href="./files/inter-latin-wght-normal.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin href="./files/inter-cyrillic-wght-normal.woff2">
 <link rel="stylesheet" href="./style.css">
 </head>
 <body>

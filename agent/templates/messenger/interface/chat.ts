@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import { query, tagSession, type EffortLevel, type PermissionResult, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { apply, type Change, type Items, type State } from './item';
-import { endOf, FOLDER, itemsIn, MARK, type Message, saved, shortInput, SUMMARIZED } from './messages';
+import { endOf, FOLDER, itemsIn, MARK, type Message, readable, saved, shortInput, SUMMARIZED } from './messages';
 
 export type Start = { id: string; socket: string; fresh: boolean; model?: string; effort?: EffortLevel };
 export type Order = {
@@ -161,6 +161,8 @@ let isStopped = false;
 // The words or thoughts that are coming in, and the message they are a part of.
 let coming: string | undefined;
 let message = '';
+// The tool that Claude is writing the input of, what it has written, and when that was told last.
+let writing: { id: string; json: string; at: number } | undefined;
 let marked = !fresh;
 
 function hearPart({ event, parent_tool_use_id }: any): void {
@@ -171,10 +173,20 @@ function hearPart({ event, parent_tool_use_id }: any): void {
     coming = type === 'text' || type === 'thinking' ? `${message}:${event.index}` : undefined;
     if (coming) put({ id: coming, kind: type, text: '' });
     if (type === 'tool_use') put({ id, kind: 'tool', name, input: {} });
+    writing = type === 'tool_use' ? { id, json: '', at: 0 } : undefined;
   }
   const text = event.delta?.text ?? event.delta?.thinking;
   if (event.type === 'content_block_delta' && coming && text) change({ more: { id: coming, text } });
+  if (writing && event.delta?.partial_json) {
+    writing.json += event.delta.partial_json;
+    const input = Date.now() - writing.at > 250 && readable(writing.json);
+    if (input) {
+      put({ id: writing.id, input });
+      writing.at = Date.now();
+    }
+  }
   if (event.type === 'content_block_stop') {
+    writing = undefined;
     if (coming && !items.get(coming)?.text) change({ drop: coming });
     coming = undefined;
   }

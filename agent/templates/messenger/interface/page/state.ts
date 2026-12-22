@@ -70,17 +70,29 @@ function send(order: object): void {
   if (!socket) { failures = 0; connect(); }
 }
 
+// What index.html has asked for: what the page begins with, which has a mark by which the server
+// knows it again, and the first connection, with what has arrived on it.
+declare const early: { beginning: Promise<{ messages: object[]; known?: string } | undefined>; socket: WebSocket; heard: string[] };
+let isTaken = false;
+
 export function connect(): void {
   clearTimeout(retry);
-  const address = new URL('chats', location.href);
-  address.hash = '';
-  address.protocol = address.protocol.replace('http', 'ws');
-  const own = socket = new WebSocket(address);
-  own.onopen = () => {
+  const beginning = isTaken ? undefined : early.beginning.then((it) => {
+    // The connection may have been faster, and what it tells is newer. It does not tell the chat yet.
+    const isNew = !version;
+    for (const message of it?.messages ?? []) if (isNew || 'chat' in message || 'none' in message) hear(message);
+    return it?.known;
+  });
+  const own = socket = !isTaken && early.socket.readyState <= WebSocket.OPEN ? early.socket : new WebSocket(early.socket.url);
+  isTaken = true;
+  const opened = async () => {
     failures = 0;
     become({ notice: undefined });
     if (document.hidden) send({ isHidden: true });
-    if (wanted) send({ open: wanted, turn });
+    // What has come already is not asked for again.
+    const known = await beginning;
+    if (socket !== own) return;
+    if (wanted) send({ open: wanted, turn, known });
     for (const order of [...unheard.values(), ...undone.splice(0)]) send(order);
   };
   own.onmessage = ({ data }) => {
@@ -88,6 +100,9 @@ export function connect(): void {
     hear(JSON.parse(data));
   };
   own.onclose = ({ code }) => { if (socket === own) closed(code); };
+  if (own === early.socket) for (const data of early.heard.splice(0)) hear(JSON.parse(data));
+  if (own.readyState === WebSocket.OPEN) void opened();
+  else own.onopen = opened;
 }
 
 function closed(code?: number): void {
@@ -134,7 +149,7 @@ function hear(message: any): void {
   if ('signIn' in message) hearSignIn(message.signIn ?? undefined);
   if (message.heard) unheard.delete(message.heard);
   if (message.chats) become({ chats: message.chats });
-  if (message.none) blank();
+  if (message.none && !now.chat) blank();
   if (message.removed) {
     for (const [id, { to }] of unheard) if (to === message.removed) unheard.delete(id);
     if (message.removed === now.chat?.id) blank();

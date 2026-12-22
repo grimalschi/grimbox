@@ -7,6 +7,7 @@ import * as docker from './docker.ts';
 import { config } from './config.ts';
 import { Sleeper, ensureImage, requireGvisor, startContainer, stopContainer, unlessStopped, type ContainerSpec, type ImageSource, type Running, type SleepState } from './containers.ts';
 import { run, getSettings, type Service } from './db.ts';
+import { compressing } from './http.ts';
 import { mask } from './mask.ts';
 
 // The port a service listens on; the hub passes it in the environment variable PORT (FN-3).
@@ -249,22 +250,26 @@ export function requestHeaders(req: http.IncomingMessage, prefix: string): http.
 
 // Sends `from` to the container and its answer to `to`, with the headers that `answerHeaders`
 // makes of the ones it has. Resolves when the answer has been passed on.
-export function pipe(from: http.IncomingMessage, to: http.ServerResponse, address: string, path: string, headers: http.OutgoingHttpHeaders, answerHeaders = passedOn): Promise<void> {
+export function pipe(from: http.IncomingMessage, to: http.ServerResponse, address: string, path: string, headers: http.OutgoingHttpHeaders, answerHeaders = passedOn, compress = false): Promise<void> {
   return new Promise((resolve, reject) => {
     // The caller may have gone away while the container was starting.
     if (to.destroyed) return resolve();
     let answered = false;
     const out = http.request({ ...target(address), method: from.method, path, headers }, (answer) => {
       answered = true;
+      let smaller: Duplex | undefined;
       try {
         // Below 200 it is no answer: something else would follow, which nobody asked for.
         if (answer.statusCode! < 200) throw new Error(`It answered with status ${answer.statusCode}.`);
-        to.writeHead(answer.statusCode!, answerHeaders(answer.headers));
+        const given = answerHeaders(answer.headers);
+        if (compress) smaller = compressing(from, answer.statusCode!, given);
+        to.writeHead(answer.statusCode!, given);
       } catch (e) {
         out.destroy();
         return reject(e);
       }
-      answer.pipe(to);
+      if (smaller) answer.pipe(smaller).pipe(to);
+      else answer.pipe(to);
       answer.on('end', resolve);
       answer.on('error', reject);
     });

@@ -4,6 +4,7 @@ import http from 'node:http';
 import type net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { auth as oauthFlow } from '@modelcontextprotocol/sdk/client/auth.js';
 import { config } from './config.ts';
@@ -20,7 +21,7 @@ import { addressForAgents, locateHub, removeLeftovers } from './containers.ts';
 import { prepareHubConnection } from './hub-connection.ts';
 import { closeSandbox } from './sandbox.ts';
 import { esc, page } from './html.ts';
-import { HttpError, readJson, readForm, sendJson as json, sendHtml as html, SMALL_BODY } from './http.ts';
+import { HttpError, accepted, readJson, readForm, sendJson as json, sendHtml as html, SMALL_BODY } from './http.ts';
 
 // The web interface as `npm run build` leaves it: one page, and files whose names change with their content.
 const webDir = path.join(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), 'web', 'dist');
@@ -31,11 +32,23 @@ const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.svg': 'image/svg+xml',
 };
 
-function sendFile(res: http.ServerResponse, file: string, cache: string): void {
+// The files of the web interface as they were compressed when they were asked for first. The names of
+// all but the page change with what is in them.
+const smaller = new Map<string, Uint8Array>();
+
+function sendFile(req: http.IncomingMessage, res: http.ServerResponse, file: string, cache: string): void {
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Not found. If the web interface is missing altogether, build it with: npm run build'); return; }
-    res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] ?? 'application/octet-stream', 'Cache-Control': cache });
-    res.end(data);
+    const headers: http.OutgoingHttpHeaders = { 'Content-Type': TYPES[path.extname(file)] ?? 'application/octet-stream', 'Cache-Control': cache };
+    if (/\.(?:js|css|svg)$/.test(file)) {
+      headers.Vary = 'Accept-Encoding';
+      if (accepted(req)) {
+        headers['Content-Encoding'] = 'gzip';
+        if (!smaller.has(file)) smaller.set(file, zlib.gzipSync(data));
+      }
+    }
+    res.writeHead(200, headers);
+    res.end(headers['Content-Encoding'] ? smaller.get(file) : data);
   });
 }
 
@@ -131,8 +144,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   if (p === '/oauth/token' && req.method === 'POST') return oauthServer.token(res, await readForm(req));
   if (p === CALLBACK_PATH) return handleOAuthCallback(res, url);
 
-  if ((m = /^\/assets\/([A-Za-z0-9._-]+)$/.exec(p))) return sendFile(res, path.join(webDir, 'assets', m[1]), 'public, max-age=31536000, immutable');
-  if (SECTIONS.test(p)) return sendFile(res, path.join(webDir, 'index.html'), 'no-cache');
+  if ((m = /^\/assets\/([A-Za-z0-9._-]+)$/.exec(p))) return sendFile(req, res, path.join(webDir, 'assets', m[1]), 'public, max-age=31536000, immutable');
+  if (SECTIONS.test(p)) return sendFile(req, res, path.join(webDir, 'index.html'), 'no-cache');
   throw new HttpError(404, 'Not found');
 }
 

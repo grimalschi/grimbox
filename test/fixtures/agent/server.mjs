@@ -29,6 +29,11 @@ document.querySelector('#reached').textContent = JSON.stringify(reached);
 
 const server = http.createServer((req, res) => {
   if (req.url === '/ping') return res.end(JSON.stringify({ status: busy ? 'HealthyBusy' : 'Healthy', unread }));
+  if (req.url === '/long.css' || req.url === '/long.png') {
+    const body = 'a { color: red }\n'.repeat(500);
+    res.writeHead(200, { 'Content-Type': req.url.endsWith('css') ? 'text/css' : 'image/png', 'Content-Length': body.length });
+    return res.end(req.method === 'HEAD' ? '' : body);
+  }
   if (req.url.startsWith('/unread/')) { unread = JSON.parse(decodeURIComponent(req.url.slice(8))); return res.end(); }
   if (req.url === '/busy' || req.url === '/free') { busy = req.url === '/busy'; return res.end(); }
   if (req.headers.accept?.includes('text/html')) return res.writeHead(200, { 'Content-Type': 'text/html' }).end(PAGE);

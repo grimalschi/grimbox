@@ -601,9 +601,11 @@ a function or an agent. What else is use of an agent is said in HA-8.
      which it waits for an answer, and those with something new that nobody has seen. A
      chat can be renamed, searched for by its title, forked and deleted, with the files
      attached in it. The page opens with the chat used last.
-  2. Answers appear while they are written, with Markdown shown as it is meant. What Claude
-     did in between is one line, such as “Ran 3 commands, read 2 files”, which can be
-     opened down to each command and its output. What Claude asks is a form with its
+  2. Answers appear while they are written, with Markdown shown as it is meant. What
+     Claude did in between is one line, such as “Ran 3 commands, read 2 files”, which can
+     be opened down to each command and its output. The step that goes on is open by
+     itself: the last lines of a thought, of a command or of the file that Claude is
+     writing. It closes when the next one begins. What Claude asks is a form with its
      choices, and an answer in one's own words is possible.
   3. A fork is a new chat that has everything said up to an answer and goes on from there;
      the first chat stays as it is. What a person said can be said differently in the same
@@ -824,6 +826,11 @@ a function or an agent. What else is use of an agent is said in HA-8.
 - **DEP-7 Updates.** A newer version of the hub that starts on the data of an older one
   brings that data up to date by itself and loses nothing of it. A hub does not start on
   data written by a newer version than itself: it says so and ends.
+- **DEP-8 Small on the way.** The hub sends the files of its web interface compressed to
+  whoever accepts that, and compresses what the interface of an agent answers, if it is
+  text of some length and not compressed already. Some browsers keep nothing of a page
+  that is kept apart as the interface of an agent is (HA-7), so all of it travels each
+  time it is opened.
 
 ## 20. Acceptance scenarios
 

@@ -37,6 +37,11 @@ export function useOp<T = any>(name: string, input?: unknown, options: { every?:
   return { data, error: data === undefined || error?.status === 404 ? error : null };
 }
 
+// Asks for what an operation returns before anything shows it.
+export function prefetchOp(name: string, input: unknown): void {
+  void queryClient.prefetchQuery({ queryKey: [name, input], queryFn: () => op(name, input) });
+}
+
 // Runs an operation that changes something: says how it went, and has everything shown read again.
 export async function run<T = any>(name: string, input?: unknown, done?: string): Promise<T | undefined> {
   try {

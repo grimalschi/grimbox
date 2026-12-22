@@ -100,6 +100,15 @@ test('A-22: a person works with an agent through its messenger', async (t) => {
     await atRest();
   });
 
+  await step('what goes on is seen while it does', async () => {
+    const now = page.locator('.now');
+    await say(`replies: ${JSON.stringify([[{ type: 'tool_use', name: 'Bash', input: { command: 'sleep 2; echo counted', description: 'Count the letters' } }], [{ type: 'text', text: 'There are nine.' }]])}`);
+    await now.getByText('sleep 2; echo counted').waitFor();
+    assert.equal(await page.locator('.steps').last().getAttribute('open'), null, 'the list of the steps is closed all the same');
+    await answered('There are nine.');
+    assert.equal(await now.count(), 0);
+  });
+
   await step('a question is answered with a choice', async () => {
     await say(`replies: ${JSON.stringify([
       [{ type: 'tool_use', name: 'AskUserQuestion', input: { questions: [{ question: 'Which month?', header: 'Month', multiSelect: false, options: [{ label: 'December', description: 'The last one' }, { label: 'November', description: 'The one before' }] }] } }],
@@ -116,8 +125,14 @@ test('A-22: a person works with an agent through its messenger', async (t) => {
     await say('both, and compare them');
     await page.locator('dl').getByText('Nothing chosen').waitFor();
     await atRest();
+    // A page that is loaded gets the chat at once, and not again when its connection is there.
+    const heard: string[] = [];
+    page.once('websocket', (socket) => socket.on('framereceived', ({ payload }) => heard.push(String(payload))));
     await page.reload();
     await page.locator('.said').getByText('both, and compare them', { exact: true }).waitFor();
+    await waitFor('the connection to be there', () => heard.some((text) => text.startsWith('{"chats"')));
+    await page.waitForTimeout(500);
+    assert.deepEqual(heard.filter((text) => text.startsWith('{"chat"')), []);
   });
 
   await step('an attached file reaches Claude', async () => {

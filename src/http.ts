@@ -1,5 +1,7 @@
 // Small pieces every HTTP route of the hub uses.
 import type http from 'node:http';
+import type { Transform } from 'node:stream';
+import zlib from 'node:zlib';
 
 // A request the hub answers with this status and message instead of serving it.
 export class HttpError extends Error {
@@ -35,6 +37,22 @@ export async function readJson(req: http.IncomingMessage, limit: number): Promis
 // The body as the fields of an HTML form, which is also how OAuth sends a token request.
 export async function readForm(req: http.IncomingMessage): Promise<Record<string, string>> {
   return Object.fromEntries(new URLSearchParams(await readText(req, SMALL_BODY)));
+}
+
+// What a page is made of is sent compressed (DEP-8): a proxy in front of the hub may not do it.
+const COMPRESSIBLE = /^(?:text\/(?!event-stream)|application\/(?:javascript|json|manifest\+json|wasm)|image\/svg)/;
+export const accepted = (req: http.IncomingMessage) => /\bgzip\b/.test(String(req.headers['accept-encoding']));
+
+// Changes the headers of an answer to those of the compressed answer and returns what compresses it,
+// or nothing if it is to be sent as it is: it is short, a part, compressed already or of another kind.
+export function compressing(req: http.IncomingMessage, status: number, headers: http.OutgoingHttpHeaders): Transform | undefined {
+  if (!COMPRESSIBLE.test(String(headers['content-type'])) || headers['content-encoding']) return undefined;
+  headers.vary = [headers.vary ?? [], 'Accept-Encoding'].flat().join(', ');
+  if (!accepted(req) || req.method !== 'GET' || status !== 200 || !(Number(headers['content-length']) > 1000)) return undefined;
+  delete headers['content-length'];
+  delete headers['accept-ranges'];
+  headers['content-encoding'] = 'gzip';
+  return zlib.createGzip();
 }
 
 export function sendJson(res: http.ServerResponse, status: number, body: unknown): void {

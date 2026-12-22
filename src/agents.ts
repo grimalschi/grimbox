@@ -342,7 +342,7 @@ export async function handleAgentRequest(req: http.IncomingMessage, res: http.Se
     if (state === 'failed') return say(502, 'The agent could not be started', `<p>Correct it in its settings, or repair it in the terminal there.</p><pre class="code">${esc(getAgent(agentId)?.error)}</pre>`, false);
   }
   try {
-    await agentRunners.of(agentId).use((address) => pipe(req, res, address, rest, headersFor(req, agentId, key), answerHeaders));
+    await agentRunners.of(agentId).use((address) => pipe(req, res, address, rest, headersFor(req, agentId, key), answerHeaders, true));
   } catch (e: any) {
     if (res.headersSent) { res.destroy(); return; }
     if (forPerson) return say(502, 'The interface does not answer', '<p class="muted">The agent may be restarting it. If this stays, the agent can be repaired in the terminal in its settings.</p>');

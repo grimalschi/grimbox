@@ -37,6 +37,9 @@ const built = await Bun.build({
   entrypoints: [path.join(import.meta.dir, 'page/index.html')],
   define: { 'process.env.NODE_ENV': '"production"' },
   minify: { whitespace: true, syntax: true },
+  // Otherwise every font would be written into the styles. So the browser loads those it needs.
+  external: ['*.woff2'],
+  splitting: true,
   publicPath: './',
 });
 const PAGE = new Map(built.outputs.map((file) => [path.basename(file.path), file]));
@@ -81,7 +84,9 @@ const offers = () => ({ model: memory.model ?? '', effort: memory.effort ?? '', 
 type PageData = { chat?: string; turn?: number; isHidden?: boolean };
 type Page = ServerWebSocket<PageData>;
 const pages = new Set<Page>();
-const send = (page: Page, message: object) => page.send(JSON.stringify(message));
+// What is long is compressed on the way, a whole chat above all.
+const sendText = (page: Page, text: string) => page.send(text, text.length > 1000);
+const send = (page: Page, message: object) => sendText(page, JSON.stringify(message));
 const sendAll = (message: object) => { for (const page of pages) send(page, message); };
 const viewers = (id: string) => [...pages].filter((page) => page.data.chat === id);
 
@@ -247,9 +252,12 @@ async function started(id: string): Promise<Chat> {
 }
 
 type Shown = Pick<Chat, 'id' | 'items' | 'state' | 'since' | 'doing' | 'tasks'>;
-function show(page: Page, { id, items, state, since, doing, tasks }: Shown): void {
-  send(page, { chat: { id, items: [...items.values()], state, since, doing, tasks }, turn: page.data.turn });
-}
+const asShown = ({ id, items, state, since, doing, tasks }: Shown) => ({ id, items: [...items.values()], state, since, doing, tasks });
+const show = (page: Page, chat: Shown) => send(page, { chat: asShown(chat), turn: page.data.turn });
+// A chat as it is now, going on or only saved.
+const found = async (id: string): Promise<Shown> => live.get(id) ?? { id, items: await saved(id), state: 'idle', since: 0, doing: '', tasks: [] };
+// By this it is recognised whether a page shows it as it is.
+const markOf = (chat: Shown) => Bun.hash(JSON.stringify(asShown(chat))).toString(36);
 
 // Makes a page show a chat, or nothing.
 function turn(page: Page, id?: string): void {
@@ -262,10 +270,10 @@ function turn(page: Page, id?: string): void {
   if (!page.data.isHidden) markSeen(id, true);
 }
 
-async function open(page: Page, id: string): Promise<void> {
+async function open(page: Page, id: string, known?: string): Promise<void> {
   turn(page, id);
-  const chat = live.get(id) ?? { id, items: await saved(id), state: 'idle' as const, since: 0, doing: '', tasks: [] };
-  if (page.data.chat === id) show(page, chat);
+  const chat = await found(id);
+  if (page.data.chat === id && !(known && known === markOf(chat))) show(page, chat);
 }
 
 async function say(page: Page, said: { id: string; text: string }, id: string): Promise<void> {
@@ -323,13 +331,25 @@ async function list(): Promise<{ id: string; title: string }[]> {
   }));
 }
 
+// The chat with this identifier, or the last one.
+const chosen = async (asked: string) => (/^[\da-f-]{36}$/.test(asked) ? asked : latest ?? (await list())[0]?.id);
+
+// What a page begins with. It asks for this at once, while its connection is still being made, which
+// takes several trips to the server and back. Over the connection it gets what has changed since.
+async function beginning(asked: string): Promise<object> {
+  const id = await chosen(asked);
+  const chat = id ? await found(id) : undefined;
+  const messages = [{ version: VERSION, offers: offers(), signIn: signIn.step }, { chats: await list() }, chat ? { chat: asShown(chat), turn: 0 } : { none: true }];
+  return { messages, known: chat && markOf(chat) };
+}
+
 // Sends the list to every page if it has changed.
 let sent = '';
 async function sendList(): Promise<void> {
   const text = JSON.stringify({ chats: await list() });
   if (text === sent) return;
   sent = text;
-  for (const page of pages) page.send(text);
+  for (const page of pages) sendText(page, text);
 }
 
 // Looks at the list within the given time, and once more when nothing has happened for a while:
@@ -393,7 +413,10 @@ const server = Bun.serve<PageData>({
 
     const name = pathname.slice(1) || 'index.html';
     const part = PAGE.get(name);
+    const font = /^files\/((inter|jetbrains-mono)-[\w-]+\.woff2)$/.exec(name);
+    if (font) return new Response(Bun.file(path.join(import.meta.dir, 'node_modules/@fontsource-variable', font[2], name)));
     if (part) return new Response(part, { headers: { 'Cache-Control': name === 'index.html' ? 'no-cache' : 'max-age=31536000, immutable' } });
+    if (name === 'beginning') return Response.json(await beginning(searchParams.get('chat') ?? ''));
     if (name === 'chats' && server.upgrade(req, { data: {} })) return;
     // The hub asks this before it puts the agent to sleep, and to show how many chats hold something new.
     if (name === 'ping') return Response.json({ status: [...live.values()].some((chat) => chat.isAtWork) ? 'HealthyBusy' : 'Healthy', unread: memory.unseen?.length ?? 0 });
@@ -419,6 +442,7 @@ const server = Bun.serve<PageData>({
     // A connection on which nothing is said is kept open with pings, which proxies want to see.
     idleTimeout: 30,
     maxPayloadLength: 64 * 1024 * 1024,
+    perMessageDeflate: true,
     async open(page) {
       pages.add(page);
       send(page, { version: VERSION, offers: offers(), signIn: signIn.step });
@@ -437,9 +461,8 @@ const server = Bun.serve<PageData>({
         // The page wants to know whether the connection still stands.
         if (order.ping) send(page, { pong: true });
         if (order.open) {
-          // The chat with this identifier, or the last one.
-          const id = /^[\da-f-]{36}$/.test(order.open) ? order.open : latest ?? (await list())[0]?.id;
-          return id ? await open(page, id) : void send(page, { none: true });
+          const id = await chosen(order.open);
+          return id ? await open(page, id, order.known) : void send(page, { none: true });
         }
         if (order.blank) turn(page);
         // Somebody begins to write: the chat is started now, so that the answer comes sooner.
