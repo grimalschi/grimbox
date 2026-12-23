@@ -608,10 +608,11 @@ a function or an agent. What else is use of an agent is said in HA-8.
      attached in it. The page opens with the chat used last.
   2. Answers appear while they are written, with Markdown shown as it is meant. What
      Claude did in between is one line, such as “Ran 3 commands, read 2 files”, which can
-     be opened down to each command and its output. The step that goes on is open by
-     itself: the last lines of a thought, of a command or of the file that Claude is
-     writing. It closes when the next one begins. What Claude asks is a form with its
-     choices, and an answer in one's own words is possible.
+     be opened down to each command and its output. While it goes on, the line counts the
+     steps, as Claude Code does in a console: “Thinking for 2 s, running 3 commands”.
+     Under it stands what is being done at the moment: the end of a thought, the command,
+     the file, or what a tool was given. What Claude asks is a form with its choices, and
+     an answer in one's own words is possible.
   3. A fork is a new chat that has everything said up to an answer and goes on from there;
      the first chat stays as it is. What a person said can be said differently in the same
      way.

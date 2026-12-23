@@ -45,7 +45,7 @@ export const shortInput = (input: Record<string, any> = {}) =>
   Object.fromEntries(Object.entries(input).map(([key, value]) => [key, typeof value === 'string' ? short(value) : value]));
 
 // What can be read already of the JSON in which Claude writes what a tool is to be given. Of a long
-// text in it the beginning and the end are enough to see what goes on.
+// text in it the beginning and the end are enough to see what goes on, and how many lines are between.
 export function readable(json: string): Record<string, any> | undefined {
   let [isText, rest] = [false, ''];
   for (let i = 0; i < json.length; i++) {
@@ -56,7 +56,7 @@ export function readable(json: string): Record<string, any> | undefined {
     else if (c === '{' || c === '[') rest = (c === '{' ? '}' : ']') + rest;
     else if (c === '}' || c === ']') rest = rest.slice(1);
   }
-  const middle = (text: string) => (text.length > 2000 ? `${text.slice(0, 200)}\n…\n${text.slice(-1500)}` : text);
+  const middle = (text: string) => (text.length > 2000 ? `${text.slice(0, 200)}\n… ${text.slice(200, -1500).split('\n').length - 2} lines …\n${text.slice(-1500)}` : text);
   try { return JSON.parse(json + (isText ? '"' : '') + rest, (_, value) => (typeof value === 'string' ? middle(value) : value)); } catch { return undefined; }
 }
 

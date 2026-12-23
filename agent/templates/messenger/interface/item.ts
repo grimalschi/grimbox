@@ -16,6 +16,8 @@ export type Item = {
   bad?: boolean;
   // Claude Code is not signed in to Claude, which is why there is no answer.
   signIn?: boolean;
+  // Of a thought: how long it took.
+  seconds?: number;
   // Of a tool: what it was given, what it returned, and whether it has ended.
   name?: string;
   input?: Record<string, any>;

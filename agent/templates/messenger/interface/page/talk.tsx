@@ -11,41 +11,62 @@ const nameOf = (file: string) => file.split('/').at(-1)!;
 
 // ---------- what Claude did ----------
 
-const near = (file = '') => String(file).replace(/^\/workspace\//, '').replace(/^\/home\/agent\//, '~/');
+const near = (file = '') => String(file).replace(/^\/workspace(\/|$)/, '').replace(/^\/home\/agent\//, '~/');
 const host = (address = '') => { try { return new URL(address).host; } catch { return address; } };
-// Each tool: its icon, what is seen of one use of it, and how several uses are counted.
-const TOOLS: Record<string, [IconName, (input: Record<string, any>) => string, string?]> = {
-  Bash: ['terminal', (i) => i.description ?? i.command, 'ran $ command'],
-  Read: ['file', (i) => `Read ${near(i.file_path)}`, 'read $ file'],
-  Write: ['pencil', (i) => `Wrote ${near(i.file_path)}`, 'wrote $ file'],
-  Edit: ['pencil', (i) => `Changed ${near(i.file_path)}`, 'changed $ file'],
-  NotebookEdit: ['pencil', (i) => `Changed ${near(i.notebook_path)}`, 'changed $ file'],
-  Glob: ['search', (i) => `Looked for files: ${i.pattern}`, 'searched $ time'],
-  Grep: ['search', (i) => `Searched for ${i.pattern}`, 'searched $ time'],
-  WebFetch: ['web', (i) => `Opened ${host(i.url)}`, 'opened $ page'],
-  WebSearch: ['web', (i) => `Searched the web for ${i.query}`, 'searched the web $ time'],
-  Agent: ['helper', (i) => i.description, 'used $ helper'],
-  Task: ['helper', (i) => i.description, 'used $ helper'],
-  Skill: ['skill', (i) => `Used the skill ${i.skill}`, 'used $ skill'],
-  ToolSearch: ['search', () => 'Looked for a tool', 'looked for $ tool'],
-  TodoWrite: ['plan', () => 'Planned the steps', 'planned the steps $ time'],
+const quoted = (text = '') => `“${text}”`;
+// What is in what a tool was given, without the names of its parts.
+const values = (value: unknown): string[] => (value && typeof value === 'object' ? Object.values(value).flatMap(values) : value === undefined || value === '' ? [] : [String(value)]);
+const plain = (name: string) => name.replaceAll('_', ' ');
+// How many lines a text has; of one that is still being written a part was left out.
+const linesOf = (text = '') => {
+  const n = text.split('\n').length + Number(/\n… (-?\d+) lines …\n/.exec(text)?.[1] ?? 0) - (/\n… -?\d+ lines …\n/.test(text) ? 1 : 0);
+  return n > 1 ? `, ${n} lines` : '';
 };
-function about({ kind, name = '', input = {} }: Item): [IconName, string, string] {
-  if (kind === 'thinking') return ['thought', 'Thought', ''];
-  const [icon, text, counted] = TOOLS[name] ?? ['tool', () => name.replace(/^mcp__/, '').replaceAll('__', ': ').replaceAll('_', ' ')];
-  return [icon, String(text(input) ?? name).split('\n')[0], counted ?? 'used $ tool'];
+
+// Each tool: its icon, one use of it in the list of the steps, what is seen of it while it goes on,
+// and how its uses are counted then and afterwards.
+type Tool = [icon: IconName, one: (input: Record<string, any>) => string, now: (input: Record<string, any>) => string, doing: string, done: string];
+const TOOLS: Record<string, Tool> = {
+  Bash: ['terminal', (i) => i.description ?? i.command, (i) => `$ ${i.command ?? ''}`, 'running $ command', 'ran $ command'],
+  Read: ['file', (i) => `Read ${near(i.file_path)}`, (i) => near(i.file_path), 'reading $ file', 'read $ file'],
+  Write: ['pencil', (i) => `Wrote ${near(i.file_path)}`, (i) => near(i.file_path) + linesOf(i.content), 'writing $ file', 'wrote $ file'],
+  Edit: ['pencil', (i) => `Changed ${near(i.file_path)}`, (i) => near(i.file_path) + linesOf(i.new_string), 'changing $ file', 'changed $ file'],
+  NotebookEdit: ['pencil', (i) => `Changed ${near(i.notebook_path)}`, (i) => near(i.notebook_path), 'changing $ file', 'changed $ file'],
+  Glob: ['search', (i) => `Looked for files: ${i.pattern}`, (i) => quoted(i.pattern), 'searching $ time', 'searched $ time'],
+  Grep: ['search', (i) => `Searched for ${i.pattern}`, (i) => quoted(i.pattern), 'searching $ time', 'searched $ time'],
+  WebFetch: ['web', (i) => `Opened ${host(i.url)}`, (i) => i.url ?? '', 'opening $ page', 'opened $ page'],
+  WebSearch: ['web', (i) => `Searched the web for ${i.query}`, (i) => quoted(i.query), 'searching the web $ time', 'searched the web $ time'],
+  Agent: ['helper', (i) => i.description, (i) => i.description ?? '', 'using $ helper', 'used $ helper'],
+  Task: ['helper', (i) => i.description, (i) => i.description ?? '', 'using $ helper', 'used $ helper'],
+  Skill: ['skill', (i) => `Used the skill ${i.skill}`, (i) => i.skill ?? '', 'using $ skill', 'used $ skill'],
+  ToolSearch: ['search', () => 'Looked for a tool', () => '', '', ''],
+  TodoWrite: ['plan', () => 'Planned the steps', (i) => i.todos?.find((todo: any) => todo.status === 'in_progress')?.content ?? '', 'planning', 'planned'],
+};
+function toolOf(name = ''): Tool {
+  const [, server, tool] = /^mcp__(.+?)__(.+)$/.exec(name) ?? [];
+  if (!server) return TOOLS[name] ?? ['tool', () => plain(name), (i) => values(i).join(' · '), 'using $ tool', 'used $ tool'];
+  return ['tool', () => `${plain(tool)} (${server})`, (i) => [plain(tool), ...values(i)].join(' · '), `calling ${server} $ time`, `called ${server} $ time`];
 }
+const labelOf = ({ kind, name, input = {}, seconds }: Item) => (kind === 'thinking' ? `Thought${lasted(seconds)}` : String(toolOf(name)[1](input) ?? name).split('\n')[0]);
+const iconOf = ({ kind, name }: Item): IconName => (kind === 'thinking' ? 'thought' : toolOf(name)[0]);
 
-// The same while it goes on: “Reading notes.md”.
-const NOW: Record<string, string> = { Read: 'Reading', Wrote: 'Writing', Changed: 'Changing', Looked: 'Looking', Searched: 'Searching', Opened: 'Opening', Used: 'Using', Planned: 'Planning', Thought: 'Thinking' };
-const aboutNow = (step: Item) => (step.name === 'Bash' || step.done ? about(step)[1] : about(step)[1].replace(/^\w+/, (word) => NOW[word] ?? word));
+export const span = (seconds: number) => (seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`);
+const lasted = (seconds = 0) => (seconds ? ` for ${span(seconds)}` : '');
 
-// What several steps were, in a few words: “Ran 3 commands, read 2 files”.
-function summary(steps: Item[]): string {
+// What several steps are, or were, in a few words, in the order in which they began: “Thinking for
+// 2 s, running 3 commands”. A single command says itself what it does.
+function summary(steps: Item[], isNow: boolean): string {
   const counts = new Map<string, number>();
-  for (const step of steps) if (step.kind === 'tool') counts.set(about(step)[2], (counts.get(about(step)[2]) ?? 0) + 1);
-  const text = [...counts].map(([words, n]) => words.replace('$ time', n === 1 ? '' : `${n} times`).replace('$', String(n)).trim() + (n > 1 && !words.endsWith('time') ? 's' : '')).join(', ');
-  return text ? text[0].toUpperCase() + text.slice(1) : 'Thought';
+  const tools = steps.filter((step) => step.kind === 'tool' && step.name !== 'ToolSearch');
+  if (tools.length === 1 && tools[0].name === 'Bash' && tools[0].input?.description) return labelOf(tools[0]);
+  for (const step of steps) {
+    if (step.name === 'ToolSearch') continue;
+    const words = step.kind === 'thinking' ? '' : toolOf(step.name)[isNow ? 3 : 4];
+    counts.set(words, (counts.get(words) ?? 0) + (step.kind === 'thinking' ? step.seconds ?? 0 : 1));
+  }
+  const text = [...counts].map(([words, n]) => (!words ? `${isNow ? 'thinking' : 'thought'}${lasted(n)}`
+    : words.endsWith('$ time') ? words.replace('$ time', n === 1 ? '' : `${n} times`).trim() : words.replace('$', String(n)) + (n > 1 && words.includes('$') ? 's' : ''))).join(', ');
+  return text ? text[0].toUpperCase() + text.slice(1) : isNow ? 'Looking for a tool' : 'Looked for a tool';
 }
 
 const lines = (sign: string, text = '') => text.split('\n').map((line, i) => <span key={sign + i} className={sign === '+' ? 'plus' : 'minus'}>{`${sign} ${line}\n`}</span>);
@@ -63,7 +84,7 @@ function Details({ step, items, onFile }: { step: Item; items: Items; onFile: On
         : name === 'Write' ? <pre>{input.content}</pre>
         : name === 'TodoWrite' ? <pre>{input.todos?.map((todo: any) => `${{ completed: '✓', in_progress: '→' }[todo.status as string] ?? '·'} ${todo.content}`).join('\n')}</pre>
         : isHelper ? <Text text={input.prompt ?? ''} />
-        : name !== 'Read' && Object.keys(input).length > 0 && <pre>{JSON.stringify(input, null, 2).replaceAll('\\n', '\n')}</pre>}
+        : name !== 'Read' && Object.keys(input).length > 0 && <pre>{Object.entries(input).map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}`).join('\n')}</pre>}
       {inner.map((item) => (item.kind === 'text' ? <Text key={item.id} text={item.text!} files={item.files} onFile={onFile} /> : <Step key={item.id} step={item} items={items} onFile={onFile} />))}
       {pictures?.map((picture, i) => <img key={i} src={picture} alt="" />)}
       {result && (bad || !['Edit', 'Write', 'TodoWrite'].includes(name!)) && (isHelper && !bad ? <Text text={result} /> : <pre className={bad ? 'bad' : undefined}>{result}</pre>)}
@@ -73,42 +94,42 @@ function Details({ step, items, onFile }: { step: Item; items: Items; onFile: On
 
 function Step({ step, items, onFile }: { step: Item; items: Items; onFile: OnFile }) {
   const [isOpen, setOpen] = useState(false);
-  const [icon, text] = about(step);
   return (
     <details className={`step${step.bad ? ' failed' : ''}`} onToggle={(e) => { if (e.target === e.currentTarget) setOpen(e.currentTarget.open); }}>
-      <summary><Icon name={icon} /><span>{text}</span>{step.kind === 'tool' && !step.done && !step.asks && <i className="working" />}</summary>
+      <summary><Icon name={iconOf(step)} /><span className={step.kind === 'tool' && !step.done && !step.asks ? 'live' : undefined}>{labelOf(step)}</span></summary>
       {isOpen && <div className="inside"><Details step={step} items={items} onFile={onFile} /></div>}
     </details>
   );
 }
 
-// The step that goes on, open: the end of it, where something happens. It does not get lower from
-// one step to the next, so that the text above stays where it is.
-function Now({ step, items, onFile }: { step: Item; items: Items; onFile: OnFile }) {
-  const box = useRef<HTMLDivElement>(null);
-  const [height, setHeight] = useState(0);
-  const [isLong, setLong] = useState(false);
-  useLayoutEffect(() => {
-    const { scrollHeight, clientHeight, offsetHeight } = box.current!;
-    box.current!.scrollTop = scrollHeight;
-    setHeight((height) => Math.max(height, offsetHeight));
-    setLong(scrollHeight > clientHeight);
-  }, [step, items]);
-  return <div ref={box} className={`now${isLong ? ' long' : ''}`} aria-live="off" style={{ minHeight: height }}><Details step={step} items={items} onFile={onFile} /></div>;
+// What is seen of the step that goes on: the end of a thought, or what a tool is doing.
+function hint(step: Item, items: Items): string {
+  if (step.kind === 'thinking') return step.text ?? '';
+  // A helper is seen by what it does itself.
+  const inner = [...items.values()].findLast((item) => item.parent === step.id && item.kind === 'tool');
+  return inner ? `${labelOf(step)} · ${hint(inner, items)}` : toolOf(step.name)[2](step.input ?? {});
 }
 
-// Several steps in a row are one line, which tells what goes on or what was done.
+// Several steps in a row are one line, which tells what goes on or what was done. While they go on
+// it counts them, and under it stands what is being done at the moment.
 function Steps({ steps, items, onFile, isLast }: { steps: Item[]; items: Items; onFile: OnFile; isLast: boolean }) {
-  if (steps.length === 1 && !isLast) return <Step step={steps[0]} items={items} onFile={onFile} />;
   const now = steps.findLast((step) => step.kind === 'tool' && !step.done) ?? steps.at(-1)!;
-  const icon = isLast ? about(now)[0] : steps.some((s) => s.bad) ? 'alert' : about(steps.find((s) => s.kind === 'tool') ?? steps[0])[0];
+  // The seconds are counted from when it was first seen.
+  const since = useRef({ id: '', at: 0 });
+  if (since.current.id !== now.id) since.current = { id: now.id, at: Date.now() };
+  if (steps.length === 1 && !isLast) return <Step step={steps[0]} items={items} onFile={onFile} />;
+  const seconds = Math.round((Date.now() - since.current.at) / 1000);
+  const seen = isLast && hint(now, items).trim();
   return (
     <div>
       <details className="steps">
-        <summary><Icon name={icon} /><span>{isLast ? aboutNow(now) : summary(steps)}</span>{isLast && <i className="working" />}</summary>
+        <summary>
+          <Icon name={isLast ? iconOf(now) : steps.some((s) => s.bad) ? 'alert' : iconOf(steps.find((s) => s.kind === 'tool' && s.name !== 'ToolSearch') ?? steps[0])} />
+          <span className={isLast ? 'live' : undefined}>{summary(steps, isLast)}{isLast && seconds > 1 && ` · ${span(seconds)}`}</span>
+        </summary>
         <div className="inside">{steps.map((step) => <Step key={step.id} step={step} items={items} onFile={onFile} />)}</div>
       </details>
-      {isLast && <Now step={now} items={items} onFile={onFile} />}
+      {seen && <div className={`now${now.kind === 'thinking' ? ' thought' : ''}`} aria-live="off"><p>{seen}</p></div>}
     </div>
   );
 }
@@ -155,7 +176,7 @@ function Question({ item }: { item: Item }) {
   }
   return (
     <div className="card asks">
-      {name === 'ExitPlanMode' ? <Text text={input.plan ?? ''} /> : <><b>{about(item)[1]}</b><pre>{JSON.stringify(input, null, 2)}</pre></>}
+      {name === 'ExitPlanMode' ? <Text text={input.plan ?? ''} /> : <><b>{labelOf(item)}</b><pre>{JSON.stringify(input, null, 2)}</pre></>}
       <div className="buttons"><button type="button" className="main" disabled={isSent} onClick={() => send({})}>{name === 'ExitPlanMode' ? 'Do it' : 'Allow'}</button><button type="button" disabled={isSent} onClick={() => send({ no: '' })}>Decline</button></div>
     </div>
   );
@@ -216,6 +237,13 @@ export function Talk({ chat, onFile }: { chat: Chat; onFile: OnFile }) {
     const last = parts.at(-1);
     if (!isStep(item)) parts.push(item); else if (Array.isArray(last)) last.push(item); else parts.push([item]);
   }
+  // Once a second, for the seconds that are shown.
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (state !== 'working') return;
+    const timer = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(timer);
+  }, [state]);
   const box = useRef<HTMLElement>(null);
   // The end stays in view as long as it is.
   const isPinned = useRef(true);
@@ -261,13 +289,7 @@ export function Talk({ chat, onFile }: { chat: Chat; onFile: OnFile }) {
 
 // That it works, and for how long already.
 function Work({ chat: { state, since, doing, tasks } }: { chat: Chat }) {
-  const [, tick] = useState(0);
-  useEffect(() => {
-    if (state !== 'working') return;
-    const timer = setInterval(() => tick((n) => n + 1), 1000);
-    return () => clearInterval(timer);
-  }, [state]);
   if (state === 'idle') return tasks.length > 0 ? <p className="work"><i className="working" />In the background: {tasks.join(', ')}</p> : null;
   const seconds = Math.max(0, Math.round((Date.now() - since) / 1000));
-  return <p className="work" role="status"><i className={state} />{state === 'asking' ? 'Waits for your answer' : `${doing || 'Working'} · ${seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`}`}</p>;
+  return <p className="work" role="status"><i className={state} />{state === 'asking' ? 'Waits for your answer' : `${doing || 'Working'} · ${span(seconds)}`}</p>;
 }

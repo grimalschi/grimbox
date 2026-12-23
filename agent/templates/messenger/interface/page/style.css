@@ -154,16 +154,20 @@ summary:hover { background: var(--soft); }
 summary svg { width: 14px; color: var(--faint); }
 summary span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .step.failed > summary svg { color: var(--bad); }
-.inside, .now { display: grid; gap: 2px; margin: 2px 0 4px 7px; padding-left: 12px; border-left: 1px solid var(--line); }
-.step > .inside, .now { gap: 7px; margin-bottom: 8px; }
-.inside > *, .now > * { min-width: 0; }
-.inside .text, .now .text { color: var(--dim); font-size: 13.5px; }
-.inside img, .now img { max-width: 100%; border-radius: 6px; }
-.inside > pre, .now > pre, .card pre { max-height: 340px; margin: 0; padding: 8px 11px; overflow: auto; border-radius: 6px; background: var(--side); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-/* The step that goes on: its last lines, the first of them fading. */
-.now { align-content: start; max-height: 134px; overflow: hidden; font-size: 13px; line-height: 1.45; }
-.now.long { mask-image: linear-gradient(transparent, #000 36px); }
-.now > pre { max-height: none; overflow: hidden; }
+.inside { display: grid; gap: 2px; margin: 2px 0 4px 7px; padding-left: 12px; border-left: 1px solid var(--line); }
+.step > .inside { gap: 7px; margin-bottom: 8px; }
+.inside > * { min-width: 0; }
+.inside .text { color: var(--dim); font-size: 13.5px; }
+.inside img { max-width: 100%; border-radius: 6px; }
+.inside > pre, .card pre { max-height: 340px; margin: 0; padding: 8px 11px; overflow: auto; border-radius: 6px; background: var(--side); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* What goes on: a line over which light runs, and under it what is being done at the moment. */
+.live { background: linear-gradient(90deg, var(--dim) 40%, #cfceca 50%, var(--dim) 60%) 100% 0 / 250% 100%; background-clip: text; color: transparent; animation: light 2s linear infinite; }
+@keyframes light { to { background-position: -50% 0; } }
+@media (prefers-reduced-motion: reduce) { .live { animation: none; } }
+.now { position: relative; display: flex; flex-direction: column; justify-content: end; max-height: 78px; margin: 1px 0 0 23px; overflow: hidden; color: #8f8e8a; font: 12.5px/19.5px var(--mono); }
+.now p { flex-shrink: 0; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.now:not(.thought) p { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.now.thought { font: italic 13px/19.5px "Inter Variable", system-ui, sans-serif; }
 pre.bad { background: var(--bad-soft) !important; color: var(--bad); }
 .minus { display: block; background: var(--bad-soft); color: var(--bad); }
 .plus { display: block; background: var(--good-soft); color: var(--good); }

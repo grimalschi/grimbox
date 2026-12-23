@@ -160,6 +160,7 @@ let isTurn = false;
 let isStopped = false;
 // The words or thoughts that are coming in, and the message they are a part of.
 let coming: string | undefined;
+let since = 0;
 let message = '';
 // The tool that Claude is writing the input of, what it has written, and when that was told last.
 let writing: { id: string; json: string; at: number } | undefined;
@@ -171,6 +172,7 @@ function hearPart({ event, parent_tool_use_id }: any): void {
   if (event.type === 'content_block_start') {
     const { type, name, id } = event.content_block;
     coming = type === 'text' || type === 'thinking' ? `${message}:${event.index}` : undefined;
+    since = Date.now();
     if (coming) put({ id: coming, kind: type, text: '' });
     if (type === 'tool_use') put({ id, kind: 'tool', name, input: {} });
     writing = type === 'tool_use' ? { id, json: '', at: 0 } : undefined;
@@ -187,7 +189,9 @@ function hearPart({ event, parent_tool_use_id }: any): void {
   }
   if (event.type === 'content_block_stop') {
     writing = undefined;
-    if (coming && !items.get(coming)?.text) change({ drop: coming });
+    const part = coming ? items.get(coming) : undefined;
+    if (part && !part.text) change({ drop: part.id });
+    else if (part?.kind === 'thinking') put({ id: part.id, seconds: Math.max(1, Math.round((Date.now() - since) / 1000)) });
     coming = undefined;
   }
 }
