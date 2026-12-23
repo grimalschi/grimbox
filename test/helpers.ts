@@ -152,6 +152,13 @@ export async function startHub(name: string, opts: { port?: number; dataDir?: st
   return hub;
 }
 
+// Keeps the packages of an interface with its template, where the agents of the next run find them.
+export function keepPackages(folder: string, template: string): void {
+  const kept = path.join(ROOT, 'agent/templates', template, 'interface/node_modules');
+  fs.rmSync(kept, { recursive: true, force: true });
+  fs.cpSync(path.join(folder, 'interface/node_modules'), kept, { recursive: true, verbatimSymlinks: true });
+}
+
 export async function mcpClient(endpointUrl: string, key: string): Promise<Client> {
   const client = new Client({ name: 'test-agent', version: '1.0.0' });
   await client.connect(new StreamableHTTPClientTransport(new URL(endpointUrl), {

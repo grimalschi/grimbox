@@ -10,6 +10,7 @@ import type { Order, Start } from './chat';
 import { apply, type Change, type Item, type Items, type State } from './item';
 import { fileOf, FOLDER, itemsIn, MARK, saved, UPLOADS, whole, withFiles, withoutFiles } from './messages';
 import { SignIn } from './sign-in';
+import { begun, change, clock, NOTHING, saying, schedule, type Task, tasks, useZone, watch } from './tasks';
 
 // The hub gives the port to listen on, and a secret that its requests carry.
 const { PORT = '8080', GRIMBOX_SECRET, ...ENV } = process.env;
@@ -122,13 +123,13 @@ class Chat {
   private idleSince = Date.now();
 
   // Starts a chat, or takes over one that went on while the interface was restarted.
-  constructor(readonly id: string, isRunning = false) {
+  constructor(readonly id: string, isRunning = false, title?: string) {
     const socket = `${CHATS}/${id}`;
     if (!isRunning) {
-      const start: Start = { id, socket, fresh: !fileOf(id), model: memory.model, effort: memory.effort };
+      const start: Start = { id, socket, fresh: !fileOf(id), title, model: memory.model, effort: memory.effort };
       const log = fs.openSync(LOG, 'a');
       Bun.spawn(['bun', path.join(import.meta.dir, 'chat.ts'), JSON.stringify(start)], {
-        cwd: FOLDER, env: { ...ENV, INTERFACE_PORT: PORT, NODE_NO_WARNINGS: '1' }, stdio: ['ignore', 'ignore', log], detached: true,
+        cwd: FOLDER, env: { ...ENV, ...clock(), INTERFACE_PORT: PORT, CHAT_ID: id, NODE_NO_WARNINGS: '1' }, stdio: ['ignore', 'ignore', log], detached: true,
       }).unref();
       fs.closeSync(log);
     }
@@ -192,7 +193,8 @@ class Chat {
     apply(this.items, change);
     for (const page of viewers(this.id)) send(page, { id: this.id, ...change });
     if (change.state) {
-      if (change.state !== 'working' && this.state === 'working' && viewers(this.id).every((page) => page.data.isHidden)) markSeen(this.id, false);
+      const isTold = [...this.items.values()].findLast((item) => item.kind === 'text')?.text?.trim() !== NOTHING;
+      if (change.state !== 'working' && this.state === 'working' && isTold && viewers(this.id).every((page) => page.data.isHidden)) markSeen(this.id, false);
       if (change.state === 'idle' && this.state !== 'idle') this.idleSince = Date.now();
       Object.assign(this, change);
       this.rest();
@@ -239,11 +241,11 @@ const live = new Map<string, Chat>();
 let latest: string | undefined;
 
 // The chat with this identifier, going on. One that is about to end is started anew.
-async function started(id: string): Promise<Chat> {
+async function started(id: string, title?: string): Promise<Chat> {
   const old = live.get(id);
   if (old?.ending) await old.ended;
   if (!live.has(id)) {
-    const chat = new Chat(id);
+    const chat = new Chat(id, false, title);
     live.set(id, chat);
     // Until it tells what it knows, it is shown as it was saved.
     for (const item of (await saved(id)).values()) if (!chat.items.has(item.id)) apply(chat.items, { item });
@@ -326,8 +328,10 @@ async function list(): Promise<{ id: string; title: string }[]> {
     const first = [...chat.items.values()].find((item) => item.kind === 'user');
     if (first && !chats.some(({ id }) => id === chat.id)) chats.push({ id: chat.id, title: first.text!, at: memory.said?.[chat.id] ?? chat.since });
   }
+  // A chat in which only a task was done is found with the task.
+  const runs = new Set(tasks().flatMap((task) => task.runs));
   return chats.sort((a, b) => b.at - a.at).map((chat) => ({
-    ...chat, title: chat.title.split('\n')[0].slice(0, 100) || 'New chat', state: live.get(chat.id)?.state, unseen: memory.unseen?.includes(chat.id),
+    ...chat, isRun: (runs.has(chat.id) && !memory.said?.[chat.id]) || undefined, title: chat.title.split('\n')[0].slice(0, 100) || 'New chat', state: live.get(chat.id)?.state, unseen: memory.unseen?.includes(chat.id),
   }));
 }
 
@@ -339,8 +343,41 @@ const chosen = async (asked: string) => (/^[\da-f-]{36}$/.test(asked) ? asked : 
 async function beginning(asked: string): Promise<object> {
   const id = await chosen(asked);
   const chat = id ? await found(id) : undefined;
-  const messages = [{ version: VERSION, offers: offers(), signIn: signIn.step }, { chats: await list() }, chat ? { chat: asShown(chat), turn: 0 } : { none: true }];
+  const messages = [{ version: VERSION, offers: offers(), signIn: signIn.step }, { tasks: lasting() }, { chats: await list() }, chat ? { chat: asShown(chat), turn: 0 } : { none: true }];
   return { messages, known: chat && markOf(chat) };
+}
+
+// ---------- tasks ----------
+
+const lasting = () => tasks().map(({ text, ...task }) => task);
+
+// Does a task: in the chat that it names, or in a new one, which has the name of the task.
+function perform(task: Task): string | undefined {
+  if (live.get(task.runs[0])?.isAtWork) return undefined;
+  const isAsked = !!task.chat && !!fileOf(task.chat);
+  const id = isAsked ? task.chat! : crypto.randomUUID();
+  started(id, isAsked ? undefined : task.name).then((chat) => chat.order({ say: { id: crypto.randomUUID(), text: saying(task) } })).catch(failed);
+  return id;
+}
+
+let sentTasks = '';
+function sendTasks(): void {
+  const text = JSON.stringify({ tasks: lasting() });
+  if (text === sentTasks) return;
+  sentTasks = text;
+  for (const page of pages) sendText(page, text);
+}
+
+function changeTask(file: string, what: 'run' | 'pause' | 'resume' | 'remove'): void {
+  const task = tasks().find((task) => task.file === file);
+  if (what !== 'run') change(file, what);
+  else if (task) {
+    const chat = perform(task);
+    if (!chat) throw new Error(`“${task.name}” is being done already.`);
+    begun(task, chat);
+  }
+  sendTasks();
+  refresh(100);
 }
 
 // Sends the list to every page if it has changed.
@@ -419,7 +456,7 @@ const server = Bun.serve<PageData>({
     if (name === 'beginning') return Response.json(await beginning(searchParams.get('chat') ?? ''));
     if (name === 'chats' && server.upgrade(req, { data: {} })) return;
     // The hub asks this before it puts the agent to sleep, and to show how many chats hold something new.
-    if (name === 'ping') return Response.json({ status: [...live.values()].some((chat) => chat.isAtWork) ? 'HealthyBusy' : 'Healthy', unread: memory.unseen?.length ?? 0 });
+    if (name === 'ping') return Response.json({ status: [...live.values()].some((chat) => chat.isAtWork) ? 'HealthyBusy' : 'Healthy', unread: memory.unseen?.length ?? 0, schedule: schedule() });
     // From a page in which something went wrong.
     if (name === 'failed' && req.method === 'POST') {
       failed(`In the page: ${await req.text()}`);
@@ -446,6 +483,7 @@ const server = Bun.serve<PageData>({
     async open(page) {
       pages.add(page);
       send(page, { version: VERSION, offers: offers(), signIn: signIn.step });
+      send(page, { tasks: lasting() });
       send(page, { chats: await list() });
     },
     async message(page, text) {
@@ -482,6 +520,9 @@ const server = Bun.serve<PageData>({
           for (const chat of live.values()) chat.order({ model, effort });
           sendAll({ offers: offers() });
         }
+        if (order.zone) useZone(order.zone);
+        if (order.task) changeTask(order.task, order.what);
+        if (order.zone || order.task) sendTasks();
         if (order.signIn) signIn.start();
         if (order.signIn === false) signIn.stop();
         if (order.code) signIn.enter(order.code);
@@ -497,6 +538,13 @@ const server = Bun.serve<PageData>({
   },
 });
 console.log(`The interface listens on port ${server.port}`);
+
+watch((task) => {
+  refresh(500);
+  return perform(task);
+}, failed);
+// What Claude writes into the folder of the tasks is shown soon after.
+setInterval(sendTasks, 3000);
 
 // The interface is restarted: the chats go on without it. What was just said has to reach them first.
 process.on('SIGHUP', async () => {

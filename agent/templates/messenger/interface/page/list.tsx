@@ -2,7 +2,7 @@
 import { useRef, useState } from 'react';
 import { Icon } from './icons';
 import { IconButton, Menu } from './parts';
-import { blank, fork, openChat, remove, rename, type Row, useKnown } from './state';
+import { blank, fork, openChat, remove, rename, type Row, showTasks, useKnown } from './state';
 
 const STATES = { working: 'Working', asking: 'Waits for your answer', idle: undefined };
 
@@ -46,10 +46,12 @@ export function Name({ chat, onDone }: { chat: Row; onDone: () => void }) {
 
 export function List({ onOpen, onHide }: { onOpen: () => void; onHide: () => void }) {
   const chats = useKnown((known) => known.chats);
-  const open = useKnown((known) => known.chat?.id);
+  const isTasks = useKnown((known) => known.isTasks);
+  const open = useKnown((known) => (known.isTasks ? undefined : known.chat?.id));
   const [sought, setSought] = useState<string>();
   const [renamed, setRenamed] = useState<string>();
-  const found = chats?.filter(({ title }) => title.toLowerCase().includes(sought?.trim().toLowerCase() ?? ''));
+  // One in which a task was done is here until it was seen; after that it is found with the task.
+  const found = chats?.filter(({ id, title, isRun, unseen, state = 'idle' }) => (sought?.trim() ? title.toLowerCase().includes(sought.trim().toLowerCase()) : !isRun || unseen || state !== 'idle' || id === open));
   let day: string | undefined;
   return (
     <aside>
@@ -78,6 +80,9 @@ export function List({ onOpen, onHide }: { onOpen: () => void; onHide: () => voi
         })}
         {found?.length === 0 && <li className="day">{sought ? 'Nothing is found' : 'No chats yet'}</li>}
       </ul>
+      <div className="bottom">
+        <button type="button" className="row" aria-current={isTasks || undefined} onClick={() => { showTasks(); onOpen(); }}><Icon name="clock" />Tasks</button>
+      </div>
     </aside>
   );
 }

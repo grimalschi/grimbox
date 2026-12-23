@@ -1,5 +1,5 @@
 // Operations on hosted agents (section 16).
-import { all, get, run, tx, getAgent, parseService, type Agent } from '../db.ts';
+import { all, get, run, tx, getAgent, parseAgent, type Agent } from '../db.ts';
 import { agentRunners, agentData, fillFolders, newAgentFiles, TEMPLATES } from '../agents.ts';
 import { removeBuiltImage } from '../containers.ts';
 import { operation, invalid, missing, conflict, files, id, text } from './registry.ts';
@@ -41,7 +41,7 @@ export function existingAgent(agentId: number): Agent {
   return agent;
 }
 
-const summary = (agent: Agent) => ({ id: agent.id, name: agent.name, state: agentRunners.state(agent.id), error: agent.error, unread: agent.unread });
+const summary = (agent: Agent) => ({ id: agent.id, name: agent.name, state: agentRunners.state(agent.id), error: agent.error, unread: agent.unread, schedule: agent.schedule });
 
 // HA-5: building the image can take minutes, so nobody waits here for the start. How it went is
 // what agent_get returns.
@@ -52,13 +52,13 @@ function start(agentId: number): void {
 
 operation({
   name: 'agent_list',
-  description: 'Lists the hosted agents, each with its state and the number of its chats that hold something nobody has seen, if its interface tells that. A hosted agent is a folder with everything that makes the agent, its interface included, and a container with Claude Code that works in it and sleeps until it is used.',
+  description: 'Lists the hosted agents, each with its state and the number of its chats that hold something nobody has seen and what it will do later, if its interface tells that. A hosted agent is a folder with everything that makes the agent, its interface included, and a container with Claude Code that works in it and sleeps until it is used.',
   input: {},
   run: async () => {
     // What is new in an agent only its interface knows.
     const running = all<{ id: number }>('SELECT id FROM agents').filter(({ id }) => agentRunners.state(id) === 'running');
     await Promise.all(running.map(({ id }) => agentRunners.of(id).look()));
-    return all('SELECT * FROM agents ORDER BY name COLLATE NOCASE').map((r) => summary(parseService<Agent>(r)));
+    return all('SELECT * FROM agents ORDER BY name COLLATE NOCASE').map((r) => summary(parseAgent(r)));
   },
 });
 

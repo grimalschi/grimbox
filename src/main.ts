@@ -13,7 +13,7 @@ import { handleApi } from './api.ts';
 import { isAdmin } from './auth.ts';
 import { handleEndpoint } from './endpoint.ts';
 import { handleFunctionRequest, functionRunners } from './functions.ts';
-import { handleAgentRequest, handleAgentUpgrade, handleFromAgent, agentAddress, agentNamed, agentsReachTheHubAt, agentRunners } from './agents.ts';
+import { handleAgentRequest, handleAgentUpgrade, handleFromAgent, agentAddress, agentNamed, agentsReachTheHubAt, agentRunners, startWaking, stopWaking } from './agents.ts';
 import * as oauthServer from './oauth-server.ts';
 import { oauthProvider, connectionForState, CALLBACK_PATH } from './oauth-client.ts';
 import { approvalForToken, cancelLeftovers, decide, stopTelling } from './approvals.ts';
@@ -27,7 +27,7 @@ import { HttpError, accepted, readJson, readForm, sendJson as json, sendHtml as 
 // The web interface as `npm run build` leaves it: one page, and files whose names change with their content.
 const webDir = path.join(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), 'web', 'dist');
 // The addresses of the web interface: for each of them a browser gets the page, which then shows the section.
-const SECTIONS = /^\/(?:(?:agents|manage|endpoints|connections|servers|functions|approvals|journal|settings)(?:\/.*)?)?$/;
+const SECTIONS = /^\/(?:(?:agents|schedule|manage|endpoints|connections|servers|functions|approvals|journal|settings)(?:\/.*)?)?$/;
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.svg': 'image/svg+xml',
@@ -222,6 +222,7 @@ server.on('error', (e: NodeJS.ErrnoException) => {
   process.exit(1);
 });
 server.listen(config.port, config.host, () => {
+  startWaking();
   console.log(`grimbox listening on ${config.host}:${config.port}, public address ${config.publicUrl}` +
     (removed ? ` (removed ${removed} container(s) left from an earlier run)` : ''));
 });
@@ -233,6 +234,7 @@ async function shutdown(): Promise<void> {
   stopping = true;
   console.log('grimbox stopping: stopping containers');
   stopTelling();
+  stopWaking();
   for (const s of [server, inside]) {
     s.close();
     s.closeAllConnections();

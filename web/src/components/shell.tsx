@@ -2,7 +2,7 @@
 // one the admin works with the agents and decides what they may do, on the other everything is managed.
 import { useState, type ComponentType } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
-import { Bot, Cable, Ellipsis, LogOut, RotateCw, ScrollText, Server, Settings, ShieldCheck, SlidersHorizontal, SquareFunction, Waypoints } from 'lucide-react';
+import { Bot, Cable, CalendarClock, Ellipsis, LogOut, RotateCw, ScrollText, Server, Settings, ShieldCheck, SlidersHorizontal, SquareFunction, Waypoints } from 'lucide-react';
 import { run, signOut, useOp } from '@/lib/api.ts';
 import { plural } from '@/lib/format.ts';
 import { cn } from '@/lib/utils.ts';
@@ -127,7 +127,7 @@ function Sections() {
 export function Shell() {
   const { pathname } = useLocation();
   const waiting = useOp<{ waiting: any[] }>('approval_list', { ended: false }, { every: 3000 }).data?.waiting ?? [];
-  const withAgents = /^\/(agents|approvals)/.test(pathname);
+  const withAgents = /^\/(agents|schedule|approvals)/.test(pathname);
   // This side opens where it was left; the side of the agents opens with the last one, see LastAgent.
   const [managed, setManaged] = useState('/manage/agents');
   if (!withAgents && managed !== pathname) setManaged(pathname);
@@ -147,7 +147,12 @@ export function Shell() {
           {/* The page that lists them all needs no other to show one. */}
           <WaitingApproval waiting={pathname === '/approvals' ? [] : waiting} />
           <nav className="flex flex-col gap-px px-2 pb-2">
-            {withAgents ? <Section to="/approvals" icon={ShieldCheck} label="Approvals" waiting={waiting.length} /> : (
+            {withAgents ? (
+              <>
+                <Section to="/schedule" icon={CalendarClock} label="Schedule" />
+                <Section to="/approvals" icon={ShieldCheck} label="Approvals" waiting={waiting.length} />
+              </>
+            ) : (
               <>
                 <Section to="/settings" icon={Settings} label="Settings" />
                 <button type="button" onClick={() => signOut()} className={ROW}>

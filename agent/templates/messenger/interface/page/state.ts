@@ -2,8 +2,10 @@
 import { useSyncExternalStore } from 'react';
 import { apply, type Change, type Item, type Items, type State } from '../item';
 import type { Step } from '../sign-in';
+import type { Task } from '../tasks';
 
-export type Row = { id: string; title: string; at: number; state?: State; unseen?: boolean };
+export type Row = { id: string; title: string; at: number; state?: State; unseen?: boolean; isRun?: boolean };
+export type Planned = Omit<Task, 'text'>;
 export type Chat = { id: string; items: Items; state: State; since: number; doing: string; tasks: string[] };
 export type Model = { value: string; displayName: string; description: string; supportedEffortLevels?: string[] };
 export type Command = { name: string; description: string; argumentHint?: string };
@@ -18,6 +20,9 @@ const known = {
   chat: undefined as Chat | undefined,
   offers: { model: '', effort: '', models: [] as Model[], commands: [] as Command[] },
   signIn: undefined as Step | undefined,
+  tasks: [] as Planned[],
+  // The tasks are shown in place of a chat.
+  isTasks: false,
   // What stands above the place to write: what is wrong with the connection for example.
   notice: undefined as { text: string; action?: string; act?: () => void } | undefined,
   // What is written in the chats and not sent, by their identifiers; '' is the new one.
@@ -89,6 +94,8 @@ export function connect(): void {
     failures = 0;
     become({ notice: undefined });
     if (document.hidden) send({ isHidden: true });
+    // Times are meant as they are where people are.
+    send({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone });
     // What has come already is not asked for again.
     const known = await beginning;
     if (socket !== own) return;
@@ -148,6 +155,7 @@ function hear(message: any): void {
   if (message.offers) become({ offers: message.offers });
   if ('signIn' in message) hearSignIn(message.signIn ?? undefined);
   if (message.heard) unheard.delete(message.heard);
+  if (message.tasks) become({ tasks: message.tasks });
   if (message.chats) become({ chats: message.chats });
   if (message.none && !now.chat) blank();
   if (message.removed) {
@@ -188,7 +196,11 @@ function draw(): void {
 
 const blankChat = (id: string): Chat => ({ id, items: new Map(), state: 'idle', since: 0, doing: '', tasks: [] });
 
+export const showTasks = () => become({ isTasks: true });
+export const changeTask = (task: string, what: 'run' | 'pause' | 'resume' | 'remove') => send({ task, what });
+
 export function openChat(id: string): void {
+  become({ isTasks: false });
   if (now.chat?.id === id) return;
   wanted = id;
   brought = undefined;
@@ -204,7 +216,7 @@ export function blank(written?: Draft): void {
   next = newId();
   turn++;
   history.replaceState(null, '', location.pathname);
-  become({ isReady: true, chat: undefined });
+  become({ isReady: true, isTasks: false, chat: undefined });
   if (written) draft(written, '');
   if (socket) send({ blank: true, turn });
 }

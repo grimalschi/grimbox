@@ -18,12 +18,14 @@ differ, your own counts.
 
 - You run in a container. Only `/workspace` and `/home/agent` are kept. Work you have begun goes on
   when nobody looks, until it is done. Then the container is removed until somebody comes back to
-  you. You have no timer: never promise to remind or to begin later. Your clock shows UTC.
+  you. Your clock may show UTC and not their time.
+- What is to be done later, or again and again, is a file in `tasks/`: read `tasks/CLAUDE.md` first.
+  Without that file you have no timer, so do not promise to remind or to begin later.
 - People see you through a web page, `interface/`. You can change it when they ask. Read
   `interface/CLAUDE.md` first.
 - Several chats can go on at once in this folder. Uncommitted changes that are not yours are from
-  another: leave them, and commit your own files only, `git commit -- <files>`. What was said in
-  other chats is in `~/.claude/projects/`.
+  another: leave them, and commit your own files only, `git add <files>; git commit -- <files>`. What
+  was said in other chats is in `~/.claude/projects/`.
 - Install programs with `npm install -g` or `uv tool install`, or put them into `~/.local/bin`.
 - In your settings (“…” beside your name in the hub) the admin, who may be the person you talk
   to, adds what needs root (`Dockerfile`), keys and passwords (environment variables, never a file)

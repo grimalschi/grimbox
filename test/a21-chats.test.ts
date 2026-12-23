@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
-import { startHub, setupNotes, buildInterface, docker, dockerHostAddress, exampleFiles, port, waitFor, ROOT, PASSWORD } from './helpers.ts';
+import { startHub, keepPackages, setupNotes, buildInterface, docker, dockerHostAddress, exampleFiles, port, waitFor, ROOT, PASSWORD } from './helpers.ts';
 import { startModel } from './doubles.ts';
 
 buildInterface();
@@ -90,7 +90,7 @@ test('A-21: the admin works with an agent through its list of chats', async (t) 
     docker('tag', docker('inspect', '-f', '{{.Config.Image}}', `${hub.prefix}agent-${id}`), kept);
     // One that something still uses stays.
     if (before && before !== docker('images', '-q', kept)) try { docker('rmi', before); } catch {}
-    fs.cpSync(folder('interface', 'node_modules'), path.join(ROOT, 'agent/templates/minimal/interface/node_modules'), { recursive: true });
+    keepPackages(folder(), 'minimal');
   });
 
   await step('gives it what it needs to know in its settings', async () => {
@@ -312,6 +312,17 @@ test('A-21: the admin works with an agent through its list of chats', async (t) 
 
   assert.deepEqual(problems, [], 'the pages raised no errors');
 
+  await step('a task is done in a chat of its own when it is time', async () => {
+    const at = new Date(Date.now() + 3000).toISOString().slice(0, 19).replace('T', ' ');
+    fs.writeFileSync(folder('tasks', 'letters.md'), `---\nname: Letters\nwhen: ${at}\nzone: UTC\n---\ncount the letters\n`);
+    const done = frame().getByRole('listitem').filter({ hasText: 'About Scheduled task' });
+    await done.waitFor({ timeout: 40_000 });
+    await waitFor('it to be done', async () => (await unread()) > 0, 30_000);
+    await done.click();
+    await consoleShows('count the letters');
+    assert.ok(!fs.existsSync(folder('tasks', 'letters.md')));
+  });
+
   await step('removes the agent', async () => {
     await settings();
     await button('More').click();
@@ -434,6 +445,17 @@ test('A-21: the admin goes from one agent to another, and to what is managed and
   assert.equal(at(), `/manage/agents/${stranger.id}`);
   await link('Open').click();
   await shown('Stranger');
+  // What all of them have planned stands in one list, the next first, also of one that sleeps.
+  const [today, later] = [new Date(Date.now() + 60_000), new Date(Date.now() + 40 * 86_400_000)].map((at) => at.toISOString());
+  const plan = async (agent: number, schedule: object[]) => fetch(`${(await hub.op('secret_show', { kind: 'agent_address', id: agent })).value}schedule/${encodeURIComponent(JSON.stringify(schedule))}`);
+  await plan(stranger.id, [{ name: 'Yearly report', when: 'Once', next: later }, { name: 'Invoices', when: 'At 08:00' }]);
+  await plan(id, [{ name: 'Call the bank', when: 'Once', next: today }]);
+  await page.locator('aside').getByRole('link', { name: 'Schedule' }).click();
+  await page.locator('main tr').nth(2).waitFor();
+  assert.deepEqual((await page.locator('main tr').allInnerTexts()).map((text) => text.replace(/\s+/g, ' ').replace(/^\d\d:\d\d /, '').trim()), ['Call the bank Once Neighbour', 'Yearly report Once Stranger', 'Invoices At 08:00 Stranger']);
+  await page.getByRole('heading', { name: 'Paused' }).waitFor();
+  await page.getByText('Call the bank').click();
+  await shown('Neighbour');
   // An agent that is gone is not opened.
   await hub.op('agent_remove', { id: stranger.id });
   await page.goto(hub.url);

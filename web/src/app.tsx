@@ -16,6 +16,7 @@ import { AgentPage, LastAgent } from '@/pages/agent.tsx';
 import { AgentSettingsPage } from '@/pages/agent-settings.tsx';
 import { FunctionsPage } from '@/pages/functions.tsx';
 import { FunctionPage } from '@/pages/function.tsx';
+import { SchedulePage } from '@/pages/schedule.tsx';
 import { ApprovalsPage } from '@/pages/approvals.tsx';
 import { JournalPage } from '@/pages/journal.tsx';
 import { SettingsPage } from '@/pages/settings.tsx';
@@ -58,6 +59,7 @@ export function App() {
         <Route path="functions" element={<FunctionsPage />} />
         <Route path="functions/new" element={<FunctionPage />} />
         <Route path="functions/:id" element={<ById page={FunctionPage} />} />
+        <Route path="schedule" element={<SchedulePage />} />
         <Route path="approvals" element={<ApprovalsPage />} />
         <Route path="journal" element={<JournalPage />} />
         <Route path="settings" element={<SettingsPage />} />

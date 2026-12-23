@@ -173,6 +173,9 @@ Everything that makes an agent is in its folder. This is `/workspace` in the con
 - `CLAUDE.md` is what Claude Code reads in every chat. A new agent asks in its first
   conversation what it is for and writes it there. Add what else it should know.
 - `memory/` is what it remembers of people and their work.
+- `tasks/` holds what it does later, or again and again. Ask it in a chat to remind you of something
+  or to write a report every Friday. The hub wakes it for that, and shows what all agents have
+  planned under *Schedule*.
 - `interface/` is the interface. Its `README.md` says what is where, and its `CLAUDE.md` how it
   runs and what it has to keep to.
 

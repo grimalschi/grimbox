@@ -7,6 +7,7 @@ import { Icon } from './icons';
 import { IconButton } from './parts';
 import { attach, connect, stop, useKnown } from './state';
 import { Talk } from './talk';
+import { Tasks } from './tasks';
 import { Write } from './write';
 
 const isNarrow = () => matchMedia('(max-width: 760px)').matches;
@@ -14,14 +15,15 @@ const isNarrow = () => matchMedia('(max-width: 760px)').matches;
 function App() {
   const isReady = useKnown((known) => known.isReady);
   const chat = useKnown((known) => known.chat);
-  const row = useKnown((known) => known.chats?.find(({ id }) => id === known.chat?.id));
+  const isTasks = useKnown((known) => known.isTasks);
+  const row = useKnown((known) => (known.isTasks ? undefined : known.chats?.find(({ id }) => id === known.chat?.id)));
   const [isListed, setListed] = useState(!isNarrow());
   const [isRenamed, setRenamed] = useState(false);
   // Opening a file that is open already shows it as it is now.
   const [file, setFile] = useState<{ name: string; at: number }>();
   const openFile = (name: string) => setFile({ name, at: Date.now() });
   const [isDropped, setDropped] = useState(false);
-  const title = row?.title ?? (isReady ? 'New chat' : '');
+  const title = isTasks ? 'Tasks' : row?.title ?? (isReady ? 'New chat' : '');
   useEffect(() => { document.title = title; }, [title]);
   useEffect(() => {
     // Escape stops Claude, unless it is meant for something smaller.
@@ -47,8 +49,8 @@ function App() {
             : <h1>{title}</h1>}
           <IconButton icon="folder" label="Files" onClick={() => (file ? setFile(undefined) : openFile('.'))} />
         </header>
-        {chat ? <Talk key={chat.id} chat={chat} onFile={openFile} /> : <div className="empty">{isReady && <h2>What shall we do?</h2>}</div>}
-        <Write />
+        {isTasks ? <Tasks onFile={openFile} /> : chat ? <Talk key={chat.id} chat={chat} onFile={openFile} /> : <div className="empty">{isReady && <h2>What shall we do?</h2>}</div>}
+        {!isTasks && <Write />}
       </main>
       {file && <Files key={file.at} name={file.name} onOpen={openFile} onClose={() => setFile(undefined)} />}
     </div>

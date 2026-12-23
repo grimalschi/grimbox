@@ -151,7 +151,11 @@ function connect() {
   address.protocol = address.protocol.replace('http', 'ws');
   socket = new WebSocket(address);
   socket.binaryType = 'arraybuffer';
-  socket.onopen = () => show(chat);
+  socket.onopen = () => {
+    // Times of tasks are meant as they are where people are.
+    send({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+    show(chat);
+  };
   socket.onmessage = ({ data }) => {
     if (typeof data !== 'string') return term.write(new Uint8Array(data));
     const message = JSON.parse(data);

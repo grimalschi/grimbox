@@ -8,6 +8,7 @@ import serialize from '@xterm/addon-serialize';
 import unicode from '@xterm/addon-unicode11';
 import headless from '@xterm/headless';
 import type { ServerWebSocket } from 'bun';
+import { clock, saying, schedule, useZone, watch } from './tasks';
 
 // The hub gives the port to listen on, and a secret that its requests carry.
 const { PORT = '8080', GRIMBOX_SECRET, ...ENV } = process.env;
@@ -89,7 +90,7 @@ class Chat {
   private unused: Timer | undefined;
 
   // Starts the console of a chat, or with `key` goes on with one that is running.
-  constructor({ id, state, startedAt, cols, rows, picture }: Known, key?: string) {
+  constructor({ id, state, startedAt, cols, rows, picture }: Known, key?: string, said?: string) {
     this.id = id;
     this.state = state;
     this.startedAt = startedAt;
@@ -111,10 +112,10 @@ class Chat {
     this.screen.write(picture);
     // One that is running is asked to draw its screen again, for what it printed meanwhile is lost.
     // No key is meant for dtach itself (-E, -z): all of them go to Claude Code.
-    const how = key ? ['-a', this.file, '-E', '-z', '-r', 'ctrl_l'] : ['-A', this.file, '-E', '-z', '-r', 'winch', ...this.command()];
+    const how = key ? ['-a', this.file, '-E', '-z', '-r', 'ctrl_l'] : ['-A', this.file, '-E', '-z', '-r', 'winch', ...this.command(said)];
     this.process = Bun.spawn(['dtach', ...how], {
       cwd: FOLDER,
-      env: { ...ENV, INTERFACE_PORT: PORT, TERM: 'xterm-256color', COLORTERM: 'truecolor' },
+      env: { ...ENV, ...clock(), INTERFACE_PORT: PORT, CHAT_ID: id, TERM: 'xterm-256color', COLORTERM: 'truecolor' },
       terminal: { cols, rows, data: (_terminal, bytes) => this.print(bytes) },
       onExit: () => this.ended(),
     });
@@ -123,11 +124,11 @@ class Chat {
     this.rest();
   }
 
-  private command(): string[] {
+  private command(said?: string): string[] {
     const move = `curl -s --data-binary @- http://127.0.0.1:${PORT}/moved/${this.key}`;
     return ['sh', '-c', `echo $$ > ${this.file}.pid; exec claude "$@"`, 'claude',
       '--dangerously-skip-permissions', this.fresh ? '--session-id' : '--resume', this.id,
-      '--settings', JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: move }] }] } })];
+      '--settings', JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: move }] }] } }), ...(said ? ['--', said] : [])];
   }
 
   // Writes down what the interface that is started next has to know. What was written before stays
@@ -314,7 +315,7 @@ const server = Bun.serve<{ chat?: Chat }>({
     if (pathname === '/') return new Response(PAGE, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' } });
     if (pathname === '/chats' && server.upgrade(req, { data: {} })) return;
     // The hub asks this before it puts the agent to sleep, and to show how many chats hold something new.
-    if (pathname === '/ping') return Response.json({ status: [...running].some((chat) => chat.state === 'working') ? 'HealthyBusy' : 'Healthy', unread: unseen.size });
+    if (pathname === '/ping') return Response.json({ status: [...running].some((chat) => chat.state === 'working') ? 'HealthyBusy' : 'Healthy', unread: unseen.size, schedule: schedule() });
     // From a hook in a console, and from a page in which something went wrong.
     if (req.method === 'POST' && first === 'moved') {
       [...running].find((chat) => chat.key === rest[0])?.moved((await req.json()).session_id);
@@ -343,8 +344,9 @@ const server = Bun.serve<{ chat?: Chat }>({
       page.send(await list());
     },
     async message(page, text) {
-      const { show, type, cols, rows } = JSON.parse(String(text));
-      if (show) {
+      const { show, type, cols, rows, zone } = JSON.parse(String(text));
+      if (zone) useZone(zone);
+      else if (show) {
         // The chat with this identifier, the last one, or a new one. One in which nothing has been
         // said yet is as good as a new one, unless somebody else is about to say something in it.
         const id = show === 'new' ? [...running].find((chat) => chat.fresh && !chat.isShown(page))?.id : show === 'last' ? latest ?? (await savedChats())[0]?.sessionId : show;
@@ -362,6 +364,19 @@ const server = Bun.serve<{ chat?: Chat }>({
   },
 });
 console.log(`The interface listens on port ${server.port}`);
+
+// A task is done in the chat that it names, or in a new one.
+watch((task) => {
+  if (runningChat(task.runs[0])?.state === 'working') return undefined;
+  const text = saying(task);
+  const id = task.chat && isSaved(task.chat) ? task.chat : crypto.randomUUID();
+  const open = runningChat(id);
+  // Pasted, so that a new line does not send it.
+  if (open) open.type(`\x1b[200~${text}\x1b[201~\r`);
+  else new Chat({ id, state: 'working', startedAt: Date.now(), cols: 120, rows: 30, picture: '' }, undefined, text);
+  refresh(500);
+  return id;
+}, failed);
 
 // The interface is restarted: the chats go on without it.
 process.on('SIGHUP', () => {

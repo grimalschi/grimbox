@@ -232,6 +232,32 @@ test('A-20: who opens an agent that starts, or cannot start, is told so', async 
   assert.doesNotMatch(reason, /Output:|listening on/);
 });
 
+test('HA-19: the hub keeps the schedule of an agent and wakes it when something is due', async () => {
+  const id = await create('Planner');
+  const tell = async (schedule: unknown) => { await running(id); await fetch(`${await address(id)}schedule/${encodeURIComponent(JSON.stringify(schedule))}`); };
+  const known = async () => (await hub.op('agent_list')).find((a: any) => a.id === id).schedule;
+  await tell('nothing');
+  assert.deepEqual(await known(), []);
+  const next = new Date(Date.now() + 12_000).toISOString();
+  await tell([{ name: 'Report', when: 'Every Friday', next, secret: 1 }, { name: 'Paused', when: 'Every day' }, { name: 'Wrong', next: 'soon' }, { when: 'without a name' }, null]);
+  const schedule = [{ name: 'Report', when: 'Every Friday', next }, { name: 'Paused', when: 'Every day' }, { name: 'Wrong', when: '' }];
+  assert.deepEqual(await known(), schedule);
+
+  // It is known while the agent sleeps, and what is due wakes it, without anybody using it.
+  await asleep(id);
+  assert.ok(Date.now() < Date.parse(next), 'it sleeps before that');
+  assert.deepEqual(await known(), schedule);
+  await waitFor('the hub to wake it', async () => (await state(id)) === 'running', 30_000);
+  assert.ok(Date.now() >= Date.parse(next));
+
+  // One whose schedule stays in the past is not started again and again.
+  await tell([{ name: 'Report', when: '', next }]);
+  await asleep(id);
+  await sleep(15_000);
+  assert.equal(await state(id), 'asleep');
+  await hub.op('agent_remove', { id });
+});
+
 test('A-20: the terminal of an agent takes the place of its interface', async () => {
   const id = await create('Mended', { files: changed('server.mjs', (s) => `if (!fs.existsSync('/workspace/mended')) throw new Error('broken');\n${s}`), idle_s: 300 });
   await waitFor('the failure', async () => (await hub.op('agent_get', { id })).error);

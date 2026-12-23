@@ -9,6 +9,7 @@ const COUNT = '/workspace/count';
 let count = fs.existsSync(COUNT) ? Number(fs.readFileSync(COUNT, 'utf8')) : 0;
 let busy = false;
 let unread;
+let schedule;
 
 // What a page of the interface can reach in the browser, written into the page.
 const PAGE = `<!doctype html><meta charset="utf-8"><title>An interface</title><h1>An interface</h1><pre id="reached"></pre>
@@ -28,12 +29,13 @@ document.querySelector('#reached').textContent = JSON.stringify(reached);
 </script>`;
 
 const server = http.createServer((req, res) => {
-  if (req.url === '/ping') return res.end(JSON.stringify({ status: busy ? 'HealthyBusy' : 'Healthy', unread }));
+  if (req.url === '/ping') return res.end(JSON.stringify({ status: busy ? 'HealthyBusy' : 'Healthy', unread, schedule }));
   if (req.url === '/long.css' || req.url === '/long.png') {
     const body = 'a { color: red }\n'.repeat(500);
     res.writeHead(200, { 'Content-Type': req.url.endsWith('css') ? 'text/css' : 'image/png', 'Content-Length': body.length });
     return res.end(req.method === 'HEAD' ? '' : body);
   }
+  if (req.url.startsWith('/schedule/')) { schedule = JSON.parse(decodeURIComponent(req.url.slice(10))); return res.end(); }
   if (req.url.startsWith('/unread/')) { unread = JSON.parse(decodeURIComponent(req.url.slice(8))); return res.end(); }
   if (req.url === '/busy' || req.url === '/free') { busy = req.url === '/busy'; return res.end(); }
   if (req.headers.accept?.includes('text/html')) return res.writeHead(200, { 'Content-Type': 'text/html' }).end(PAGE);

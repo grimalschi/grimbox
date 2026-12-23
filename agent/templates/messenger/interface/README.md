@@ -8,10 +8,12 @@ agent beside it. This file tells what is where; keep it true when you change som
   through the Agent SDK. It ends a minute after nobody needs it; the next message starts it again.
 - `item.ts` says what a page shows of a chat, a list of items, and `messages.ts` makes them from
   the messages of Claude Code, just said or saved.
+- `tasks.ts` reads the tasks in `../tasks` and says what is due; `server.ts` does them in chats.
 - `sign-in.ts` signs the agent in to Claude from the page.
 - `page/` is the page, in React and TypeScript. The server puts it together at its start, so there
   is nothing to build. `state.ts` is what the page knows and its connection to the server;
-  `list.tsx`, `talk.tsx`, `write.tsx` and `files.tsx` are what one sees; `style.css` is how it looks.
+  `list.tsx`, `talk.tsx`, `write.tsx`, `tasks.tsx` and `files.tsx` are what one sees; `style.css` is
+  how it looks.
   Some browsers keep nothing of the page, so all of it is loaded each time: `index.html` asks for the
   chat before the rest is there, and what is large and seldom needed is better loaded later.
 

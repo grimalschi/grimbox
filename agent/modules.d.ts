@@ -25,13 +25,23 @@ declare module '@anthropic-ai/claude-agent-sdk' {
   export function deleteSession(id: string, options: Folder): Promise<void>;
   export function forkSession(id: string, options: Folder & { upToMessageId?: string; title?: string }): Promise<{ sessionId: string }>;
 }
+declare module 'croner' {
+  export class Cron {
+    constructor(pattern: string, options: { timezone: string; paused: true });
+    nextRun(after: Date): Date | null;
+  }
+}
+declare module 'cronstrue' {
+  const cronstrue: { toString(expression: string, options: { use24HourTimeFormat: boolean }): string };
+  export default cronstrue;
+}
 declare module 'react-markdown' {
   export default function Markdown(props: {
     children: string;
     remarkPlugins?: unknown[];
     rehypePlugins?: unknown[];
     urlTransform?: (url: string) => string;
-    components?: Partial<Record<string, (props: { children?: import('react').ReactNode; className?: string; href?: string; src?: string; alt?: string }) => import('react').ReactNode>>;
+    components?: Partial<Record<string, (props: { children?: import('react').ReactNode; className?: string; href?: string; src?: string; alt?: string; style?: import('react').CSSProperties }) => import('react').ReactNode>>;
   }): import('react').ReactNode;
 }
 declare module 'rehype-highlight';

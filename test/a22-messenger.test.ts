@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
-import { startHub, docker, dockerHostAddress, port, waitFor, ROOT } from './helpers.ts';
+import { startHub, keepPackages, docker, dockerHostAddress, port, waitFor, ROOT } from './helpers.ts';
 import { startModel } from './doubles.ts';
 
 const hub = await startHub('a22');
@@ -53,11 +53,13 @@ test('A-22: a person works with an agent through its messenger', async (t) => {
   const address = async (agent: number) => (await hub.op('secret_show', { kind: 'agent_address', id: agent })).value;
   const running = (agent: number) => waitFor('the agent to run', async () => (await hub.op('agent_get', { id: agent })).state === 'running', 240_000);
 
+  const unread = async () => (await hub.op('agent_list')).find((a: any) => a.id === id).unread;
+
   await step('an agent of this template opens with a new chat', async () => {
     id = (await hub.op('agent_create', { name: 'Clerk', template: 'messenger', idle_s: 300, env: Object.entries(env).map(([name, value]) => ({ name, value })) })).id;
     await running(id);
     // The next run finds the packages of the interface.
-    fs.cpSync(folder('interface', 'node_modules'), path.join(ROOT, 'agent/templates/messenger/interface/node_modules'), { recursive: true });
+    keepPackages(folder(), 'messenger');
     await page.goto(await address(id));
     await page.getByText('What shall we do?').waitFor();
   });
@@ -212,7 +214,6 @@ test('A-22: a person works with an agent through its messenger', async (t) => {
   });
 
   await step('an answer and a question that nobody has seen are counted', async () => {
-    const unread = async () => (await hub.op('agent_list')).find((a: any) => a.id === id).unread;
     assert.equal(await unread(), 0);
     await say('slowly 1 and unseen');
     await page.getByRole('status').waitFor();
@@ -266,6 +267,73 @@ test('A-22: a person works with an agent through its messenger', async (t) => {
     await say('good morning');
     await answered('You said: good morning');
     assert.ok((await said()).length > 1, 'in the chat that was open');
+  });
+
+  await step('what is planned is done in time, in a chat of its own', async () => {
+    await hub.op('agent_update', { id, idle_s: 300 });
+    await running(id);
+    await page.reload();
+    await button('Tasks').click();
+    await page.getByText('Nothing is planned').waitFor();
+    const list = page.locator('.tasks li');
+    const task = (name: string, head: string, text = 'count the letters') => fs.writeFileSync(folder('tasks', `${name}.md`), `---\nname: ${name}\n${head}\n---\n${text}\n`);
+    task('Weekly report', 'when: 0 18 * * 5');
+    task('Broken', 'when: next week');
+    await list.filter({ hasText: 'At 18:00, only on Friday · next' }).waitFor();
+    await list.filter({ hasText: 'Broken' }).getByText('It is neither a time').waitFor();
+    // The hub knows it as well.
+    const schedule = async () => (await hub.op('agent_list')).find((a: any) => a.id === id).schedule;
+    const report = (await schedule()).find((it: any) => it.name === 'Weekly report');
+    assert.equal(report.when, 'At 18:00, only on Friday');
+    assert.equal(new Date(report.next).getDay(), 5);
+    fs.rmSync(folder('tasks', 'Broken.md'));
+
+    // It is stopped and goes on, and is done at once when somebody wants that.
+    const row = list.filter({ hasText: 'Weekly report' });
+    await row.getByRole('button', { name: 'Pause' }).click();
+    await row.getByText('paused').waitFor();
+    assert.match(fs.readFileSync(folder('tasks', 'Weekly report.md'), 'utf8'), /paused: true/);
+    assert.equal((await schedule())[0].next, undefined);
+    await row.getByRole('button', { name: 'Resume' }).click();
+    await row.getByText('next').waitFor();
+    await row.getByRole('button', { name: 'Run now' }).click();
+    await row.getByText('Last done today').waitFor({ timeout: 30_000 });
+    // Nobody has seen it: it stands among the chats and is counted, until somebody opens it.
+    await waitFor('it to be counted', async () => (await unread()) === 1);
+    const done = page.locator('aside li.chat').filter({ hasText: 'Weekly report' });
+    await done.waitFor();
+    await row.locator('summary').click();
+    await row.locator('.run').click();
+    await answered('count the letters');
+    await waitFor('it to be seen', async () => (await unread()) === 0);
+    await page.locator('aside li.chat').filter({ hasNotText: 'Weekly report' }).first().getByRole('button').first().click();
+    await done.waitFor({ state: 'detached' });
+
+    // One that has nothing to tell alerts nobody.
+    task('Look around', 'when: 0 3 * * *', `replies: ${JSON.stringify([[{ type: 'text', text: 'Nothing to report.' }]])}`);
+    await button('Tasks').click();
+    const quiet = list.filter({ hasText: 'Look around' });
+    await quiet.getByRole('button', { name: 'Run now' }).click();
+    await quiet.getByText('Last done today').waitFor({ timeout: 30_000 });
+    assert.equal(await unread(), 0);
+    await quiet.getByRole('button', { name: 'Remove' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Remove' }).click();
+    await quiet.waitFor({ state: 'detached' });
+    await page.locator('aside li.chat').filter({ hasNotText: /Weekly report|Look around/ }).first().getByRole('button').first().click();
+
+    // A reminder is told in the chat where it was asked for. The agent is woken for it.
+    const chat = new URL(page.url()).hash.slice(1);
+    const at = new Date(Date.now() + 25_000).toISOString().slice(0, 19).replace('T', ' ');
+    task('Call the bank', `when: ${at}\nzone: UTC\nchat: ${chat}`, 'the bank is open now');
+    await hub.op('agent_update', { id, idle_s: 1 });
+    await page.goto('about:blank');
+    await waitFor('the agent to sleep', async () => (await hub.op('agent_get', { id })).state === 'asleep', 20_000);
+    await waitFor('the reminder to be counted', async () => (await unread()) === 1, 60_000);
+    assert.ok(!fs.existsSync(folder('tasks', 'Call the bank.md')), 'it is done once');
+    await page.goto(`${await address(id)}#${chat}`);
+    await page.locator('.said').getByText('Scheduled task “Call the bank” (once)').waitFor();
+    await answered('the bank is open now');
+    assert.deepEqual((await schedule()).map((it: any) => it.name), ['Weekly report']);
   });
 
   await step('an agent that is not signed in to Claude is signed in from the page', async () => {

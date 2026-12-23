@@ -94,7 +94,7 @@ export function FunctionPage() {
               <Field label="Name" className="min-w-[280px] flex-1" hint={<>Lowercase letters, digits, _ and -. The function is reached at <code>/fn/{f.name || 'name'}/</code>; it receives the path without that part.</>}>
                 <Input name="function-name" required className="font-mono text-[13px]" placeholder="telegram" value={f.name} onChange={(e) => set({ name: e.target.value.trim() })} />
               </Field>
-              <Field label="Kind" group><Segmented name="kind" value={f.kind} onChange={(kind) => set({ kind })} options={[['files', 'Files'], ['image', 'Image']]} /></Field>
+              {isNew && <Field label="Kind" group><Segmented name="kind" value={f.kind} onChange={(kind) => set({ kind })} options={[['files', 'Files'], ['image', 'Image']]} /></Field>}
             </div>
             {f.kind === 'image' && (
               <Field label="Image" hint="Any image that serves HTTP on the port given in PORT, for example one made for Cloud Run or with a Functions Framework. The hub pulls it if it is missing.">

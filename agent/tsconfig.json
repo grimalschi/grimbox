@@ -6,6 +6,8 @@
     "jsx": "react-jsx",
     "lib": ["ESNext", "DOM", "DOM.Iterable"],
     "types": ["bun"],
+    // The hub puts what is common to all interfaces beside the files of the chosen one.
+    "rootDirs": ["files/interface", "templates/messenger/interface", "templates/minimal/interface"],
     // Bun runs this, which reads all of TypeScript.
     "erasableSyntaxOnly": false
   },

@@ -131,7 +131,7 @@ export function ServerPage() {
           <div className="flex max-w-[720px] flex-col gap-4">
             <div className="flex flex-wrap gap-4">
               <Field label="Name" className="min-w-[280px] flex-1"><Input name="server-name" required placeholder="Time" value={s.name} onChange={(e) => set({ name: e.target.value })} /></Field>
-              <Field label="Kind" group><Segmented name="kind" value={s.kind} onChange={(kind) => set({ kind })} options={[['image', 'Image'], ['files', 'Files'], ['remote', 'Remote']]} /></Field>
+              {isNew && <Field label="Kind" group><Segmented name="kind" value={s.kind} onChange={(kind) => set({ kind })} options={[['image', 'Image'], ['files', 'Files'], ['remote', 'Remote']]} /></Field>}
             </div>
             {s.kind === 'image' && (
               <Field label="Image" hint="Any image that runs an MCP server on standard input and output, as docker run -i starts it; for example any image of the Docker MCP Catalog. The hub pulls it if it is missing.">

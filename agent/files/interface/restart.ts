@@ -29,7 +29,7 @@ async function load(address: string, from = TRIAL): Promise<string> {
 // Starts the changed interface, and loads its page with everything the page asks for.
 async function tryOut(): Promise<void> {
   if (!Bun.spawnSync(['bun', 'install', '--silent'], { stderr: 'inherit' }).success) throw new Error('Its packages cannot be installed.');
-  const trial = Bun.spawn(['bun', 'server.ts'], { env: { ...process.env, PORT: new URL(TRIAL).port }, stdout: 'ignore', stderr: 'inherit' });
+  const trial = Bun.spawn(['bun', 'server.ts'], { env: { ...process.env, PORT: new URL(TRIAL).port, TRIAL: '1' }, stdout: 'ignore', stderr: 'inherit' });
   try {
     await answers(TRIAL, () => trial.exitCode === null);
     // The scripts of the page with where they are from, and the page without what is in them.

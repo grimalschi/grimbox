@@ -174,6 +174,9 @@ CREATE TABLE agent_endpoints (
 `, `
 -- Whether the approval function still has to be told that the request has ended (FN-11).
 ALTER TABLE approvals ADD COLUMN untold INTEGER NOT NULL DEFAULT 0;
+`, `
+-- What an agent has told of its schedule (HA-19).
+ALTER TABLE agents ADD COLUMN schedule TEXT NOT NULL DEFAULT '[]';
 `];
 
 // How many steps the data has seen is kept in the file itself.
@@ -326,8 +329,10 @@ export type Service = {
 };
 // A function can also be a finished image, and has no files then.
 export type Fn = Service & { kind: 'image' | 'files'; image: string };
+// What an agent will do later: `when` in words, and `next` as a point in time unless it is paused (HA-19).
+export type Planned = { name: string; when: string; next?: string };
 // `unread` is how many chats of an agent hold something that nobody has seen (HA-8).
-export type Agent = Service & { unread: number };
+export type Agent = Service & { unread: number; schedule: Planned[] };
 
 export function parseService<S extends Service>(row: any): S {
   row.files = JSON.parse(row.files);
@@ -340,9 +345,14 @@ export function getFunction(id: number): Fn | undefined {
   return row ? parseService<Fn>(row) : undefined;
 }
 
+export function parseAgent(row: any): Agent {
+  row.schedule = JSON.parse(row.schedule);
+  return parseService<Agent>(row);
+}
+
 export function getAgent(id: number): Agent | undefined {
   const row = get('SELECT * FROM agents WHERE id = ?', id);
-  return row ? parseService<Agent>(row) : undefined;
+  return row ? parseAgent(row) : undefined;
 }
 
 export type ToolDef = {

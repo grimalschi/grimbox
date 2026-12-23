@@ -35,7 +35,9 @@ says whether the interface works.
 - Its address is the key to you. Nothing from a stranger, a web page for example, may run at it.
 - The hub asks for `/ping`. `{"status": "HealthyBusy"}` keeps you awake; an open page does not.
   `{"status": "Healthy", "unread": 2}` shows a 2 beside your name: that many chats hold something
-  nobody has seen.
+  nobody has seen. `"schedule": [{"name", "when", "next"}]` tells what is planned, `when` in words.
+  The hub shows it, and starts the container at the time in `next`, an ISO date. What is due then is
+  up to the interface: `tasks.ts` reads the files in `tasks/` and says it.
 - It starts Claude Code with its own environment, in which Claude Code finds how it is signed in.
 - While the hub gives you MCP servers, in `/etc/claude-code/managed-mcp.json`, Claude Code does not
   start with others (`mcpServers`, `--mcp-config`). Tools inside your program work

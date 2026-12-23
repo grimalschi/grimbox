@@ -47,6 +47,8 @@ export function Copy({ text }: { text: string }) {
 }
 
 const textOf = (node: any): string => (typeof node === 'string' ? node : Array.isArray(node) ? node.map(textOf).join('') : node?.props ? textOf(node.props.children) : '');
+// A short text in a table, such as a sum or a name, stays on one line.
+const cell = (children: ReactNode) => (textOf(children).length <= 24 ? 'short' : undefined);
 // What colours code is large, so it is loaded only when there is code to be shown.
 let highlight: ComponentProps<typeof Markdown>['rehypePlugins'];
 function useHighlight(hasCode: boolean) {
@@ -86,6 +88,8 @@ export const Text = memo(function Text({ text, files = [], onFile, isFile = fals
               </div>
             );
           },
+          th: ({ children, style }) => <th className={cell(children)} style={style}>{children}</th>,
+          td: ({ children, style }) => <td className={cell(children)} style={style}>{children}</td>,
           table: ({ children }) => <div className="table"><table>{children}</table></div>,
         }}
       >

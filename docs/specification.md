@@ -712,6 +712,27 @@ a function or an agent. What else is use of an agent is said in HA-8.
   names have to lead to the hub, over HTTPS if the hub is reached so. A proxy that obtains
   a certificate for each name when it is first used can ask the hub at
   `/agent-name?domain=…` whether there is an agent of this name.
+- **HA-19 Schedule.** What an agent does later, or again and again, is the business of the
+  agent. Its answer to `/ping` (HA-8) can have a list `schedule`: of each thing its
+  `name`, `when` in words, and `next`, the time at which it is due, unless it is paused.
+  The hub shows the lists of all agents as one, also of those that sleep. When something
+  is due and the agent sleeps, the hub starts its container and does no more; the
+  interface does what is due and then tells the next time. What was due while the hub did
+  not run is due when it runs again. An agent that has nothing new to tell after that is
+  started again after five minutes at the earliest, and one that cannot be started after
+  an hour. The schedule is changed at the agent only.
+- **HA-20 Tasks.** Both interfaces of a new agent keep the schedule in the folder `tasks`,
+  one file for each task: a name, a time or a cron expression, and what is to be done.
+  Times are meant in the time zone of the browser used last, unless the file names
+  another. The clock of the chats is set to it as well. When a task is due, its text is
+  said to Claude in a new chat, which counts as not seen until somebody opens it, unless
+  Claude answers that there is nothing to report; a task can also name the chat in which
+  it is to be answered, as for a reminder. A task with a time is done once, and its file
+  is removed. One that was missed several times is done once. It is noted as begun before
+  it begins, so it is not done twice. The messenger lists the tasks with the chats in
+  which they were done, and there they can be done at once, paused and removed. The chat
+  of a task stands among the other chats only until it was seen or somebody says something
+  in it.
 
 ## 17. Journal
 
@@ -759,11 +780,11 @@ a function or an agent. What else is use of an agent is said in HA-8.
   however many requests arrive at once.
 - **AD-4 Two sides.** The web interface has two sides, with a switch between them at the
   top of the sidebar.
-  1. Agents is for working with the hosted agents. The sidebar lists them, each with a
-     dot for its state and the number of its chats with something new (HA-8). Under the
+  1. Agents is for working with the hosted agents. The sidebar lists them, each with a dot
+     for its state and the number of its chats with something new (HA-8). Under the
      pointer a menu takes the place of the number; it leads to the settings of the agent
      and restarts it. The page is the interface of the agent that is open, and nothing
-     else. Below the list is the section Approvals.
+     else. Below the list are the sections Schedule (HA-19) and Approvals.
   2. Manage is for everything the hub is made of, in the sections Agents, Functions,
      Endpoints, Connections, Servers, Journal and Settings. Endpoints, Connections,
      Servers and Journal stand together under the heading MCP. Agents are created here,

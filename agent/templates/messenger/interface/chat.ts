@@ -4,11 +4,11 @@
 // change, and passes on what people do.
 import fs from 'node:fs';
 import net from 'node:net';
-import { query, tagSession, type EffortLevel, type PermissionResult, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import { query, renameSession, tagSession, type EffortLevel, type PermissionResult, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { apply, type Change, type Items, type State } from './item';
 import { endOf, FOLDER, itemsIn, MARK, type Message, readable, saved, shortInput, SUMMARIZED } from './messages';
 
-export type Start = { id: string; socket: string; fresh: boolean; model?: string; effort?: EffortLevel };
+export type Start = { id: string; socket: string; fresh: boolean; title?: string; model?: string; effort?: EffortLevel };
 export type Order = {
   say?: { id: string; text: string };
   stop?: true;
@@ -27,7 +27,7 @@ click, so name the files you made for them. A web page is shown to them only if 
 with everything in it. The files they attach are deleted together with the chat: copy what has to
 stay into \`sources/\`.`;
 
-const { id, socket, fresh, model, effort }: Start = JSON.parse(process.argv[2]);
+const { id, socket, fresh, title, model, effort }: Start = JSON.parse(process.argv[2]);
 const items: Items = fresh ? new Map() : await saved(id);
 const now = { state: 'idle' as State, since: Date.now(), doing: '', tasks: [] as string[] };
 
@@ -204,7 +204,7 @@ function hear(m: any): void {
   if (m.type === 'assistant' || m.type === 'user') {
     for (const item of itemsIn(m as Message, m.parent_tool_use_id ? undefined : coming)) put(item);
     // The chat is saved by now.
-    if (!marked) void tagSession(id, MARK, { dir: FOLDER }).catch(() => { marked = false; });
+    if (!marked) void tagSession(id, MARK, { dir: FOLDER }).then(async () => { if (title) await renameSession(id, title, { dir: FOLDER }); }).catch(() => { marked = false; });
     marked = true;
   }
   if (m.type === 'result') {

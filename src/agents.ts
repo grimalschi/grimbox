@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { config } from './config.ts';
 import { Sleepers, dataFolder, type ContainerSpec } from './containers.ts';
-import { all, getAgent, run, type Agent, type FileEntry } from './db.ts';
+import { all, getAgent, run, type Agent, type FileEntry, type Planned } from './db.ts';
 import { bearer, handleOwnEndpoint } from './endpoint.ts';
 import { esc, page } from './html.ts';
 import { sendHtml } from './http.ts';
@@ -37,8 +37,8 @@ export function fillFolders(agentId: number, template: (typeof TEMPLATES)[number
   const data = dataFolder(agentData(agentId));
   if (fs.existsSync(data)) throw new Error(`${data} exists already and may belong to another agent.`);
   try {
-    for (const name of Object.keys(FOLDERS)) fs.cpSync(path.join(newAgent, name), path.join(data, name), { recursive: true });
-    fs.cpSync(path.join(newAgent, 'templates', template), path.join(data, 'files'), { recursive: true });
+    for (const name of Object.keys(FOLDERS)) fs.cpSync(path.join(newAgent, name), path.join(data, name), { recursive: true, verbatimSymlinks: true });
+    fs.cpSync(path.join(newAgent, 'templates', template), path.join(data, 'files'), { recursive: true, verbatimSymlinks: true });
     // Whatever user the container has must be able to change it.
     for (const entry of fs.readdirSync(data, { recursive: true, withFileTypes: true })) {
       if (!entry.isSymbolicLink()) fs.chmodSync(path.join(entry.parentPath, entry.name), entry.isDirectory() ? 0o777 : 0o666);
@@ -138,15 +138,26 @@ const SILENT_TIMES = 3;
 // How long is waited for what is only told, not asked for a decision.
 const LOOK_MS = 500;
 
-// Asks the interface how the agent is (HA-8). How many chats hold something that nobody has seen is
-// kept, so that it is known of an agent that sleeps.
+// What an interface tells of its schedule, as far as it can be used (HA-19).
+function planned(told: unknown): Planned[] {
+  if (!Array.isArray(told)) return [];
+  const text = (value: unknown) => (typeof value === 'string' ? value.trim().slice(0, 200) : '');
+  return told.slice(0, 200).filter((it) => text(it?.name)).map((it) => {
+    const next = new Date(text(it.next));
+    return { name: text(it.name), when: text(it.when), ...(Number.isNaN(next.getTime()) ? {} : { next: next.toISOString() }) };
+  });
+}
+
+// Asks the interface how the agent is (HA-8). How many chats hold something that nobody has seen and
+// what is planned is kept, so that it is known of an agent that sleeps.
 async function ping(id: number, address: string, ms: number): Promise<{ status?: unknown } | undefined> {
   const answer = await ask(address, { method: 'GET', path: '/ping', headers: fromHub(id), signal: AbortSignal.timeout(ms) }).catch(() => undefined);
   if (!answer) return undefined;
   let told: any;
   try { told = JSON.parse(answer.body); } catch { /* An interface may know nothing of this. */ }
   const unread = Number.isSafeInteger(told?.unread) && told.unread > 0 ? told.unread : 0;
-  run('UPDATE agents SET unread = ? WHERE id = ? AND unread != ?', unread, id, unread);
+  const schedule = JSON.stringify(planned(told?.schedule));
+  run('UPDATE agents SET unread = ?, schedule = ? WHERE id = ? AND (unread != ? OR schedule != ?)', unread, schedule, id, unread, schedule);
   return told ?? {};
 }
 
@@ -252,6 +263,41 @@ class AgentRunner extends ServiceRunner<Agent> {
 
 // The runner of each agent.
 export const agentRunners = new Sleepers((agentId) => new AgentRunner(agentId));
+
+// ---------- waking for the schedule (HA-19) ----------
+
+const TICK_MS = 10_000;
+// A running agent is also asked from time to time, in case the hub ends without asking it.
+const ASK_MS = 60_000;
+// An agent whose schedule is wrong, or that cannot be started, is not started again and again.
+const AGAIN_MS = 5 * 60_000;
+const FAILED_AGAIN_MS = 60 * 60_000;
+const woken = new Map<number, number>();
+let asked = 0;
+
+// Starts the agents for which something is due. What it is and how it is done is up to their interfaces.
+function wakeWhoIsDue(): void {
+  const now = Date.now();
+  const isAsking = now - asked >= ASK_MS;
+  if (isAsking) asked = now;
+  for (const { id, schedule, error } of all<{ id: number; schedule: string; error: string | null }>('SELECT id, schedule, error FROM agents')) {
+    const state = agentRunners.state(id);
+    if (state === 'running' && isAsking) void agentRunners.of(id).look();
+    if (state !== 'asleep' || now - (woken.get(id) ?? 0) < (error ? FAILED_AGAIN_MS : AGAIN_MS)) continue;
+    if (!(JSON.parse(schedule) as Planned[]).some(({ next }) => next && Date.parse(next) <= now)) continue;
+    woken.set(id, now);
+    // Why it could not be started is kept with the agent.
+    agentRunners.of(id).start().catch(() => {});
+  }
+}
+
+let waking: NodeJS.Timeout | undefined;
+export function startWaking(): void {
+  waking = setInterval(wakeWhoIsDue, TICK_MS);
+}
+export function stopWaking(): void {
+  clearInterval(waking);
+}
 
 // ---------- the address ----------
 
