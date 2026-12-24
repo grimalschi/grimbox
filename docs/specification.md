@@ -1016,6 +1016,18 @@ a function or an agent. What else is use of an agent is said in HA-8.
   has done anything in it for ten, when it is opened again elsewhere, and when the agent
   is changed or removed. The part of the hub (HA-16) tells the agent the address of the
   page, so that it can give people a link when a site wants a sign-in.
+- **HA-32 Folders.** The admin keeps the agents in order with folders, which can hold folders
+  too. Everything stands where the admin has put it; an agent that nobody has moved yet comes
+  last, by its name. Agents and folders are dragged with the mouse, or with a finger that has
+  rested on them for a moment. A line shows where what is held would go. The middle of a folder
+  takes it in: the folder is marked then, and a closed one opens after half a second. Escape puts
+  it back, and does not reach the agent that is open. For whoever cannot drag, the menu of an
+  agent or a folder moves it into a folder or out of all of them.
+
+  Removing a folder removes nothing else: what it held takes its place. Nothing about an agent
+  depends on the folder it is in. The hub keeps the folders and the order, so they are the same in
+  every browser. Which folders are closed each browser keeps for itself; the ones around an agent
+  open with its page.
 
 ## 17. Mail
 
@@ -1116,7 +1128,8 @@ a function or an agent. What else is use of an agent is said in HA-8.
   attach and detach connections and set prefixes; issue, see and revoke keys; list and
   revoke access obtained through OAuth; list approval requests and decide the waiting ones;
   see what a function or an agent printed; sign in to the service behind a connection (SI-2);
-  start the OAuth sign-in to a remote server; read the journal; read and change the settings.
+  start the OAuth sign-in to a remote server; keep the agents in folders (HA-32); read the
+  journal; read and change the settings.
 - **AD-3 Password.** The admin's password is a deployment parameter (DEP-6). The hub does
   not start without one. Changing the password means changing the parameter and starting
   the hub again. The sessions of the web interface end whenever the hub stops. The same
@@ -1126,11 +1139,13 @@ a function or an agent. What else is use of an agent is said in HA-8.
   however many requests arrive at once.
 - **AD-4 Two sides.** The web interface has two sides, with a switch between them at the
   top of the sidebar.
-  1. Agents is for working with the hosted agents. The sidebar lists them, each with a dot
-     for its state and the number of its chats with something new (HA-8). Under the
-     pointer a menu takes the place of the number; it leads to the settings of the agent
-     and restarts it. The page is the interface of the agent that is open, and nothing
-     else. Below the list are the sections Schedule (HA-19) and Approvals.
+  1. Agents is for working with the hosted agents. The sidebar lists them in their folders
+     (HA-32), each with a dot for its state and the number of its chats with something new
+     (HA-8); a closed folder has the sum of these numbers. Under the pointer a menu takes the
+     place of the number; it leads to the settings of the agent, restarts it and moves it to
+     another folder. A button above the list makes a folder. The page is the interface of the
+     agent that is open, and nothing else. Below the list are the sections Schedule (HA-19) and
+     Approvals.
   2. Manage is for everything the hub is made of, in the sections Agents, Functions,
      Mailboxes, Endpoints, Connections, Servers, Journal and Settings. Endpoints,
      Connections, Servers and Journal stand together under the heading MCP. Agents are
@@ -1399,3 +1414,17 @@ scenario may depend on a service on the internet.
   of its own uses that. A sign-in that Claude no longer accepts is asked for again, one that
   it accepts outlasts a restart of the hub. In a real browser the admin signs in on the page
   of an agent and signs out in the settings. A stand-in answers in place of Claude.
+- **A-30 Folders.** Agents that nobody has moved stand by their names, and a new one after those
+  that were moved. The operations put agents and folders into folders and to places among the
+  others, refuse to put a folder into itself, and leave what a removed folder held in its place,
+  also after a restart of the hub. In a real browser the admin makes a folder, names it, and drags
+  agents into it, to a place between two others and out again, while a line or a mark on the
+  folder shows the place. They go there also when the list has changed elsewhere meanwhile. What is
+  let go where it was, beside the list or after Escape stays where it was, also when the list has
+  moved under the pointer, and opens nothing. An agent that had the keyboard has it again, and does
+  not take it from a name that is being typed. A closed folder tells how many chats in it hold
+  something new, and opens for what is held over it. A folder is dragged with everything in it, also
+  into another one, but not into itself. A finger drags after it has rested, and scrolls the list
+  when it moves at once. The menus move, rename and remove as well. What is moved stands in its place
+  before the hub has answered, and goes back when the hub refuses. Another browser shows the same
+  folders, and has none of them closed.

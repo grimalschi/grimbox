@@ -71,6 +71,16 @@
   from, to { pointer-events: none; }
 }
 
+/* What has been dragged to another place shows where it is now. */
+@keyframes landed {
+  from { background-color: color-mix(in srgb, var(--primary) 22%, transparent); }
+}
+
+/* While something is dragged, the pointer looks the same everywhere. */
+[data-dragging] * {
+  cursor: grabbing !important;
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;

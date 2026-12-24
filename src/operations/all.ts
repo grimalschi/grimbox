@@ -4,6 +4,7 @@ import './connections.ts';
 import './endpoints.ts';
 import './functions.ts';
 import './agents.ts';
+import './folders.ts';
 import './claude.ts';
 import './triggers.ts';
 import './mail.ts';

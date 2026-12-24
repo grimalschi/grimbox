@@ -247,6 +247,17 @@ ALTER TABLE functions ADD COLUMN sites_approval INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE functions ADD COLUMN approval_function_id INTEGER REFERENCES functions(id);
 ALTER TABLE connections ADD COLUMN sites TEXT;
 ALTER TABLE connections ADD COLUMN sites_approval INTEGER NOT NULL DEFAULT 1;
+`, `
+-- The folders in which the admin keeps the agents, and what stands where in them (HA-32). What nobody
+-- has moved has no position.
+CREATE TABLE folders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  folder_id INTEGER REFERENCES folders(id),
+  position INTEGER
+);
+ALTER TABLE agents ADD COLUMN folder_id INTEGER REFERENCES folders(id);
+ALTER TABLE agents ADD COLUMN position INTEGER;
 `];
 
 // How many steps the data has seen is kept in the file itself.

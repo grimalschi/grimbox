@@ -43,16 +43,18 @@ export function knowOp(name: string, input: unknown, result: unknown): void {
   queryClient.setQueryData([name, input], result);
 }
 
-// Runs an operation that changes something: says how it went, and has everything shown read again.
-export async function run<T = any>(name: string, input?: unknown, done?: string): Promise<T | undefined> {
+// Runs an operation that changes something: says how it went, and has everything shown read again, or only
+// what the operation `read` returns, where nothing else can have changed.
+export async function run<T = any>(name: string, input?: unknown, done?: string, read?: string): Promise<T | undefined> {
+  const again = () => queryClient.invalidateQueries(read ? { queryKey: [read] } : exceptSession);
   try {
     const result = await op<T>(name, input);
     if (done) toast.success(done);
-    await queryClient.invalidateQueries(exceptSession);
+    await again();
     return result ?? ({} as T);
   } catch (e) {
     toast.error((e as Error).message);
-    await queryClient.invalidateQueries(exceptSession);
+    await again();
     return undefined;
   }
 }

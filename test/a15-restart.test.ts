@@ -92,7 +92,7 @@ test('DEP-7: a hub brings older data up to date and does not start on newer data
   // Data of the time before the layout was counted, when there were no agents either: the hub
   // takes it over as it is and adds what is new.
   const sites = ['functions', 'connections'].map((table) => `ALTER TABLE ${table} DROP COLUMN sites; ALTER TABLE ${table} DROP COLUMN sites_approval;`).join(' ');
-  layout(0, `${sites} ALTER TABLE functions DROP COLUMN approval_function_id; DROP TABLE agent_sessions; DROP INDEX connections_agent; ALTER TABLE connections DROP COLUMN agent_id; ALTER TABLE journal DROP COLUMN work; DROP TABLE agent_mailboxes; DROP TABLE emails; DROP TABLE mailboxes; DROP TABLE triggers; DROP TABLE agent_endpoints; DROP TABLE agents; ALTER TABLE approvals DROP COLUMN untold; ALTER TABLE approvals DROP COLUMN message;
+  layout(0, `${sites} ALTER TABLE functions DROP COLUMN approval_function_id; DROP TABLE agent_sessions; DROP INDEX connections_agent; ALTER TABLE connections DROP COLUMN agent_id; ALTER TABLE journal DROP COLUMN work; DROP TABLE agent_mailboxes; DROP TABLE emails; DROP TABLE mailboxes; DROP TABLE triggers; DROP TABLE agent_endpoints; DROP TABLE agents; DROP TABLE folders; ALTER TABLE approvals DROP COLUMN untold; ALTER TABLE approvals DROP COLUMN message;
     DELETE FROM tools WHERE name LIKE 'agent_%' OR name LIKE 'mailbox_%'`);
   await hub.start('another-password');
   await hub.signIn();

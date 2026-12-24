@@ -48,8 +48,9 @@ export function AgentPage() {
         // At a name of its own the interface is a stranger to the hub anyway, and may use the browser's storage.
         sandbox={new URL(address.value).origin === location.origin ? SANDBOX : `${SANDBOX} allow-same-origin`}
         allow="clipboard-write"
-        // What is typed goes to the interface without a click on it first.
-        onLoad={(e) => e.currentTarget.focus()}
+        // What is typed goes to the interface without a click on it first, unless the hub needs the keyboard just then:
+        // an agent that is starting is loaded again and again.
+        onLoad={(e) => { if (!document.querySelector('[data-dragging], input:focus, [role=menu], [role=alertdialog]')) e.currentTarget.focus(); }}
       />
     </div>
   );

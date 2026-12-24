@@ -1,20 +1,15 @@
 // The frame around every page: the sidebar, and the page beside it. The interface has two sides: on
 // one the admin works with the agents and decides what they may do, on the other everything is managed.
 import { useState, type ComponentType } from 'react';
-import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
-import { Bot, Cable, CalendarClock, Ellipsis, LogOut, Mail, RotateCw, ScrollText, Server, Settings, ShieldCheck, SlidersHorizontal, SquareFunction, Waypoints } from 'lucide-react';
-import { run, signOut, useOp } from '@/lib/api.ts';
+import { Link, NavLink, Outlet, useLocation } from 'react-router';
+import { Bot, Cable, CalendarClock, LogOut, Mail, ScrollText, Server, Settings, ShieldCheck, SlidersHorizontal, SquareFunction, Waypoints } from 'lucide-react';
+import { signOut, useOp } from '@/lib/api.ts';
 import { plural } from '@/lib/format.ts';
-import { cn } from '@/lib/utils.ts';
+import { AgentList, LIST, ROW } from '@/components/agent-list.tsx';
 import { WaitingApproval } from '@/components/approval.tsx';
-import { RunDot } from '@/components/tag.tsx';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu.tsx';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip.tsx';
 
 type Icon = ComponentType<{ className?: string }>;
-
-const LIST = 'flex min-h-0 flex-1 flex-col gap-px overflow-y-auto px-2 pt-1.5 pb-2';
-const ROW = 'group flex h-[30px] shrink-0 items-center gap-2 rounded-md px-2 text-left text-[13.5px] font-medium text-sidebar-foreground transition-colors hover:bg-sidebar-accent aria-[current=page]:bg-sidebar-accent aria-[current=page]:text-foreground';
 
 // One half of the switch between the sides. `waiting` is how many approval requests wait there.
 function Side({ to, icon: Icon, label, open, waiting = 0 }: { to: string; icon: Icon; label: string; open: boolean; waiting?: number }) {
@@ -37,54 +32,6 @@ function Side({ to, icon: Icon, label, open, waiting = 0 }: { to: string; icon: 
       <TooltipContent side="bottom">{name}</TooltipContent>
     </Tooltip>
   );
-}
-
-// An agent: the state of its container, its name, and how many of its chats hold something new. The
-// button of its menu takes the place of the number under the pointer; where there is none, the agent
-// that is open has it all the time.
-function Agent({ id, name, state, error, unread }: { id: number; name: string; state: string; error: string | null; unread: number }) {
-  const navigate = useNavigate();
-  const restart = async () => {
-    await run('agent_restart', { id });
-    // Its page opens the interface anew.
-    if (location.pathname === `/agents/${id}`) navigate(location.pathname, { replace: true, state: { restarted: Date.now() } });
-  };
-  return (
-    <div className="group/agent relative shrink-0">
-      <NavLink to={`/agents/${id}`} className={cn(ROW, 'group-hover/agent:bg-sidebar-accent', unread > 9 ? 'pr-12' : 'pr-9')}>
-        <RunDot state={state} error={error} />
-        <span className="flex-1 truncate" title={name}>{name}</span>
-        {unread > 0 && <span className="sr-only">{plural(unread, 'unread chat')}</span>}
-      </NavLink>
-      {unread > 0 && (
-        <span aria-hidden data-testid="unread" className="pointer-events-none absolute top-1.5 right-2 rounded-[4px] bg-primary px-1.5 text-[11px] leading-[18px] text-primary-foreground tabular-nums group-hover/agent:invisible group-has-focus-visible/agent:invisible group-has-data-popup-open/agent:invisible pointer-coarse:group-has-aria-[current=page]/agent:invisible">
-          {unread > 99 ? '99+' : unread}
-        </span>
-      )}
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          render={(
-            <button
-              type="button"
-              aria-label={`More about ${name}`}
-              className="absolute top-[3px] right-[3px] grid size-6 place-items-center rounded-[5px] text-muted-foreground opacity-0 outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring group-hover/agent:opacity-100 group-has-focus-visible/agent:opacity-100 data-popup-open:opacity-100 pointer-coarse:group-has-aria-[current=page]/agent:opacity-100"
-            />
-          )}
-        >
-          <Ellipsis className="size-4" />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-40">
-          <DropdownMenuItem onClick={() => navigate(`/manage/agents/${id}`)}><SlidersHorizontal />Settings</DropdownMenuItem>
-          <DropdownMenuItem onClick={restart}><RotateCw />Restart</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </div>
-  );
-}
-
-function Agents() {
-  const { data } = useOp<any[]>('agent_list', undefined, { every: 4000 });
-  return <nav className={LIST}>{data?.map((agent) => <Agent key={agent.id} {...agent} />)}</nav>;
 }
 
 // A section. `waiting` is how many of the things it lists wait for the admin; `attention` says in
@@ -145,7 +92,7 @@ export function Shell() {
             <Side to={managed} icon={SlidersHorizontal} label="Manage" open={!withAgents} />
           </div>
         </div>
-        {withAgents ? <Agents /> : <Sections />}
+        {withAgents ? <AgentList /> : <Sections />}
         <div className="relative">
           {/* The page that lists them all needs no other to show one. */}
           <WaitingApproval waiting={pathname === '/approvals' ? [] : waiting} />
