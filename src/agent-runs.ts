@@ -5,10 +5,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Duplex } from 'node:stream';
 import * as docker from './docker.ts';
-import { ensureImage, dataFolder, builtImageName, requireGvisor, startContainer, unlessStopped, type ContainerSpec } from './containers.ts';
-import { CLAUDE_TOKEN, FOLDERS, SIGN_IN_DATA, SYSTEM, admit, agentRunners, discard, fillSystem, mailFolders, newAgent, nextRun, openFolder, runsOf, signIn } from './agents.ts';
+import { ensureImage, dataFolder, builtImageName, requireGvisor, requireRooms, startContainer, stopContainer, type ContainerSpec } from './containers.ts';
+import { FOLDERS, SYSTEM, admit, agentRunners, discard, fillSystem, keptToList, mailFolders, newAgent, nextRun, openFolder, runsOf } from './agents.ts';
 import { getAgent, getSettings, type Agent } from './db.ts';
-import { readShort, type Declared } from './agent-tools.ts';
+import type { Declared } from './agent-tools.ts';
 
 // What runs: the command, attached to its input and output, until it ends or is ended.
 export type Run = {
@@ -94,40 +94,6 @@ function placesOf(agentId: number, what: keyof typeof AT_ONCE): Places {
   return places.get(key)!;
 }
 
-// ---------- the sign-in to Claude ----------
-
-// A container that is thrown away can only read the sign-in that all agents share: otherwise a call
-// could put another in its place. So it cannot renew it either, and the hub has that done before it
-// ends. Claude Code renews what has less than five minutes left when it is asked for its status.
-const RENEW_MS = 5 * 60_000;
-const RENEWING_MS = 60_000;
-let renewing: Promise<void> | undefined;
-// A sign-in that could not be renewed, because it is over for example, is not tried at every call.
-let renewedAt = 0;
-
-function isEnding(): boolean {
-  try {
-    const { claudeAiOauth } = JSON.parse(readShort(path.join(dataFolder(SIGN_IN_DATA), '.credentials.json')));
-    return claudeAiOauth.expiresAt - Date.now() < RENEW_MS;
-  } catch { return false; }
-}
-
-async function renewSignIn(agent: Agent, image: string): Promise<void> {
-  if (!isEnding() || (!renewing && Date.now() - renewedAt < RENEW_MS) || agent.env.some((e) => e.name === CLAUDE_TOKEN)) return;
-  renewing ??= (async () => {
-    renewedAt = Date.now();
-    const { env, folders } = signIn(agent);
-    const { id, stream } = await startContainer({ name: `sign-in-${nextRun()}`, image, entrypoint: ['claude', 'auth', 'status'], command: [], env, folders, io: 'stdio', gvisor: true });
-    stream.on('error', () => {});
-    stream.resume();
-    const limit = setTimeout(() => stream.destroy(), RENEWING_MS);
-    await new Promise((resolve) => stream.on('close', resolve));
-    clearTimeout(limit);
-    await docker.removeContainer(id);
-  })().catch((e) => console.error(`The sign-in to Claude could not be renewed: ${e.message}`)).finally(() => { renewing = undefined; });
-  await renewing;
-}
-
 // ---------- starting ----------
 
 // Something that is had only while `use` waits for what it was given to: it is kept until the run is gone.
@@ -187,8 +153,8 @@ export async function startRun(wanted: Wanted): Promise<Run> {
 // In a container of its own, with a copy of the agent or with nothing of it but its tools.
 async function beside(agent: Agent, { command, workdir, isClaude, label, depth, signal }: Wanted, copy?: string): Promise<Run> {
   await requireGvisor();
+  if (agent.sites) requireRooms();
   const image = await ensureImage({ files: agent.files, owner: `agent-${agent.id}` }, signal);
-  if (isClaude) await unlessStopped(renewSignIn(agent, image), signal);
   const n = nextRun();
   const own = `${runsOf(agent.id)}/${n}`;
   const credential = `run:${crypto.randomUUID()}`;
@@ -205,8 +171,7 @@ async function beside(agent: Agent, { command, workdir, isClaude, label, depth, 
       openFolder(dataFolder(own));
       await agentRunners.of(agent.id).copyTools(`${own}/files`);
     }
-    const { env, folders } = signIn(agent);
-    fs.mkdirSync(dataFolder(SIGN_IN_DATA), { recursive: true });
+    const { env, guest } = keptToList(agent);
     const spec: ContainerSpec = {
       name: `agent-${agent.id}-run-${n}`,
       image, entrypoint: command, command: [], workdir,
@@ -217,16 +182,13 @@ async function beside(agent: Agent, { command, workdir, isClaude, label, depth, 
       ],
       folders: copy ? {} : each((name) => `${own}/${name}`),
       ...(copy && { copies: each((name) => ({ of: `${copy}/${name}`, changes: `${own}/${name}` })) }),
-      readOnly: { [SYSTEM]: fillSystem(agent, `${own}/system`, token, !copy), ...folders, ...(copy && mailFolders(agent.id)) },
-      io: 'stdio', gvisor: true, processors: 2, memoryGb: 4,
+      readOnly: { [SYSTEM]: fillSystem(agent, `${own}/system`, token, !copy), ...(copy && mailFolders(agent.id)) },
+      io: 'stdio', gvisor: true, guest, processors: 2, memoryGb: 4,
     };
     signal.throwIfAborted();
     const { id, stream } = await startContainer(spec);
-    // A sign-in that ends meanwhile is renewed for what goes on longer.
-    const looking = isClaude ? setInterval(() => void renewSignIn(agent, image), 60_000) : undefined;
     const gone = closed(stream).then(async () => {
-      clearInterval(looking);
-      await docker.removeContainer(id).catch((e) => console.error(`Could not remove a container of agent ${agent.id}: ${e.message}`));
+      await stopContainer(id, 0).catch((e) => console.error(`Could not remove a container of agent ${agent.id}: ${e.message}`));
       await thrownAway();
     });
     return { stream, credential, end: () => stream.destroy(), gone };

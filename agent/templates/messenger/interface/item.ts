@@ -14,8 +14,6 @@ export type Item = {
   // Of what a person said: Claude has not read it yet, because it is at work.
   waits?: boolean;
   bad?: boolean;
-  // Claude Code is not signed in to Claude, which is why there is no answer.
-  signIn?: boolean;
   // Of a thought: how long it took.
   seconds?: number;
   // Of a tool: what it was given, what it returned, and whether it has ended.
@@ -51,12 +49,6 @@ export function apply(items: Items, { item, more, drop }: Change): void {
   if (drop) items.delete(drop);
   // What a tool returned is of no use without the tool.
   if (item && (item.kind || items.has(item.id))) {
-    const [said, answer] = [...items.values()].slice(-2);
-    // What was said without a sign-in is said again after it, so the first time is not shown.
-    if (item.kind === 'user' && answer?.signIn) {
-      items.delete(said.id);
-      items.delete(answer.id);
-    }
     items.set(item.id, { ...items.get(item.id), ...item } as Item);
   }
   const grown = more && items.get(more.id);

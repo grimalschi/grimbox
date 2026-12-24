@@ -182,6 +182,29 @@ export async function gatewayAddress(network: string): Promise<string> {
   return address;
 }
 
+// Makes a network that nothing gets out of, and on which the machine itself has no address.
+export async function createClosedNetwork(name: string, subnet: string, labels: Record<string, string>): Promise<void> {
+  await call('POST', '/networks/create', {
+    Name: name, Driver: 'bridge', Internal: true, EnableIPv6: false, IPAM: { Config: [{ Subnet: subnet }] }, Labels: labels,
+    Options: { 'com.docker.network.bridge.inhibit_ipv4': 'true' },
+  });
+}
+
+export async function listNetworks(label: string): Promise<{ Id: string; Name: string }[]> {
+  return call('GET', `/networks?filters=${encodeURIComponent(JSON.stringify({ label: [label] }))}`);
+}
+
+// Removes a network, from which whoever is still on it is taken first.
+export async function removeNetwork(network: string): Promise<void> {
+  try {
+    const { Containers } = await call('GET', `/networks/${encodeURIComponent(network)}`);
+    for (const id of Object.keys(Containers ?? {})) await call('POST', `/networks/${encodeURIComponent(network)}/disconnect`, { Container: id, Force: true });
+    await call('DELETE', `/networks/${encodeURIComponent(network)}`);
+  } catch (e) {
+    if (!(e instanceof DockerError && e.status === 404)) throw e;
+  }
+}
+
 // Puts a running container on one more network.
 export async function connectNetwork(network: string, container: string): Promise<void> {
   await call('POST', `/networks/${encodeURIComponent(network)}/connect`, { Container: container });

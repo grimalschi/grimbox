@@ -236,6 +236,17 @@ CREATE TABLE agent_sessions (
 );
 -- What whoever did a call for an agent did and printed.
 ALTER TABLE journal ADD COLUMN work TEXT;
+`, `
+-- The sites a container reaches, NULL for everything (RUN-11), whether approval is asked for when it
+-- wants another one, and which function is told of that (AP-13).
+ALTER TABLE agents ADD COLUMN sites TEXT;
+ALTER TABLE agents ADD COLUMN sites_approval INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE agents ADD COLUMN approval_function_id INTEGER REFERENCES functions(id);
+ALTER TABLE functions ADD COLUMN sites TEXT;
+ALTER TABLE functions ADD COLUMN sites_approval INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE functions ADD COLUMN approval_function_id INTEGER REFERENCES functions(id);
+ALTER TABLE connections ADD COLUMN sites TEXT;
+ALTER TABLE connections ADD COLUMN sites_approval INTEGER NOT NULL DEFAULT 1;
 `];
 
 // How many steps the data has seen is kept in the file itself.
@@ -350,7 +361,16 @@ export type OAuthState = {
   needed?: boolean;      // the remote server asked for sign-in and has not got it yet
 };
 
-export type Connection = {
+// The sites a container reaches (RUN-11): these, or everything when there is no list. Whether approval
+// is asked for when it wants another one, and the function that is told of it (AP-13).
+export type Sites = { sites: string[] | null; sites_approval: boolean; approval_function_id: number | null };
+
+function parseSites(row: any): void {
+  row.sites = row.sites && JSON.parse(row.sites);
+  row.sites_approval = !!row.sites_approval;
+}
+
+export type Connection = Sites & {
   id: number;
   name: string;
   server_id: number | null;
@@ -358,13 +378,13 @@ export type Connection = {
   vals: Record<string, string>;
   error: string | null;
   oauth: OAuthState;
-  approval_function_id: number | null;
   created_at: number;
 };
 
 export function parseConnection(row: any): Connection {
   row.vals = JSON.parse(row.vals);
   row.oauth = JSON.parse(row.oauth);
+  parseSites(row);
   return row;
 }
 
@@ -376,7 +396,7 @@ export function getConnection(id: number): Connection | undefined {
 export type EnvVar = { name: string; value: string; secret: boolean };
 
 // What functions and hosted agents have in common: both are HTTP services in containers.
-export type Service = {
+export type Service = Sites & {
   id: number;
   name: string;
   files: FileEntry[];
@@ -398,6 +418,7 @@ export type Agent = Service & { unread: number; schedule: Planned[] };
 export function parseService<S extends Service>(row: any): S {
   row.files = JSON.parse(row.files);
   row.env = JSON.parse(row.env);
+  parseSites(row);
   return row;
 }
 

@@ -2,7 +2,6 @@
 // sessions, so that a caller can do only what the agent offers at the moment.
 import { test, after, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
@@ -153,13 +152,13 @@ test('HA-25: a tool answers once; what does not fit is refused or fails', async 
 test('HA-26: the agent says what its tool has of it, and what stays', async () => {
   await asleep(bank);
   const all = ['/workspace/left.txt', '/home/agent/left.txt', '/workspace/tools/left.txt', '/workspace/memory.txt'];
-  const byHub = ['/var/sign-in/left.txt', '/etc/claude-code/left.txt'];
+  const byHub = ['/etc/claude-code/left.txt'];
 
   // None: nothing of the agent but its tools, and nothing stays.
   for (let i = 0; i < 2; i++) {
     const r = await call('look_none');
     assert.deepEqual([r.workspace, r.memory, r.left, r.key, r.endpoints], [['tools'], null, [null, null, null], null, null]);
-    assert.deepEqual(r.refused, byHub, 'the sign-in that all agents share cannot be changed');
+    assert.deepEqual(r.refused, byHub, 'the part of the hub cannot be changed');
     assert.match(r.kernel, /gvisor/i);
   }
   // Read: the agent as it is at this moment, and nothing stays either.
@@ -199,35 +198,6 @@ test('HA-26: a copy is right whoever the files of the agent belong to', async ()
   assert.equal(docker('exec', `${hub.prefix}agent-${id}`, 'cat', '/workspace/memory.txt'), 'mine');
   await hub.op('agent_remove', { id });
   assert.ok(!fs.existsSync(data(id)));
-});
-
-test('HA-26: the sign-in to Claude can only be read, and is renewed before it ends', async () => {
-  // In place of Claude Code: it renews the sign-in when it is asked for its status, and answers with what it finds.
-  const claude = `#!/usr/bin/env node
-const fs = require('fs');
-const file = process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR + '/.credentials.json';
-if (process.argv[2] === 'auth') { fs.writeFileSync(file, JSON.stringify({ claudeAiOauth: { accessToken: 'renewed', expiresAt: Date.now() + 1e7 } })); process.exit(); }
-require('readline').createInterface({ input: process.stdin }).on('line', () => {
-  const { accessToken } = JSON.parse(fs.readFileSync(file, 'utf8')).claudeAiOauth;
-  let can = 'cannot'; try { fs.writeFileSync(file, 'taken'); can = 'can'; } catch {}
-  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, structured_output: { result: accessToken + ', ' + can + ' change it, key ' + process.env.TOKEN } }));
-});`;
-  const files = [...exampleFiles('agent').map((f) => (f.path === 'Dockerfile' ? { ...f, content: `${f.content}\nCOPY claude /usr/local/bin/claude\nRUN chmod 755 /usr/local/bin/claude\n` } : f)), { path: 'claude', content: claude }];
-  const id = await agentOf('Writer', { files });
-  put(id, 'who.md', '---\ndescription: Says who it is\nstate: none\n---\nSay who you are.');
-  const signIn = path.join(hub.dataDir, 'agents/sign-in/.credentials.json');
-  fs.writeFileSync(signIn, JSON.stringify({ claudeAiOauth: { accessToken: 'old', expiresAt: Date.now() + 60_000 } }));
-  await hub.op('agent_get', { id });
-  for (let i = 0; i < 2; i++) assert.deepEqual(await hub.op('agent_tool_call', { agent_id: id, tool: 'who' }), { is_error: false, answer: 'renewed, cannot change it, key undefined' });
-  // An agent can put there what it likes. The hub waits for nothing in it.
-  fs.rmSync(signIn);
-  execFileSync('mkfifo', [signIn]);
-  const asked = hub.op('agent_tool_call', { agent_id: id, tool: 'who' });
-  await waitFor('its container', () => hub.containers().some((c) => c.includes(`agent-${id}-run-`)));
-  await hub.op('summary_get');
-  await hub.op('agent_remove', { id });
-  assert.equal((await asked).is_error, true);
-  fs.rmSync(signIn);
 });
 
 test('HA-27: a session goes on only with what the agent offered last', async () => {

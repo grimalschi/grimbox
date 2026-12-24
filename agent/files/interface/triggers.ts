@@ -8,6 +8,9 @@ const AT_ONCE = 4;
 let running = 0;
 const queue: (() => void)[] = [];
 
+// The chats in which it answers a program. Whatever is said in one of them later comes too late.
+export const answering = new Set<string>();
+
 type Asked = { name: string; instruction: string; input: unknown; output: object };
 
 const saying = ({ name, instruction, input }: Asked) => `The trigger “${name}” was called by a program. Nobody is looking, and nobody can be asked.
@@ -28,6 +31,7 @@ export async function answerTrigger(req: Request, model: string | undefined, end
   try {
     if (req.signal.aborted) return new Response();
     const chat = crypto.randomUUID();
+    answering.add(chat);
     const { INTERFACE_PORT, PORT, GRIMBOX_SECRET, ...env } = process.env;
     const claude = Bun.spawn([
       'claude', '-p', '--output-format', 'json', '--json-schema', JSON.stringify(asked.output), '--session-id', chat,
@@ -39,6 +43,7 @@ export async function answerTrigger(req: Request, model: string | undefined, end
     const [printed, wrong] = await Promise.all([new Response(claude.stdout).text(), new Response(claude.stderr).text()]);
     await claude.exited;
     req.signal.removeEventListener('abort', stop);
+    answering.delete(chat);
     ended(chat, asked.name);
     let told: any;
     try { told = JSON.parse(printed); } catch { /* told below */ }

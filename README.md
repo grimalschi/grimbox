@@ -186,11 +186,14 @@ which takes a minute or two and about 900 MB of disk space; further agents share
 - **Minimal** is a list of consoles of Claude Code. It is small, and meant to be changed into
   something else by the agent.
 
-The first chat asks to sign in to Claude; in a console, type `/login`. All agents then use this
-sign-in, new ones too. It ends after a few weeks, however much it is used, and somebody has to
-sign in again. An agent can have an account of its own: give it the variable
-`CLAUDE_CODE_OAUTH_TOKEN` in its settings, with a token as `claude setup-token` makes it on your
-computer for a paid plan of Claude. It lasts for a year.
+The page of the first agent asks you to sign in to Claude, with a paid plan of Claude. All agents
+then use this sign-in, new ones too, and it lasts for a year. The hub keeps it, and it is in no
+container: Claude Code in an agent talks to the hub, and the hub to Claude. *Settings* tells since
+when the hub is signed in, and there you can sign in again or sign out. An agent can also have an
+account of its own: give it the variable `ANTHROPIC_API_KEY` in its settings, or
+`CLAUDE_CODE_OAUTH_TOKEN` with a token as `claude setup-token` makes it on your computer. A plan is
+meant for the person who has it. For agents that work for others Anthropic asks for
+[API keys](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use).
 
 Everything that makes an agent is in its folder. This is `/workspace` in the container and
 `agents/<number>/files` in the hub's data:
@@ -270,6 +273,41 @@ is.
 
 What Claude does behind a tool can still be influenced by what it reads there, such as a page of the
 bank. Let a program do what moves money, or require approval for every step.
+## Lists of sites
+
+A new agent reaches no site that you have not allowed: it is kept to a list, and the list is empty. The
+container of a function or a connection reaches everything: the internet, the machine it runs on and its
+network. Choose *Only the sites on a list* in its settings, and it reaches these sites and nothing else;
+take this away from an agent, and it reaches everything too. `example.com` is one site, `*.example.com`
+is every name below it, and `*` is every site, which still leaves out the machine and its network.
+
+When it wants to reach another site, you are asked as for the approval of a tool: in the web interface,
+or through an approval function. *Allow* holds until the container is stopped, *Allow always* puts the
+site on the list. A function that decides about tools can do this unchanged: the tool is called
+`reach_sites`, and the sites are in the arguments. To allow them always it calls `always_url` or answers
+`{"decision": "always"}`.
+
+An agent asks before it goes anywhere, for all the sites that it needs at once, and says in a few words
+what it needs them for. That stands beside the sites, also in what an approval function receives, and it
+proves nothing: an agent that was deceived may say anything. You can take single sites out. It may sleep while it waits: once you have decided, the
+hub tells it in the chat, and it goes on. An agent from before does not know how to be told. Ask it to
+take `/say` over from the interface in [`agent/templates`](agent/templates); until then, write to it once
+you have decided. What a page wants besides in the browser of an agent, for advertising mostly, is refused
+without asking you.
+
+- The hub has to run [in a container](#in-a-container) itself; otherwise a new agent has no list. There is
+  nothing to set up on the machine: the hub makes a network for each container with a list and removes it
+  again. If the hub was killed and Docker then does not find such a network, start it with
+  `docker compose up -d --force-recreate`.
+- Sites are reached over HTTPS and HTTP. What needs SSH, a database or a mail server has to do without a
+  list.
+- A site on the list is open as a whole. An agent that was deceived could still send something to a
+  stranger's account there, for example on `github.com`.
+- An agent talks to Claude also with an empty list, through the hub. That is no way around the list:
+  the hub passes nothing on that would end in the account of somebody else or send the servers of
+  Claude to an address.
+- The list is for the container. The interface of an agent runs in your browser, which reaches every
+  site, and the agent can change its interface.
 
 ## Tests
 
@@ -281,11 +319,11 @@ npm run typecheck
 
 The tests are acceptance tests. They start real hub processes, real containers, real MCP
 clients and a real browser, and use no service on the internet. They need Docker with
-gVisor and the images `mcp/time` and `node:24-alpine`, and Chromium for Playwright
+gVisor and the images `mcp/time`, `node:24-alpine` and `node:24-slim`, and Chromium for Playwright
 (`npx playwright install chromium`). The tests of the web interface build it first. The
-first run also builds the container of the hosted agents and installs the packages of their
-interface, for which it does need the internet; both are kept for later runs, the container as
-the image `grimbox-test-cache`.
+first run also builds the container of the hosted agents and the one in which the hub signs in to
+Claude, and installs the packages of the interfaces, for which it does need the internet; all of it
+is kept for later runs, the containers as images named `grimbox-test-cache`.
 
 ## Working on the web interface
 
@@ -337,10 +375,10 @@ keeps the interface of an agent apart from the pages of the hub.
 | Path | Content |
 | --- | --- |
 | `src/` | The hub; `src/operations/` holds the operations |
-| `agent/` | What an agent is given: once its Dockerfile, its folder and its home; at every start `system/`, and `mail.md` if it can read a mailbox |
+| `agent/` | What an agent is given: once its Dockerfile, its folder and its home; at every start `system/`, `mail.md` if it can read a mailbox, and `sites.md` if it is kept to a list of sites |
 | `web/` | The web interface; `web/src/components/ui/` holds the shadcn/ui components |
 | `dev/` | The hub of a worktree: what starts it, and what stands before it |
-| `test/` | The acceptance tests; `test/fixtures/` holds the servers, the function and the agent they run |
+| `test/` | The acceptance tests; `test/fixtures/` holds the servers, the function, the agent and the sites they run |
 | `docs/` | The specification |
 
 ## License

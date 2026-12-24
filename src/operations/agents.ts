@@ -4,10 +4,12 @@ import { agentRunners, agentData, fillFolders, newAgentFiles, TEMPLATES } from '
 import { connectionOfAgent, refreshAgentTools, toolsToTry } from '../agent-tools.ts';
 import { callTool, CallFailure } from '../calls.ts';
 import { toReview, toolsOf } from '../tools.ts';
+import { needsSignIn } from '../claude.ts';
+import { forgetSites, listChanged } from '../sites.ts';
 import { parseTrigger } from '../triggers.ts';
-import { removeBuiltImage } from '../containers.ts';
+import { hasRooms, removeBuiltImage } from '../containers.ts';
 import { operation, invalid, missing, conflict, files, id, text } from './registry.ts';
-import { serviceInput, definition, insert, update, maskEnv, redactEnv } from './services.ts';
+import { serviceInput, definition, goesOn, insert, update, maskEnv, redactEnv } from './services.ts';
 
 const agentInput = {
   name: text('The name the admin sees'),
@@ -37,6 +39,9 @@ const CHOICES = { endpoint: 'endpoints', mailbox: 'mailboxes' } as const;
 type Choice = keyof typeof CHOICES;
 const chosen = (what: Choice, agentId: number) => all<{ id: number }>(`SELECT ${what}_id AS id FROM agent_${CHOICES[what]} WHERE agent_id = ? ORDER BY id`, agentId).map((r) => r.id);
 
+// Whether these are the ones the agent has; without a list they are.
+const isChosen = (what: Choice, agentId: number, ids?: number[]) => !ids || String([...new Set(ids)].sort((a, b) => a - b)) === String(chosen(what, agentId));
+
 // Gives an agent these and no others; without a list it keeps what it has.
 function choose(what: Choice, agentId: number, ids?: number[]): void {
   if (!ids) return;
@@ -56,7 +61,7 @@ export function existingAgent(agentId: number): Agent {
   return agent;
 }
 
-const summary = (agent: Agent) => ({ id: agent.id, name: agent.name, state: agentRunners.state(agent.id), error: agent.error, unread: agent.unread, schedule: agent.schedule });
+const summary = (agent: Agent) => ({ id: agent.id, name: agent.name, state: agentRunners.state(agent.id), error: agent.error, needs_signin: needsSignIn(agent), unread: agent.unread, schedule: agent.schedule });
 
 // The connection that an agent with tools for others is too (HA-24).
 function asConnection(agentId: number): Record<string, unknown> | null {
@@ -75,7 +80,7 @@ function start(agentId: number): void {
 
 operation({
   name: 'agent_list',
-  description: 'Lists the hosted agents, each with its state and the number of its chats that hold something nobody has seen and what it will do later, if its interface tells that. A hosted agent is a folder with everything that makes the agent, its interface included, and a container with Claude Code that works in it and sleeps until it is used.',
+  description: 'Lists the hosted agents, each with its state, whether it can do nothing until somebody signs the hub in to Claude, and the number of its chats that hold something nobody has seen and what it will do later, if its interface tells that. A hosted agent is a folder with everything that makes the agent, its interface included, and a container with Claude Code that works in it and sleeps until it is used.',
   input: {},
   run: async () => {
     // What is new in an agent only its interface knows.
@@ -92,15 +97,15 @@ operation({
   required: ['id'],
   run: (b) => {
     const agent = existingAgent(b.id);
-    const { files, env, idle_s, stop_s } = agent;
+    const { files, env, idle_s, stop_s, sites, sites_approval, approval_function_id } = agent;
     const { misunderstood } = refreshAgentTools(agent.id);
-    return { ...summary(agent), connection: asConnection(agent.id), misunderstood, files, env: maskEnv(env), idle_s, stop_s, endpoint_ids: chosen('endpoint', agent.id), mailbox_ids: chosen('mailbox', agent.id), triggers: all('SELECT * FROM triggers WHERE agent_id = ? ORDER BY name COLLATE NOCASE', agent.id).map(parseTrigger).map(({ key, agent_id, ...trigger }) => trigger), output: agentRunners.of(agent.id).output() };
+    return { ...summary(agent), connection: asConnection(agent.id), misunderstood, files, env: maskEnv(env), idle_s, stop_s, sites, sites_approval, approval_function_id, endpoint_ids: chosen('endpoint', agent.id), mailbox_ids: chosen('mailbox', agent.id), triggers: all('SELECT * FROM triggers WHERE agent_id = ? ORDER BY name COLLATE NOCASE', agent.id).map(parseTrigger).map(({ key, agent_id, ...trigger }) => trigger), output: agentRunners.of(agent.id).output() };
   },
 });
 
 operation({
   name: 'agent_create',
-  description: 'Creates a hosted agent and starts it, without waiting for the start: agent_get tells how it went. It needs nothing but a name: its folder begins with the interface of a template, and the agent can change it. With files of its own its container can be another one, which has to serve an interface over HTTP on the port given in the environment variable PORT; only /workspace and /home/agent are kept in it.',
+  description: 'Creates a hosted agent and starts it, without waiting for the start: agent_get tells how it went. It needs nothing but a name: its folder begins with the interface of a template, and the agent can change it. With files of its own its container can be another one, which has to serve an interface over HTTP on the port given in the environment variable PORT; only /workspace and /home/agent are kept in it. Without sites it has an empty list of them and asks for approval of each; with null it reaches everything. A hub that does not run in a container cannot keep it to a list, and gives it none.',
   input: {
     ...agentInput,
     template: { enum: TEMPLATES, description: 'What the interface of the agent begins as. messenger, when not given: chats with forks, attached files and a view of the files of the agent; minimal: a list of consoles of Claude Code, small enough to be changed into anything' },
@@ -108,7 +113,8 @@ operation({
   required: ['name'],
   redact: redactEnv,
   run: ({ template = 'messenger', ...b }) => {
-    const a = definition({ files: newAgentFiles, ...b }, named, RESERVED);
+    // It reaches nothing that nobody has allowed, unless another list is given or none (HA-23).
+    const a = definition({ files: newAgentFiles, sites: hasRooms() ? [] : null, ...b }, named, RESERVED);
     if (get('SELECT 1 FROM agents WHERE name = ?', a.name)) throw conflict('Another agent has this name.');
     checkChosen(b);
     const created = tx(() => {
@@ -130,7 +136,7 @@ operation({
 
 operation({
   name: 'agent_update',
-  description: 'Changes the name of a hosted agent, its container, the endpoints whose tools it has, or the mailboxes it can read. What is not given stays as it is. The container is stopped and started again, without waiting for the start.',
+  description: 'Changes the name of a hosted agent, its container, the endpoints whose tools it has, the mailboxes it can read, or the sites it reaches. What is not given stays as it is. The container is stopped and started again, without waiting for the start, unless nothing but its list of sites and who is asked for approval changes.',
   input: { id, ...agentInput },
   required: ['id'],
   redact: redactEnv,
@@ -139,11 +145,17 @@ operation({
     const a = definition({ ...old, ...changes }, named, RESERVED, old.env);
     if (get('SELECT 1 FROM agents WHERE name = ? AND id != ?', a.name, old.id)) throw conflict('Another agent has this name.');
     checkChosen(changes);
-    await agentRunners.of(old.id).change(() => tx(() => {
+    const change = () => tx(() => {
       update('agents', old.id, a);
       choose('endpoint', old.id, changes.endpoint_ids);
       choose('mailbox', old.id, changes.mailbox_ids);
-    }));
+    });
+    if (goesOn(old, a) && isChosen('endpoint', old.id, changes.endpoint_ids) && isChosen('mailbox', old.id, changes.mailbox_ids)) {
+      change();
+      return listChanged('agent', old.id);
+    }
+    await agentRunners.of(old.id).change(change);
+    listChanged('agent', old.id);
     if (JSON.stringify(old.files) !== JSON.stringify(a.files)) await removeImage(old);
     start(old.id);
   },
@@ -170,6 +182,7 @@ operation({
     const agent = existingAgent(b.id);
     await agentRunners.remove(agent.id, agentData(agent.id), async () => {
       run('DELETE FROM agents WHERE id = ?', agent.id);
+      forgetSites({ what: 'agent', id: agent.id });
       await removeImage(agent);
     });
   },

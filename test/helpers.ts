@@ -58,7 +58,9 @@ export function dockerHostAddress(): string {
   return docker('network', 'inspect', 'bridge', '--format', '{{(index .IPAM.Config 0).Gateway}}');
 }
 
-export async function startHub(name: string, opts: { port?: number; dataDir?: string; prefix?: string; password?: string; host?: string; env?: Record<string, string> } = {}) {
+// With `network` the hub runs in a container on this Docker network and keeps its data in a volume, as
+// Docker Compose runs it, but from the present source and with the runtime of the test.
+export async function startHub(name: string, opts: { port?: number; dataDir?: string; prefix?: string; password?: string; host?: string; network?: string; env?: Record<string, string> } = {}) {
   const p = opts.port ?? port();
   const dataDir = opts.dataDir ?? path.join(ROOT, '.test-data', `${name}-${Date.now()}`);
   const prefix = opts.prefix ?? `${process.env.GRIMBOX_DOCKER_PREFIX ?? 'grimbox-test-'}${name}-`;
@@ -68,19 +70,22 @@ export async function startHub(name: string, opts: { port?: number; dataDir?: st
   let password = opts.password ?? PASSWORD;
 
   async function launch(): Promise<void> {
-    child = spawn(process.execPath, [path.join(ROOT, 'src/main.ts')], {
-      env: {
-        ...process.env,
-        GRIMBOX_ADMIN_PASSWORD: password,
-        GRIMBOX_PORT: String(p),
-        GRIMBOX_HOST: opts.host ?? '127.0.0.1',
-        GRIMBOX_PUBLIC_URL: url,
-        GRIMBOX_DATA: dataDir,
-        GRIMBOX_DOCKER_PREFIX: prefix,
-        ...opts.env,
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const main = path.join(ROOT, 'src/main.ts');
+    const env: Record<string, string> = {
+      GRIMBOX_ADMIN_PASSWORD: password,
+      GRIMBOX_PORT: String(p),
+      GRIMBOX_HOST: opts.network ? '0.0.0.0' : opts.host ?? '127.0.0.1',
+      GRIMBOX_PUBLIC_URL: url,
+      GRIMBOX_DATA: opts.network ? '/data' : dataDir,
+      GRIMBOX_DOCKER_PREFIX: prefix,
+      ...opts.env,
+    };
+    const inContainer = () => ['run', '--rm', '--name', `${prefix}hub`, '--network', opts.network!, '-p', `127.0.0.1:${p}:${p}`,
+      '-v', `${ROOT}:${ROOT}:ro`, '-v', `${process.execPath}:/runtime:ro`, '-v', `${prefix}data:/data`, '-v', '/var/run/docker.sock:/var/run/docker.sock',
+      ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), 'node:24-slim', '/runtime', main];
+    child = opts.network
+      ? spawn('docker', inContainer(), { stdio: ['ignore', 'pipe', 'pipe'] })
+      : spawn(process.execPath, [main], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout!.on('data', (d) => { output += d; });
     child.stderr!.on('data', (d) => { output += d; });
     await waitFor('the hub to listen', () => output.includes('grimbox listening'), 20_000);
@@ -150,10 +155,54 @@ export async function startHub(name: string, opts: { port?: number; dataDir?: st
       for (const c of hub.containers()) docker('rm', '-f', c);
       const images = docker('images', '--format', '{{.Repository}}:{{.Tag}}', '--filter', `reference=${prefix}*`);
       for (const i of images.split('\n').filter(Boolean)) docker('rmi', '-f', i);
+      if (opts.network) {
+        docker('volume', 'rm', '-f', `${prefix}data`);
+        for (const n of docker('network', 'ls', '--filter', `label=grimbox.hub=${prefix}`, '--format', '{{.Name}}').split('\n').filter(Boolean)) docker('network', 'rm', n);
+      }
       fs.rmSync(dataDir, { recursive: true, force: true });
     },
   };
   return hub;
+}
+
+// A Docker network in the place of the internet, and on it one stand-in for all its sites: those with
+// these names. What they present themselves with is in `certificate`, a file that a program can be told to trust.
+export function madeUpInternet(name: string, sites: string[], env: string[] = []) {
+  const prefix = `${process.env.GRIMBOX_DOCKER_PREFIX ?? 'grimbox-test-'}${name}-`;
+  const [network, site, folder] = [`${prefix}internet`, `${prefix}site`, path.join(ROOT, '.test-data', `${prefix}${Date.now()}`)];
+  fs.mkdirSync(folder, { recursive: true });
+  const certificate = path.join(folder, 'cert.pem');
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '30', '-subj', '/CN=sites', '-addext', `subjectAltName=${sites.map((s) => `DNS:${s}`)}`, '-keyout', path.join(folder, 'key.pem'), '-out', certificate], { stdio: 'ignore' });
+  fs.chmodSync(path.join(folder, 'key.pem'), 0o644);
+  // Addresses that are kept for examples: they are nowhere, and count as ones of the internet all the
+  // same. A test that runs beside this one has taken others.
+  const isTaken = (subnet: string) => { try { docker('network', 'create', '--subnet', subnet, network); return false; } catch { return true; } };
+  const subnets = ['192.0.2', '198.51.100', '203.0.113'].flatMap((net) => [0, 64, 128, 192].map((from) => `${net}.${from}/26`));
+  while (isTaken(subnets.shift()!)) if (!subnets.length) throw new Error('There is no free network for the made-up internet.');
+  docker('run', '-d', '--name', site, '--network', network, ...sites.flatMap((s) => ['--network-alias', s]), ...env.flatMap((e) => ['-e', e]),
+    '-v', `${folder}:/certificate:ro`, '-v', `${path.join(ROOT, 'test/fixtures/site')}:/site:ro`, 'node:24-alpine', 'node', '/site/server.mjs');
+  const remove = () => {
+    docker('rm', '-f', site);
+    docker('network', 'rm', network);
+    fs.rmSync(folder, { recursive: true, force: true });
+  };
+  return { network, site, certificate, remove };
+}
+
+// Keeps an image that the hub has built, so that the next run finds its layers.
+export function keepImage(image: string, as: string): void {
+  const [kept, before] = [`grimbox-test-cache:${as}`, docker('images', '-q', `grimbox-test-cache:${as}`)];
+  docker('tag', image, kept);
+  // One that something still uses stays.
+  if (before && before !== docker('images', '-q', kept)) try { docker('rmi', before); } catch {}
+}
+
+// Gives a template the packages of its interface, as the image of the hub has them.
+export function installPackages(template: string): void {
+  const folder = `agent/templates/${template}/interface`;
+  if (fs.existsSync(path.join(ROOT, folder, 'node_modules'))) return;
+  docker('run', '--rm', '--user', `${process.getuid!()}`, '-e', 'HOME=/tmp', '-v', `${path.join(ROOT, 'agent')}:/agent`, '-w', `/${folder}`,
+    'oven/bun:1-slim', 'bun', 'install', '--frozen-lockfile', '--config=/agent/files/interface/bunfig.toml');
 }
 
 // Keeps the packages of an interface with its template, where the agents of the next run find them.

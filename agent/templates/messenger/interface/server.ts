@@ -9,9 +9,8 @@ import type { ServerWebSocket } from 'bun';
 import type { Order, Start } from './chat';
 import { apply, type Change, type Item, type Items, type State } from './item';
 import { fileOf, FOLDER, itemsIn, MARK, saved, UPLOADS, whole, withFiles, withoutFiles } from './messages';
-import { SignIn } from './sign-in';
 import { begun, change, clock, NOTHING, saying, schedule, type Task, tasks, useZone, watch } from './tasks';
-import { answerTrigger } from './triggers';
+import { answerTrigger, answering } from './triggers';
 
 // The hub gives the port to listen on, and a secret that its requests carry.
 const { PORT = '8080', GRIMBOX_SECRET, ...ENV } = process.env;
@@ -344,7 +343,7 @@ const chosen = async (asked: string) => (/^[\da-f-]{36}$/.test(asked) ? asked : 
 async function beginning(asked: string): Promise<object> {
   const id = await chosen(asked);
   const chat = id ? await found(id) : undefined;
-  const messages = [{ version: VERSION, offers: offers(), signIn: signIn.step }, { tasks: lasting() }, { chats: await list() }, chat ? { chat: asShown(chat), turn: 0 } : { none: true }];
+  const messages = [{ version: VERSION, offers: offers() }, { tasks: lasting() }, { chats: await list() }, chat ? { chat: asShown(chat), turn: 0 } : { none: true }];
   return { messages, known: chat && markOf(chat) };
 }
 
@@ -414,9 +413,6 @@ function refresh(withinMs: number): void {
 // The chats that went on while the interface was restarted.
 for (const id of fs.readdirSync(CHATS)) live.set(id, new Chat(id, true));
 
-// One sign-in at a time, which every page shows.
-const signIn = new SignIn((step) => sendAll({ signIn: step ?? null }), { ...ENV });
-
 // ---------- HTTP and WebSocket ----------
 
 // A file of the agent may be from a stranger, and its address holds the key to the agent. So nothing
@@ -466,6 +462,13 @@ const server = Bun.serve<PageData>({
       server.timeout(req, 0);
       return answerTrigger(req, memory.model, (chat, name) => void tagSession(chat, CALLED, { dir: FOLDER }).then(() => renameSession(chat, name, { dir: FOLDER })).then(() => refresh(0)).catch(failed));
     }
+    // The hub has something to say in a chat, or asks whether it can.
+    if (name === 'say' && req.method === 'POST') {
+      const { chat, text } = await req.json() as { chat: string; text?: string };
+      if (!/^[\da-f-]{36}$/.test(chat) || !(live.has(chat) || fileOf(chat)) || answering.has(chat)) return new Response('Nothing can be said in this chat.', { status: 404 });
+      if (text) (await started(chat)).order({ say: { id: crypto.randomUUID(), text } });
+      return new Response();
+    }
     // From a page in which something went wrong.
     if (name === 'failed' && req.method === 'POST') {
       failed(`In the page: ${await req.text()}`);
@@ -491,7 +494,7 @@ const server = Bun.serve<PageData>({
     perMessageDeflate: true,
     async open(page) {
       pages.add(page);
-      send(page, { version: VERSION, offers: offers(), signIn: signIn.step });
+      send(page, { version: VERSION, offers: offers() });
       send(page, { tasks: lasting() });
       send(page, { chats: await list() });
     },
@@ -532,9 +535,6 @@ const server = Bun.serve<PageData>({
         if (order.zone) useZone(order.zone);
         if (order.task) changeTask(order.task, order.what);
         if (order.zone || order.task) sendTasks();
-        if (order.signIn) signIn.start();
-        if (order.signIn === false) signIn.stop();
-        if (order.code) signIn.enter(order.code);
       } catch (e) {
         failed(e);
         send(page, { failed: (e as Error).message });

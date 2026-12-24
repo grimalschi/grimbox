@@ -3,7 +3,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import type { Item, Items } from '../item';
 import { Icon, type IconName } from './icons';
 import { Copy, IconButton, Text } from './parts';
-import { addressOf, answer, blank, type Chat, enterCode, fork, signIn, stopSignIn, useKnown } from './state';
+import { addressOf, answer, blank, type Chat, fork } from './state';
 
 type OnFile = (name: string) => void;
 const isPicture = (file: string) => /\.(png|jpe?g|gif|webp|avif|svg)$/i.test(file);
@@ -182,27 +182,6 @@ function Question({ item }: { item: Item }) {
   );
 }
 
-// `isMissing` says that Claude cannot answer without it. Otherwise somebody asked for it.
-export function SignInCard({ isMissing = false }: { isMissing?: boolean }) {
-  const step = useKnown((known) => known.signIn);
-  const [code, setCode] = useState('');
-  return (
-    <div className="card asks">
-      <b>{isMissing ? 'The agent is not signed in to Claude' : 'Sign in to Claude'}</b>
-      {!step ? <p className="dim">Sign in here, and all agents of the hub are signed in.</p>
-        : step.error ? <p className="bad">{step.error}</p>
-        : !step.address ? <p className="dim">One moment…</p> : (
-          <form onSubmit={(e) => { e.preventDefault(); enterCode(code); setCode(''); }}>
-            <p><a href={step.address} target="_blank" rel="noreferrer">Open Claude</a>, agree there, and bring the code that it shows.</p>
-            <input type="text" placeholder="The code" aria-label="The code" value={code} onChange={(e) => setCode(e.target.value)} disabled={step.isChecking} />
-            <div className="buttons"><button type="submit" className="main" disabled={!code.trim() || step.isChecking}>{step.isChecking ? 'Signing in…' : 'Sign in'}</button><button type="button" onClick={stopSignIn}>Cancel</button></div>
-          </form>
-        )}
-      {(!step || step.error) && <div className="buttons"><button type="button" className="main" onClick={signIn}>{step ? 'Try again' : 'Sign in'}</button></div>}
-    </div>
-  );
-}
-
 // ---------- the conversation ----------
 
 export function Attachments({ files, onFile }: { files: string[]; onFile: OnFile }) {
@@ -268,7 +247,7 @@ export function Talk({ chat, onFile }: { chat: Chat; onFile: OnFile }) {
           if (Array.isArray(part)) return <Steps key={part[0].id} steps={part} items={items} onFile={onFile} isLast={isLast} />;
           const { kind, text = '', bad } = part;
           if (kind === 'user') return <Said key={part.id} item={part} chat={id} onFile={onFile} before={all.slice(0, all.indexOf(part)).findLast((item) => item.at)?.at} />;
-          if (kind === 'note') return part.signIn ? <SignInCard key={part.id} isMissing /> : <p key={part.id} className={`note${bad ? ' bad' : text.length > 200 || text.includes('\n') ? ' long' : ''}`}>{text}</p>;
+          if (kind === 'note') return <p key={part.id} className={`note${bad ? ' bad' : text.length > 200 || text.includes('\n') ? ' long' : ''}`}>{text}</p>;
           if (kind === 'tool') return <Question key={part.id} item={part} />;
           // The last words of an answer, which is what one wants to take along.
           const next = parts[i + 1];

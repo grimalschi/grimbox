@@ -34,9 +34,10 @@ const server = http.createServer(async (req, res) => {
     const event = JSON.parse(body);
     const headers = { id: req.headers['ce-id'], source: req.headers['ce-source'], specversion: req.headers['ce-specversion'] };
     fs.appendFileSync(EVENTS, `${JSON.stringify({ ...event, headers, path: req.url, method: req.method })}\n`);
-    const text = String(event.arguments.text ?? '');
+    const text = String(event.arguments.text ?? event.arguments.sites?.[0] ?? '');
     if (text.startsWith('auto')) return json(200, { decision: 'approve' });
     if (text.startsWith('deny')) return json(200, { decision: 'reject' });
+    if (text.startsWith('always')) return json(200, { decision: 'always' });
     if (text.startsWith('fail')) return json(500, { error: 'The approver is broken.' });
     if (text.startsWith('advise')) return void setTimeout(() => json(200, { message: `It only adds a note. ${process.env.SECRET ?? ''}`.trim() }), 1500);
     if (text.startsWith('perhaps')) return json(200, { decision: 'perhaps', message: 'Hard to say.' });

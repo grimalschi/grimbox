@@ -11,7 +11,7 @@ import { domainToASCII, fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { SMTPServer, type SMTPServerSession } from 'smtp-server';
 import { config } from './config.ts';
-import { dataFolder } from './containers.ts';
+import { dataFolder, isDoor } from './containers.ts';
 import { all, get, run, tx } from './db.ts';
 import type { Delivery, Known } from './email.ts';
 
@@ -262,7 +262,8 @@ async function listen(came: () => void): Promise<void> {
     disabledCommands: pair ? ['AUTH'] : ['AUTH', 'STARTTLS'],
     disableReverseLookup: true,
     maxClients: 200,
-    onConnect({ id, remoteAddress }, done) {
+    onConnect({ id, localAddress, remoteAddress }, done) {
+      if (isDoor(localAddress)) return done(refusal(421, 'There is no mail here.'));
       const network = networkOf(remoteAddress);
       connected.set(id, network);
       done([...connected.values()].filter((n) => n === network).length > MOST_FROM_ONE ? refusal(421, 'There are too many connections from you.') : null);

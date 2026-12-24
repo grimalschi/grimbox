@@ -2,6 +2,7 @@
 import { useEffect } from 'react';
 import { Link, Navigate, useLocation, useParams } from 'react-router';
 import { knowOp, useOp } from '@/lib/api.ts';
+import { SignInBar } from '@/components/claude.tsx';
 import { Empty, Note, Page } from '@/components/page.tsx';
 
 const LAST = 'last-agent';
@@ -36,17 +37,20 @@ export function AgentPage() {
   if (error) return <div className="p-4"><Note kind="bad">{error.message}</Note></div>;
   if (!address) return null;
   return (
-    <iframe
-      // The interface is opened anew after a restart.
-      key={state?.restarted}
-      title={agent?.name ?? 'Agent'}
-      src={address.value}
-      className="block size-full"
-      // At a name of its own the interface is a stranger to the hub anyway, and may use the browser's storage.
-      sandbox={new URL(address.value).origin === location.origin ? SANDBOX : `${SANDBOX} allow-same-origin`}
-      allow="clipboard-write"
-      // What is typed goes to the interface without a click on it first.
-      onLoad={(e) => e.currentTarget.focus()}
-    />
+    <div className="flex size-full flex-col">
+      {agent?.needs_signin && <SignInBar />}
+      <iframe
+        // The interface is opened anew after a restart.
+        key={state?.restarted}
+        title={agent?.name ?? 'Agent'}
+        src={address.value}
+        className="block min-h-0 w-full flex-1"
+        // At a name of its own the interface is a stranger to the hub anyway, and may use the browser's storage.
+        sandbox={new URL(address.value).origin === location.origin ? SANDBOX : `${SANDBOX} allow-same-origin`}
+        allow="clipboard-write"
+        // What is typed goes to the interface without a click on it first.
+        onLoad={(e) => e.currentTarget.focus()}
+      />
+    </div>
   );
 }

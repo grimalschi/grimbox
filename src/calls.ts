@@ -113,7 +113,7 @@ export const cancelled = () => new CallFailure('cancelled', 'Cancelled: the call
 // Check 5 of R-1: fails unless the call is approved.
 export async function approved(label: string, request: ApprovalRequest, functionId: number | null, journalId: number, signal: AbortSignal): Promise<void> {
   run('UPDATE journal SET arguments = ? WHERE id = ?', kept(request.arguments), journalId);
-  const how = await requestApproval(request, functionId, journalId, signal);
+  const how = await requestApproval(request, functionId, journalId, signal).ended;
   if (how === 'rejected') throw new CallFailure('rejected', `Rejected: the call of ${label} was not approved.`);
   if (how === 'timed out') throw new CallFailure('timed out', `Timed out: nobody approved the call of ${label} in time.`);
   if (how === 'cancelled') throw cancelled();

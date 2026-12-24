@@ -50,15 +50,14 @@ test('A-20: an agent runs under gVisor and its interface is reached at its addre
   }
   assert.equal((await hub.op('secret_show', { kind: 'agent_value', id, name: 'TOKEN' })).value, SECRET);
 
-  // HA-3, HA-4, HA-14, HA-16, RUN-9: gVisor, its limits, and nothing of the machine but its two
-  // folders, the one with the sign-in of all agents, and the part of the hub, which it may only read.
+  // HA-3, HA-4, HA-16, RUN-9: gVisor, its limits, and nothing of the machine but its two folders and the
+  // part of the hub, which it may only read.
   const [made] = JSON.parse(docker('inspect', container(id)));
   assert.equal(made.HostConfig.Runtime, 'runsc');
   assert.equal(made.HostConfig.NanoCpus, 2_000_000_000);
   assert.equal(made.HostConfig.Memory, 4 * 1024 ** 3);
   assert.deepEqual(made.Mounts.map((m: any) => [m.Source, m.Destination, m.RW]).sort(), [
     [folder(id), '/workspace', true], [path.join(data(id), 'home'), '/home/agent', true], [path.join(data(id), 'system'), '/etc/claude-code', false],
-    [path.join(hub.dataDir, 'agents/sign-in'), '/var/sign-in', true],
   ]);
 
   // RUN-8: a container that somebody starts from this image is not taken for one of the hub.
@@ -404,26 +403,6 @@ test('A-20: an agent whose folder cannot be made is not left behind', async () =
   fs.chmodSync(agents, 0o755);
   assert.deepEqual((await hub.op('agent_list')).map((a: any) => a.name), before.map((a: any) => a.name));
   await hub.op('agent_remove', { id: await create('No room') });
-});
-
-test('A-20: all agents have the same sign-in to Claude, but one with a token of its own', async () => {
-  const token = async (id: number) => (await (await fetch(await address(id))).json() as any).claude;
-  const files = changed('server.mjs', (s) => `console.log('signs in with', process.env.CLAUDE_CODE_OAUTH_TOKEN);\n${s}`);
-  const [one, own] = [await create('Signed in', { idle_s: 300 }), await create('Own account', { files, env: [{ name: 'CLAUDE_CODE_OAUTH_TOKEN', value: 'its own', secret: true }], idle_s: 300 })];
-  assert.equal(await token(one), undefined);
-  assert.equal(await token(own), 'its own');
-  assert.match((await hub.op('agent_get', { id: own })).output, /signs in with \*{8}/);
-
-  // What Claude Code keeps of a sign-in in one agent is there for all of them, also when that agent
-  // is gone, but not for the one with its own token.
-  const inside = (id: number, script: string) => docker('exec', container(id), 'sh', '-c', script);
-  assert.equal(inside(one, 'echo "$CLAUDE_SECURESTORAGE_CONFIG_DIR $ANTHROPIC_CONFIG_DIR"'), '/var/sign-in /var/sign-in');
-  inside(one, 'echo made-up > /var/sign-in/.credentials.json');
-  await hub.op('agent_remove', { id: one });
-  const later = await create('Created later', { idle_s: 300 });
-  await running(later);
-  assert.equal(inside(later, 'cat /var/sign-in/.credentials.json'), 'made-up');
-  assert.doesNotMatch(inside(own, 'env; ls /var'), /sign-in/);
 });
 
 test('HA-6: a request that offers another protocol than WebSocket is served as usual', async () => {

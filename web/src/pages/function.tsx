@@ -11,11 +11,11 @@ import { useConfirm } from '@/components/confirm.tsx';
 import { FilesEditor, Segmented } from '@/components/editors.tsx';
 import { Copyable, Field } from '@/components/fields.tsx';
 import { Loading, Note, Page, Properties, Property, Section } from '@/components/page.tsx';
-import { Lifetime, Output, Variables } from '@/components/service-form.tsx';
+import { Approver, Lifetime, Output, Sites, Variables } from '@/components/service-form.tsx';
 import { RunState, Tag } from '@/components/tag.tsx';
 
 const BLANK = {
-  name: '', kind: 'files', image: '', env: [], idle_s: null, stop_s: null,
+  name: '', kind: 'files', image: '', env: [], idle_s: null, stop_s: null, sites: null, sites_approval: true, approval_function_id: null,
   files: [
     { path: 'Dockerfile', content: 'FROM node:24-alpine\nCOPY server.mjs /app/server.mjs\nCMD ["node", "/app/server.mjs"]\n' },
     { path: 'server.mjs', content: "import http from 'node:http';\n\nhttp.createServer((req, res) => {\n  res.end('Hello from a function.\\n');\n}).listen(process.env.PORT);\n" },
@@ -38,7 +38,10 @@ export function FunctionPage() {
   if (!f) return <Page crumbs={crumbs} title="…"><Loading /></Page>;
 
   const set = (patch: Record<string, unknown>) => setF({ ...f, ...patch });
-  const definition = () => ({ name: f.name, kind: f.kind, image: f.image, files: f.files, env: f.env, idle_s: f.idle_s, stop_s: f.stop_s });
+  const definition = () => {
+    const { name, kind, image, files, env, idle_s, stop_s, sites, sites_approval, approval_function_id } = f;
+    return { name, kind, image, files, env, idle_s, stop_s, sites, sites_approval, approval_function_id };
+  };
   const save = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -82,7 +85,7 @@ export function FunctionPage() {
         <Properties>
           <Property icon={Link2} label="Address"><span data-testid="function-url" className="contents"><Copyable text={data.url} /></span></Property>
           <Property icon={ShieldCheck} label="Decides approvals for">
-            {data.approves_for.length ? data.approves_for.map((c: string) => <Tag key={c} mono>{c}</Tag>) : <span className="text-faint">No connection</span>}
+            {data.approves_for.length ? data.approves_for.map((c: string) => <Tag key={c} mono>{c}</Tag>) : <span className="text-faint">Nothing</span>}
           </Property>
         </Properties>
       )}
@@ -113,6 +116,10 @@ export function FunctionPage() {
         <Section title="Environment variables" description="What the function needs to know, such as the token of a bot. Secrets are never shown to agents. The hub adds PORT.">
           <Variables env={f.env} onChange={(env) => set({ env })} placeholder="BOT_TOKEN" stored={isNew ? undefined : { kind: 'function_value', id }} />
         </Section>
+
+        <Sites rules={f} stored={data?.sites} onChange={set}>
+          <Approver id={f.approval_function_id} onChange={(approval_function_id) => set({ approval_function_id })} except={isNew ? undefined : id} />
+        </Sites>
 
         <Lifetime what="function" times={f} onChange={set} />
 

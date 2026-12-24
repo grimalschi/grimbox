@@ -80,13 +80,13 @@ export class Terminal {
 
   // Returns what the command has printed since the last read. With nothing new it waits a while first.
   // Here and below, without a number the present run is meant.
-  async read(id?: number): Promise<{ output: string; ended: boolean; message: string }> {
+  async read(id?: number, patience = READ_WAIT_MS): Promise<{ output: string; ended: boolean; message: string }> {
     const s = this.session;
     if (!s || !this.is(s, id)) return { output: '', ended: true, message: this.none(id) };
     this.attended(s);
     if (!s.unread && !s.ended) {
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, READ_WAIT_MS);
+        const timer = setTimeout(resolve, patience);
         s.wake.push(() => { clearTimeout(timer); resolve(); });
       });
     }

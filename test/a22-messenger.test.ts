@@ -383,6 +383,29 @@ test('A-22: a person works with an agent through its messenger', async (t) => {
     fs.rmSync(folder('tasks', 'Orders.md'));
   });
 
+  // What the hub says to the interface, or only asks, about a chat.
+  const TELL = `curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/say -d`;
+  const allowed = 'The admin has allowed example.com, but not example.org.';
+
+  await step('the hub says something in a chat that nobody has open, and Claude goes on there', async () => {
+    await page.goto(await address(id));
+    await button('New chat').click();
+    await say('run: printf %s "$CLAUDE_CODE_SESSION_ID" > chat-id.txt');
+    await answered('The command has finished.');
+    await atRest();
+    const chat = fs.readFileSync(folder('chat-id.txt'), 'utf8');
+    await button('New chat').click();
+    const tell = (told: object) => docker('exec', `${hub.prefix}agent-${id}`, 'sh', '-c', `${TELL} "$0"`, JSON.stringify(told));
+    assert.deepEqual([tell({ chat }), tell({ chat: crypto.randomUUID() })], ['200', '404'], 'it says whether that is possible');
+    assert.equal(tell({ chat, text: `<grimbox>\n${allowed}\n</grimbox>` }), '200');
+    await waitFor('the answer to be counted', async () => (await unread()) === 1, 30_000);
+    await page.locator('aside li.chat').filter({ hasText: 'chat-id.txt' }).first().getByRole('button').first().click();
+    // It is a remark, and not something that a person said.
+    await page.locator('.note').getByText(allowed, { exact: true }).waitFor();
+    assert.equal((await said()).length, 1);
+    await answered(allowed);
+  });
+
   await step('a program asks the agent something and gets an answer in the format it wants', async () => {
     const output = { type: 'object', properties: { decision: { enum: ['approve', 'reject'] } }, required: ['decision'], additionalProperties: false };
     const answers = (decision: string) => `replies: ${JSON.stringify([[{ type: 'tool_use', name: 'StructuredOutput', input: { decision } }]])}`;
@@ -406,19 +429,10 @@ test('A-22: a person works with an agent through its messenger', async (t) => {
     const [status, { error }] = await ask();
     assert.equal(status, 502);
     assert.match(error, /\w/);
-  });
-
-  await step('an agent that is not signed in to Claude is signed in from the page', async () => {
-    // Nobody outside is asked anything: the sign-in is begun, not made.
-    const blocked = { ...env, ANTHROPIC_AUTH_TOKEN: '', HTTPS_PROXY: 'http://127.0.0.1:9', NO_PROXY: new URL(model.url).hostname };
-    const other = (await hub.op('agent_create', { name: 'Stranger', template: 'messenger', idle_s: 300, env: Object.entries(blocked).map(([name, value]) => ({ name, value })) })).id;
-    await running(other);
-    await page.goto(await address(other));
-    await say('hello');
-    await page.getByText('The agent is not signed in to Claude').waitFor();
-    await button('Sign in').click();
-    assert.match((await page.getByRole('link', { name: 'Open Claude' }).getAttribute('href'))!, /^https:\/\/claude\.(ai|com)\//);
-    await page.getByLabel('The code').waitFor();
+    // Nothing can be said later in the chat in which it answers a program.
+    const command = `${TELL} "{\\"chat\\": \\"$CLAUDE_CODE_SESSION_ID\\"}" > can-say.txt`;
+    await hub.op('trigger_update', { id: trigger, instruction: `replies: ${JSON.stringify([[{ type: 'tool_use', name: 'Bash', input: { command, description: 'Ask' } }], [{ type: 'tool_use', name: 'StructuredOutput', input: { decision: 'approve' } }]])}` });
+    assert.deepEqual([await ask(), fs.readFileSync(folder('can-say.txt'), 'utf8')], [[200, { decision: 'approve' }], '404']);
   });
 
   assert.deepEqual(problems, []);

@@ -2,7 +2,7 @@
 // session the steps that the agent offers at the moment are buttons.
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { op, useOp } from '@/lib/api.ts';
-import { decide } from '@/components/approval.tsx';
+import { decideCall } from '@/components/approval.tsx';
 import { Button } from '@/components/ui/button.tsx';
 import { Checkbox } from '@/components/ui/checkbox.tsx';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog.tsx';
@@ -118,8 +118,8 @@ export function TryTool({ agent, connection, tool, onClose }: { agent: { id: num
         {waiting && (
           <div className="flex items-center gap-1.5 rounded-lg bg-muted px-3 py-2 text-[13px]" data-testid="needs-approval">
             <span className="mr-auto">This needs approval, as it would from any caller.</span>
-            <Button size="sm" variant="destructive" onClick={() => decide(waiting.id, 'reject')}>Reject</Button>
-            <Button size="sm" onClick={() => decide(waiting.id, 'approve')}>Approve</Button>
+            <Button size="sm" variant="destructive" onClick={() => decideCall(waiting, 'reject')}>Reject</Button>
+            <Button size="sm" onClick={() => decideCall(waiting, 'approve')}>Approve</Button>
           </div>
         )}
         {taken && !waiting && <p className="animate-pulse text-[13px] text-muted-foreground">{agent.name} is at work{taken === tool.name || taken === 'start' ? '' : `: ${taken}`}…</p>}

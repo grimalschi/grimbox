@@ -1,7 +1,8 @@
 // What the operations on functions and on hosted agents have in common: both are HTTP services in
 // containers, defined and stored in the same way.
-import { run, type EnvVar, type Service } from '../db.ts';
+import { run, type EnvVar, type Service, type Sites } from '../db.ts';
 import { invalid, checkFiles, IDENT, MASK, seconds } from './registry.ts';
+import { approverInput, sitesInput, sitesOf } from './sites.ts';
 
 export const serviceInput = (what: string) => ({
   env: {
@@ -16,9 +17,11 @@ export const serviceInput = (what: string) => ({
   },
   idle_s: seconds(`How long the ${what} keeps running after its last use; null: the default of the hub`),
   stop_s: seconds(`How long the ${what} is given to save its state when stopped; null: the default of the hub`),
+  ...sitesInput,
+  ...approverInput,
 });
 
-type Definition = Pick<Service, 'name' | 'files' | 'env' | 'idle_s' | 'stop_s'>;
+type Definition = Pick<Service, 'name' | 'files' | 'env' | 'idle_s' | 'stop_s' | keyof Sites>;
 
 // Checks what defines a service, which has no files when none are given. `named` checks its name;
 // `reserved` are the variables the hub sets itself; `stored` supplies the secret values the caller
@@ -37,11 +40,19 @@ export function definition(b: any, named: (name: string) => string, reserved: st
     return kept;
   });
   if (new Set(env.map((e) => e.name)).size !== env.length) throw invalid('Two environment variables have the same name.');
-  return { name, files: b.files ? checkFiles(b.files) : [], env, idle_s: b.idle_s ?? null, stop_s: b.stop_s ?? null };
+  return { name, files: b.files ? checkFiles(b.files) : [], env, idle_s: b.idle_s ?? null, stop_s: b.stop_s ?? null, ...sitesOf(b) };
+}
+
+// Whether a container can go on through a change of what defines it. Which sites it reaches and who is
+// asked for others the hub looks up each time, unless the list comes or goes (RUN-11).
+export function goesOn(old: Service, now: Definition): boolean {
+  const lookedUp = Object.keys({ ...sitesInput, ...approverInput });
+  return !old.error && !old.sites === !now.sites
+    && Object.entries(now).every(([name, value]) => lookedUp.includes(name) || JSON.stringify(value) === JSON.stringify(old[name as keyof Service]));
 }
 
 // The columns of a definition and what they hold.
-const columns = (d: Definition): [string, any][] => Object.entries(d).map(([name, value]) => [name, Array.isArray(value) ? JSON.stringify(value) : value]);
+const columns = (d: Definition): [string, any][] => Object.entries(d).map(([name, value]) => [name, Array.isArray(value) ? JSON.stringify(value) : typeof value === 'boolean' ? Number(value) : value]);
 
 export function insert(table: 'functions' | 'agents', d: Definition): number {
   const all = [...columns(d), ['created_at', Date.now()] as const];

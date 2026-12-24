@@ -16,10 +16,12 @@ import { handleFunctionRequest, functionRunners } from './functions.ts';
 import { handleAgentRequest, handleAgentUpgrade, handleFromAgent, removeOldRuns, agentAddress, agentNamed, agentsReachTheHubAt, agentRunners, startWaking, stopWaking, wakeWhoIsDue } from './agents.ts';
 import * as oauthServer from './oauth-server.ts';
 import { oauthProvider, connectionForState, CALLBACK_PATH } from './oauth-client.ts';
-import { approvalForToken, cancelLeftovers, decide, stopTelling } from './approvals.ts';
+import { approvalForToken, cancelLeftovers, decide, sitesOf, stopTelling } from './approvals.ts';
 import { handleTrigger } from './triggers.ts';
 import { runners, fieldValues, substitute } from './runtime.ts';
-import { addressForAgents, locateHub, removeLeftovers } from './containers.ts';
+import { addressForAgents, doorsAreOpenedBy, isDoor, locateHub, removeLeftovers, startNothingMore } from './containers.ts';
+import { openDoor } from './door.ts';
+import { endSignIn } from './claude-signin.ts';
 import { prepareHubConnection } from './hub-connection.ts';
 import { removeEmailsBefore, startMail, stopMail } from './mail.ts';
 import { closeSandbox } from './sandbox.ts';
@@ -73,32 +75,45 @@ function approvalPage(token: string, justDecided = false): string | undefined {
   const a = approvalForToken(token);
   if (!a) return undefined;
   const r = a.request;
-  const verb = a.approves ? 'Approve' : 'Reject';
-  const details = `<dl class="facts">
-<dt>Tool</dt><dd><code>${esc(r.tool)}</code> of <b>${esc(r.connection)}</b></dd>
+  const sites = sitesOf(r);
+  const it = !sites ? 'call' : sites.length > 1 ? 'sites' : 'site';
+  const verb = !a.approves ? 'Reject' : sites ? 'Allow' : 'Approve';
+  const what = sites
+    ? `<dt>${it === 'site' ? 'Site' : 'Sites'}</dt><dd>${sites.map((site) => `<code>${esc(site)}</code>`).join('<br>')}</dd>
+<dt>For</dt><dd>${esc(r.key)}</dd>${r.arguments.why ? `\n<dt>It says</dt><dd>“${esc(r.arguments.why)}”</dd>` : ''}`
+    : `<dt>Tool</dt><dd><code>${esc(r.tool)}</code> of <b>${esc(r.connection)}</b></dd>
 ${r.step ? `<dt>Step</dt><dd><code>${esc(r.step)}</code></dd>` : ''}
 ${r.before?.length ? `<dt>Before it</dt><dd>${r.before.map((b: any) => `<code>${esc(b.step)}</code> ${esc(JSON.stringify(b.arguments))}`).join('<br>')}</dd>` : ''}
 ${r.said !== undefined ? `<dt>It said</dt><dd>${esc(typeof r.said === 'string' ? r.said : JSON.stringify(r.said))}</dd>` : ''}
-<dt>${r.endpoint ? 'Endpoint' : 'Key'}</dt><dd>${r.endpoint ? `<code>${esc(r.endpoint)}</code>, key ` : ''}${esc(r.key)}</dd>
+<dt>${r.endpoint ? 'Endpoint' : 'Key'}</dt><dd>${r.endpoint ? `<code>${esc(r.endpoint)}</code>, key ` : ''}${esc(r.key)}</dd>`;
+  const details = `<dl class="facts">
+${what}
 <dt>Requested</dt><dd>${esc(new Date(a.created_at).toISOString().replace('T', ' ').slice(0, 19))} UTC</dd>
-</dl><div class="label">Arguments</div><pre class="code">${esc(JSON.stringify(r.arguments, null, 2))}</pre>`;
+</dl>${sites ? '' : `<div class="label">Arguments</div><pre class="code">${esc(JSON.stringify(r.arguments, null, 2))}</pre>`}`;
   if (a.status !== 'waiting') {
     const note = justDecided ? 'Done.' : 'This request is no longer waiting.';
-    return page('Approval', `<h1>${note}</h1><p>The call was <span class="badge ${a.status === 'approved' ? 'ok' : 'bad'}">${esc(a.status)}</span>.</p>${details}`);
+    const how = sites && a.status === 'approved' ? 'allowed' : a.status;
+    return page('Approval', `<h1>${note}</h1><p>The ${it} ${it === 'sites' ? 'were' : 'was'} <span class="badge ${a.status === 'approved' ? 'ok' : 'bad'}">${esc(how)}</span>.</p>${details}`);
   }
-  return page('Approval', `<h1>${verb} this call?</h1>
-<p class="muted">An agent wants to call a tool that requires approval. The call waits until it is decided.</p>${details}
-<form method="post"><div class="row-actions"><button class="btn ${a.approves ? 'primary' : 'danger'}" type="submit">${verb}</button></div></form>`);
+  return page('Approval', `<h1>${verb} ${it === 'sites' ? 'these' : 'this'} ${it}?</h1>
+<p class="muted">${sites
+    ? `A container wants to reach ${it === 'sites' ? 'sites that are' : 'a site that is'} not on its list. “Allow” holds until the container is stopped, “Allow always” puts the ${it} on the list.`
+    : 'An agent wants to call a tool that requires approval. The call waits until it is decided.'}</p>${details}
+<form method="post"><div class="row-actions"><button class="btn ${a.approves ? 'primary' : 'danger'}" type="submit">${verb}</button>${
+  sites && a.approves ? `<button class="btn" type="submit" formaction="${token}/always">Allow always</button>` : ''}</div></form>`);
 }
 
-// A POST decides; a GET, which is what a browser or a link previewer sends, shows the request and a button.
-async function handleApproval(req: http.IncomingMessage, res: http.ServerResponse, token: string): Promise<void> {
+// A POST decides, for sites also for good; a GET, which is what a browser or a link previewer sends,
+// shows the request and a button.
+async function handleApproval(req: http.IncomingMessage, res: http.ServerResponse, token: string, forGood: boolean): Promise<void> {
   if (req.method === 'GET') {
+    // The page of the request has both buttons.
+    if (forGood) { res.writeHead(302, { Location: `../${token}` }); res.end(); return; }
     const body = approvalPage(token);
     return body ? html(res, 200, body) : html(res, 404, page('Approval', '<h1>Unknown address</h1><p>There is no approval request at this address.</p>'));
   }
   if (req.method !== 'POST') { res.writeHead(405); res.end(); return; }
-  const result = decide(token);
+  const result = decide(token, forGood);
   if (!result) return json(res, 404, { error: 'There is no approval request at this address.' });
   if ((req.headers.accept ?? '').includes('text/html')) return html(res, 200, approvalPage(token, true)!);
   json(res, 200, result);
@@ -155,7 +170,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   if ((m = /^\/mcp\/([^/]+)\/?$/.exec(p))) return handleEndpoint(req, res, named(m[1]));
   if (p.startsWith('/api/')) return handleApi(req, res, p.slice('/api/'.length));
   if ((m = /^\/trigger\/([\w-]+)$/.exec(p))) return handleTrigger(req, res, m[1]);
-  if ((m = /^\/approval\/([A-Za-z0-9_-]+)$/.exec(p))) return handleApproval(req, res, m[1]);
+  if ((m = /^\/approval\/([A-Za-z0-9_-]+)(\/always)?$/.exec(p))) return handleApproval(req, res, m[1], !!m[2]);
 
   if ((m = /^\/\.well-known\/oauth-protected-resource\/mcp\/([^/]+)$/.exec(p))) return json(res, 200, oauthServer.protectedResourceMetadata(named(m[1])));
   if (p === '/.well-known/oauth-authorization-server') return json(res, 200, oauthServer.authorizationServerMetadata());
@@ -209,9 +224,10 @@ function pruneJournal(): void {
   forgetOldSessions();
 }
 
-// Start: find out where the hub runs (DEP-2), then clean up what an earlier run left behind (RUN-7, AP-10).
-await locateHub();
+// Start: clean up what an earlier run left behind (RUN-7, AP-10), networks the hub is still on among
+// it, and find out where the hub runs (DEP-2).
 const removed = await removeLeftovers();
+await locateHub();
 await removeOldRuns();
 cancelLeftovers();
 closeOldSessions();
@@ -220,7 +236,8 @@ pruneJournal();
 setInterval(pruneJournal, 3600_000).unref();
 prepareHubConnection();
 
-// Where hosted agents reach their endpoints (HA-15): on the network they are on and on nothing else.
+// Where hosted agents reach Claude and their endpoints (HA-14, HA-15): on the network they are on and on
+// nothing else.
 const inside = http.createServer(answering(handleFromAgent));
 try {
   const address = await addressForAgents();
@@ -228,8 +245,13 @@ try {
   inside.on('error', (e) => console.error('The server for hosted agents reported an error:', e));
   agentsReachTheHubAt(`http://${address}:${(inside.address() as net.AddressInfo).port}`);
 } catch (e: any) {
-  console.error(`The hub cannot listen where hosted agents could reach it, so they will not have the tools of endpoints: ${e.message}`);
+  console.error(`The hub cannot listen where hosted agents could reach it, so they will have neither Claude nor the tools of endpoints: ${e.message}`);
 }
+
+// RUN-11: a container that is kept to a list of sites finds its door at the address of the hub, and
+// nothing else of the hub.
+doorsAreOpenedBy((address, guest) => openDoor(address, guest, answering((req, res) => handleFromAgent(req, res, guest.id))));
+server.on('connection', (socket) => { if (isDoor(socket.localAddress)) socket.destroy(); });
 
 await startMail(wakeWhoIsDue);
 
@@ -252,6 +274,7 @@ async function shutdown(): Promise<void> {
   stopping = true;
   console.log('grimbox stopping: stopping containers');
   endSessions('The hub was stopped.');
+  startNothingMore();
   stopTelling();
   stopWaking();
   stopMail();
@@ -260,7 +283,7 @@ async function shutdown(): Promise<void> {
     s.closeAllConnections();
   }
   await endAllRuns();
-  await Promise.all([runners.stopAll(), functionRunners.stopAll(), agentRunners.stopAll()]);
+  await Promise.all([runners.stopAll(), functionRunners.stopAll(), agentRunners.stopAll(), endSignIn()]);
   await closeSandbox();
   process.exit(0);
 }

@@ -117,11 +117,17 @@ function copy({ data: to, prefix }: Settings): void {
 
 // ---------- the hub ----------
 
-// Installs the packages, if others are wanted than there are, and builds the web interface.
+// Installs the packages, if others are wanted than there are, and builds the web interface. New agents are
+// given the packages of their interface as well, as by the image of the hub: they start without fetching any.
 function build(): Promise<unknown> {
   const [installed, wanted] = ['node_modules/.package-lock.json', 'package-lock.json'].map((file) => fs.statSync(path.join(here, file), { throwIfNoEntry: false })?.mtimeMs ?? 0);
   const install = installed < wanted ? 'npm ci --prefer-offline --no-audit --no-fund --loglevel=error && ' : '';
-  return promisify(execFile)('sh', ['-c', `${install}npm run build -- --logLevel error`], { cwd: here });
+  const start = promisify(execFile);
+  return Promise.all([
+    start('sh', ['-c', `${install}npm run build -- --logLevel error`], { cwd: here }),
+    start('docker', ['run', '--rm', '--user', `${process.getuid!()}`, '-e', 'HOME=/tmp', '-v', `${here}/agent:/agent`, 'oven/bun:1-slim', 'sh', '-c',
+      'for folder in /agent/templates/*/interface; do cd $folder && bun install --frozen-lockfile --config=/agent/files/interface/bunfig.toml || exit; done']),
+  ]);
 }
 
 function stop(name: string): void {

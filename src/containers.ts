@@ -15,7 +15,7 @@ const LABEL = 'grimbox.hub';
 // ---------- where the hub itself runs (DEP-2, DEP-4) ----------
 
 // Set when the hub runs in a container: where its data is for the Docker daemon, and its network.
-let place: { volume?: { name: string; base: string }; hostDir?: string; onHost?: string; network?: string } = {};
+let place: { volume?: { name: string; base: string }; hostDir?: string; network?: string } = {};
 
 // Docker's default network. A container under gVisor has to be on it: on any other network Docker
 // answers what a container asks about names in a way that needs the kernel gVisor replaces.
@@ -36,8 +36,8 @@ export async function locateHub(): Promise<void> {
     .sort((a: any, b: any) => b.Destination.length - a.Destination.length)[0];
   if (!mount) throw new Error(`The data folder ${config.dataDir} must be a Docker volume or a folder of the host mounted into the hub's container.`);
   const inside = path.relative(mount.Destination, config.dataDir);
-  place = mount.Type === 'volume' ? { volume: { name: mount.Name, base: inside } } : { hostDir: path.join(mount.Source, inside) };
-  place.onHost = path.join(mount.Source, inside);
+  place = { hostDir: path.join(mount.Source, inside) };
+  if (mount.Type === 'volume') place.volume = { name: mount.Name, base: inside };
   const networks = Object.keys(me.NetworkSettings?.Networks ?? {});
   // On the network of the machine itself the hub reaches every container without being on its network.
   if (networks.includes('host')) return;
@@ -87,7 +87,7 @@ function copyMount({ of, changes }: Copy, target: string): unknown {
     fs.mkdirSync(dir, { recursive: true });
     fs.chmodSync(dir, 0o777);
   }
-  const at = (...parts: string[]) => path.join(place.onHost ?? config.dataDir, ...parts);
+  const at = (...parts: string[]) => path.join(place.hostDir ?? config.dataDir, ...parts);
   const o = `lowerdir=${at(of)},upperdir=${at(changes, 'upper')},workdir=${at(changes, 'work')}`;
   return { Type: 'volume', Target: target, VolumeOptions: { DriverConfig: { Name: 'local', Options: { type: 'overlay', device: 'overlay', o } } } };
 }
@@ -169,6 +169,8 @@ export type ContainerSpec = {
   io: 'stdio' | 'terminal' | { port: number };
   // Runs it under gVisor, which stands between the container and the kernel of the machine (HA-3).
   gvisor?: boolean;
+  // Keeps it to a list of sites: the one of this agent, function or connection (RUN-11).
+  guest?: Pick<Guest, 'what' | 'id'>;
   stopSignal?: string;       // the one of the image when not given (RUN-3)
   processors?: number;       // 1 when not given (RUN-9)
   memoryGb?: number;         // 2 when not given
@@ -186,7 +188,14 @@ export async function requireGvisor(): Promise<void> {
 // A started container: its output (and input, unless it is reached over HTTP), and its HTTP address if it has one.
 export type Running = { id: string; stream: Duplex; address?: string };
 
+// What is started after the hub has begun to stop would be left behind.
+let isStopping = false;
+export function startNothingMore(): void {
+  isStopping = true;
+}
+
 export async function startContainer(spec: ContainerSpec): Promise<Running> {
+  if (isStopping) throw new Error('The hub is stopping.');
   const name = config.dockerPrefix + spec.name;
   const http = typeof spec.io === 'object';
   const cfg: any = {
@@ -218,41 +227,63 @@ export async function startContainer(spec: ContainerSpec): Promise<Running> {
   if (spec.workdir) cfg.WorkingDir = spec.workdir;
   if (spec.stopSignal) cfg.StopSignal = spec.stopSignal;
   if (spec.gvisor) cfg.HostConfig.Runtime = GVISOR;
-  // The hub reaches a port over a network it shares with the container.
-  const network = spec.gvisor ? DEFAULT_NETWORK : place.network;
-  if (http && network) cfg.HostConfig.NetworkMode = network;
   // A container of an interrupted run may still hold the name. One the hub did not start stays (RUN-8).
   const holder = await docker.inspectContainer(name).catch(() => undefined);
   if (holder) {
     if (holder.Config?.Labels?.[LABEL] !== config.dockerPrefix) throw new Error(`A container named ${name} exists that this hub did not start.`);
     await docker.removeContainer(name);
   }
-  const id = await docker.createContainer(name, cfg);
+  const room = spec.guest && await makeRoom(spec.name, spec.guest);
+  // The hub reaches a port over a network it shares with the container.
+  const network = room?.network ?? (spec.gvisor ? DEFAULT_NETWORK : place.network);
+  if ((http || room) && network) cfg.HostConfig.NetworkMode = network;
+  if (room) {
+    cfg.HostConfig.Mounts.push({ Type: 'bind', Source: room.names, Target: '/etc/resolv.conf', ReadOnly: true });
+    // Docker has a service for names of its own in the container. What it does not know it asks here.
+    cfg.HostConfig.Dns = [room.address];
+    // Without it nothing is sent to the machine itself past the hub.
+    cfg.HostConfig.CapDrop = ['NET_RAW'];
+  }
+  let id: string | undefined;
   try {
+    id = await docker.createContainer(name, cfg);
+    if (room) rooms.set(id, room);
     const stream = await docker.attachContainer(id, !http);
     await docker.startContainer(id);
     const address = typeof spec.io === 'object' ? `http://${await docker.containerAddress(id, network)}:${spec.io.port}` : undefined;
     return { id, stream, address };
   } catch (e) {
-    await docker.removeContainer(id);
+    if (id) await docker.removeContainer(id);
+    rooms.delete(id ?? '');
+    await room?.end();
     throw e;
   }
 }
 
 // Stops the way Docker does: the image's stop signal, then a kill once the stop time has passed.
 export async function stopContainer(id: string, stopSeconds: number): Promise<void> {
-  await docker.stopContainer(id, stopSeconds);
-  await docker.removeContainer(id);
+  const room = rooms.get(id);
+  rooms.delete(id);
+  room?.leave();
+  try {
+    await docker.stopContainer(id, stopSeconds);
+    await docker.removeContainer(id);
+  } finally {
+    await room?.end();
+  }
 }
 
-// At start the hub removes the containers an earlier run left behind.
+// At start the hub removes the containers an earlier run left behind, and their networks.
 export async function removeLeftovers(): Promise<number> {
-  const list = await docker.listContainers(`${LABEL}=${config.dockerPrefix}`);
+  const label = `${LABEL}=${config.dockerPrefix}`;
+  const list = await docker.listContainers(label);
   for (const c of list) {
     // One that was being held still cannot be removed as it is.
     if (c.State === 'paused') await docker.unpauseContainer(c.Id).catch(() => {});
     await docker.removeContainer(c.Id);
   }
+  for (const n of await docker.listNetworks(label)) await docker.removeNetwork(n.Id);
+  fs.rmSync(dataFolder(ROOMS), { recursive: true, force: true });
   return list.length;
 }
 
@@ -270,6 +301,89 @@ export async function asRoot(image: string, sub: string, command: string[]): Pro
     if (code) throw new Error(`${command[0]} ended with ${code}.`);
   } finally {
     await docker.removeContainer(id);
+  }
+}
+
+// ---------- a list of sites (RUN-11) ----------
+
+// A container that is kept to a list of sites is alone with the hub on a network that leads nowhere.
+// What it may reach it reaches through the hub, which opens a door for it at its own address there.
+type Room = { network: string; address: string; names: string; leave: () => void; end: () => Promise<void> };
+// Whose container it is, and a signal that it goes.
+export type Guest = { what: 'agent' | 'function' | 'connection'; id: number; gone: AbortSignal };
+
+// By the identifier of the container.
+const rooms = new Map<string, Room>();
+
+// Opens a door and returns what closes it. This layer does not know what a site is, so it is told.
+let openDoor: (address: string, guest: Guest) => Promise<() => void>;
+export function doorsAreOpenedBy(open: typeof openDoor): void {
+  openDoor = open;
+}
+
+// The addresses at which the hub has a door. Nothing else of the hub answers there.
+const doors = new Set<string>();
+export const isDoor = (address: string | undefined) => doors.has(address?.replace(/^::ffff:/, '') ?? '');
+
+// Whether this hub can be on such a network. It has to run in a container for that.
+export const hasRooms = () => !!place.network;
+
+// Fails when it cannot, with the reason.
+export function requireRooms(): void {
+  if (!hasRooms()) throw new Error('A list of sites needs a hub that runs in a container with a network of its own, and this one does not.');
+}
+
+// The files that tell the containers to ask the hub about names, in the hub's data.
+const ROOMS = 'rooms';
+
+async function makeRoom(name: string, guest: Pick<Guest, 'what' | 'id'>): Promise<Room> {
+  requireRooms();
+  const network = config.dockerPrefix + name;
+  const file = path.join(ROOMS, `${name}.conf`);
+  const gone = new AbortController();
+  let address = '';
+  let close = () => {};
+  const leave = () => gone.abort();
+  const end = async () => {
+    leave();
+    close();
+    fs.rmSync(dataFolder(file), { force: true });
+    // As long as the network is there, the rest of the hub does not answer on it.
+    await docker.removeNetwork(network).then(() => doors.delete(address), (e) => console.error(`Could not remove the network ${network}: ${e.message}`));
+  };
+  await makeClosedNetwork(network);
+  try {
+    await docker.connectNetwork(network, os.hostname());
+    address = await docker.containerAddress(os.hostname(), network);
+    doors.add(address);
+    close = await openDoor(address, { ...guest, gone: gone.signal });
+    fs.mkdirSync(dataFolder(ROOMS), { recursive: true });
+    fs.writeFileSync(dataFolder(file), `nameserver ${address}\n`, { mode: 0o644 });
+    return { network, address, names: path.join(place.hostDir!, file), leave, end };
+  } catch (e) {
+    await end();
+    throw e;
+  }
+}
+
+// The networks take eight addresses each from a range that is set aside for tests and is nowhere on
+// the internet (RFC 2544). Those that Docker would choose are large and few, and others need them.
+const BLOCKS = 2 ** 14;
+let block = crypto.randomInt(BLOCKS);
+
+async function makeClosedNetwork(network: string): Promise<void> {
+  // One that could not be removed before.
+  const left = (await docker.listNetworks(`${LABEL}=${config.dockerPrefix}`)).find((n) => n.Name === network);
+  if (left) await docker.removeNetwork(left.Id);
+  for (let tries = 1; ; tries++) {
+    block = (block + 1) % BLOCKS;
+    const subnet = `198.${18 + (block >> 13)}.${(block >> 5) & 255}.${(block & 31) * 8}/29`;
+    try {
+      return await docker.createClosedNetwork(network, subnet, { [LABEL]: config.dockerPrefix });
+    } catch (e: any) {
+      // Another hub on this machine may have taken it.
+      if (tries === 50 || !/overlap/i.test(e.message)) throw e;
+    }
   }
 }
 

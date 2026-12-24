@@ -6,6 +6,7 @@ import { Button, buttonVariants } from '@/components/ui/button.tsx';
 import { Input } from '@/components/ui/input.tsx';
 import { Choice, Field, SecretInput } from '@/components/fields.tsx';
 import { Loading, Note, Page } from '@/components/page.tsx';
+import { Sites } from '@/components/service-form.tsx';
 import { Tag } from '@/components/tag.tsx';
 
 const suggest = (name: string) => name.toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^[^a-z]+|_+$/g, '').slice(0, 40) || 'connection';
@@ -16,13 +17,14 @@ export function NewConnectionPage() {
   const [serverId, setServerId] = useState(search.get('server') ?? '');
   const [name, setName] = useState('');
   const [values, setValues] = useState<Record<string, string>>({});
+  const [rules, setRules] = useState<{ sites: string[] | null; sites_approval: boolean }>({ sites: null, sites_approval: true });
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
   const server = (servers ?? []).find((s) => String(s.id) === serverId);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
-    const created = await run<{ id: number }>('connection_create', { name: name || suggest(server.name), server_id: Number(serverId), values });
+    const created = await run<{ id: number }>('connection_create', { name: name || suggest(server.name), server_id: Number(serverId), values, ...(server.kind !== 'remote' && rules) });
     setBusy(false);
     if (created) navigate(`/connections/${created.id}`);
   };
@@ -60,6 +62,7 @@ export function NewConnectionPage() {
                 </Field>
               ))}
               {!server.fields.length && <p className="text-[13px] text-muted-foreground">This server declares no fields.</p>}
+              {server.kind !== 'remote' && <div className="mt-6"><Sites rules={rules} onChange={(patch) => setRules({ ...rules, ...patch })} /></div>}
               <div className="mt-2 flex items-center gap-2">
                 <Button type="submit" disabled={busy}>Create and read tools</Button>
                 <Link to="/connections" className={buttonVariants({ variant: 'ghost' })}>Cancel</Link>

@@ -13,12 +13,16 @@ operation({
 
 operation({
   name: 'approval_decide',
-  description: 'Approves or rejects a waiting approval request. It does the same as a POST to the address of the request.',
-  input: { id, decision: { enum: ['approve', 'reject'] } },
+  description: 'Approves or rejects a waiting approval request. It does the same as a POST to the address of the request. A request for sites can also be approved with always: they are then put on the list of their container and stay open for good.',
+  input: {
+    id,
+    decision: { enum: ['approve', 'always', 'reject'] },
+    sites: { type: 'array', items: { type: 'string' }, description: 'Of a request for several sites, those that are approved; the others are rejected. All of them if this is left out' },
+  },
   required: ['id', 'decision'],
   run: (b) => {
-    const result = decideById(b.id, b.decision);
-    if (!result) throw missing('There is no such approval request.');
+    const result = decideById(b.id, b.decision, b.sites);
+    if (!result) throw missing(b.decision === 'always' || b.sites ? 'There is no such request for sites, and only those can be approved for good or in part.' : 'There is no such approval request.');
     return result;
   },
 });

@@ -14,7 +14,7 @@ import { useConfirm } from '@/components/confirm.tsx';
 import { FilesEditor } from '@/components/editors.tsx';
 import { Field } from '@/components/fields.tsx';
 import { Loading, Note, Page, Section } from '@/components/page.tsx';
-import { Lifetime, Output, Variables } from '@/components/service-form.tsx';
+import { Approver, Lifetime, Output, Sites, Variables } from '@/components/service-form.tsx';
 import { RunState } from '@/components/tag.tsx';
 import { AgentTools } from '@/components/agent-tools.tsx';
 import { Triggers } from '@/components/triggers.tsx';
@@ -63,7 +63,7 @@ export function AgentSettingsPage() {
   const save = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
-    await run('agent_update', { id, name: a.name, files: a.files, env: a.env, idle_s: a.idle_s, stop_s: a.stop_s, endpoint_ids: a.endpoint_ids, mailbox_ids: a.mailbox_ids }, 'Agent saved');
+    await run('agent_update', { id, name: a.name, files: a.files, env: a.env, idle_s: a.idle_s, stop_s: a.stop_s, sites: a.sites, sites_approval: a.sites_approval, approval_function_id: a.approval_function_id, endpoint_ids: a.endpoint_ids, mailbox_ids: a.mailbox_ids }, 'Agent saved');
     setBusy(false);
   };
   const openTerminal = async () => {
@@ -121,6 +121,10 @@ export function AgentSettingsPage() {
             offered={mail?.mailboxes.map((m) => ({ id: m.id, name: m.name, note: m.address }))}
           />
         </Section>
+
+        <Sites rules={a} stored={data?.sites} onChange={set}>
+          <Approver id={a.approval_function_id} onChange={(approval_function_id) => set({ approval_function_id })} />
+        </Sites>
 
         <Section title="Environment variables" description="What the agent needs to know, such as the key of a service. Everything in the container can read them, Claude Code included.">
           <Variables env={a.env} onChange={(env) => set({ env })} placeholder="SERVICE_KEY" stored={{ kind: 'agent_value', id }} />

@@ -2,8 +2,10 @@
 import { all, get, run, getFunction, parseService, type EnvVar, type Fn } from '../db.ts';
 import { functionRunners, functionData, functionUrl } from '../functions.ts';
 import { removeBuiltImage } from '../containers.ts';
+import { listChanged } from '../sites.ts';
 import { operation, invalid, missing, conflict, checkName, files, id, text } from './registry.ts';
-import { serviceInput, definition, insert, update, maskEnv, redactEnv } from './services.ts';
+import { serviceInput, definition, goesOn, insert, update, maskEnv, redactEnv } from './services.ts';
+import { approvesFor, sitesOf } from './sites.ts';
 
 const functionInput = {
   name: text('Lowercase letters, digits, _ and -; the function is reached at /fn/<name>/'),
@@ -38,7 +40,7 @@ function summary(fn: Fn): Record<string, unknown> {
     url: functionUrl(fn.name),
     state: functionRunners.state(fn.id),
     error: fn.error,
-    approves_for: all<{ name: string }>('SELECT name FROM connections WHERE approval_function_id = ? ORDER BY name COLLATE NOCASE', fn.id).map((c) => c.name),
+    approves_for: approvesFor(fn.id),
   };
 }
 
@@ -59,7 +61,8 @@ operation({
   required: ['id'],
   run: (b) => {
     const fn = existing(b.id);
-    return { ...summary(fn), image: fn.image, files: fn.files, env: maskEnv(fn.env), idle_s: fn.idle_s, stop_s: fn.stop_s, output: functionRunners.of(fn.id).output() };
+    const { image, files, env, idle_s, stop_s, sites, sites_approval, approval_function_id } = fn;
+    return { ...summary(fn), image, files, env: maskEnv(env), idle_s, stop_s, sites, sites_approval, approval_function_id, output: functionRunners.of(fn.id).output() };
   },
 });
 
@@ -80,7 +83,7 @@ operation({
 
 operation({
   name: 'function_update',
-  description: 'Changes a function. What is not given stays as it is. Its running container is stopped, and the hub builds and starts it again to check it.',
+  description: 'Changes a function. What is not given stays as it is. Its running container is stopped, and the hub builds and starts it again to check it, unless nothing but its list of sites and who is asked for approval changes.',
   input: { id, ...functionInput },
   required: ['id'],
   redact: redactEnv,
@@ -88,6 +91,12 @@ operation({
     const old = existing(functionId);
     const f = define({ ...old, ...changes }, old.env);
     if (get('SELECT 1 FROM functions WHERE name = ? AND id != ?', f.name, old.id)) throw conflict('Another function has this name.');
+    sitesOf(f, old.id);
+    if (goesOn(old, f)) {
+      update('functions', old.id, f);
+      listChanged('function', old.id);
+      return { error: null };
+    }
     await functionRunners.of(old.id).change(() => update('functions', old.id, f));
     if (old.kind === 'files' && JSON.stringify(old.files) !== JSON.stringify(f.files)) await removeBuiltImage(`function-${old.id}`, old.files);
     await tryStart(old.id);
@@ -110,13 +119,13 @@ operation({
 
 operation({
   name: 'function_remove',
-  description: 'Removes a function: stops its container and deletes its data. A function that a connection names as its approval function cannot be removed.',
+  description: 'Removes a function: stops its container and deletes its data. A function that is the approval function of something cannot be removed.',
   input: { id },
   required: ['id'],
   run: async (b) => {
     const fn = existing(b.id);
-    const used = all<{ name: string }>('SELECT name FROM connections WHERE approval_function_id = ?', fn.id);
-    if (used.length) throw conflict(`The function decides approvals for ${used.map((c) => c.name).join(', ')}. Choose another approval function there first.`);
+    const used = approvesFor(fn.id);
+    if (used.length) throw conflict(`The function decides approvals for ${used.join(', ')}. Choose another approval function there first.`);
     await functionRunners.remove(fn.id, functionData(fn.id), async () => {
       run('DELETE FROM functions WHERE id = ?', fn.id);
       if (fn.kind === 'files') await removeBuiltImage(`function-${fn.id}`, fn.files);

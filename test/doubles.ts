@@ -216,23 +216,36 @@ export async function startOAuthServer(port: number, opts: { accessTtlS: number;
 // Answers what Claude Code asks a model. To `run: <command>` the model runs the command, to
 // `tool: <name> <input>` it uses a tool, which it has to look up first, and to `replies: <JSON>` it
 // gives these replies, each a list of content blocks; to anything else it says what it was told,
-// `slowly <seconds>` over that time. `think` can give the replies in its place.
-export async function startModel(host: string, port: number, think?: (said: string) => any[][] | undefined): Promise<{ url: string; asked: () => string[]; close: () => void }> {
+// `slowly <seconds>` over that time. `think` can give the replies in its place. A token or a key with
+// `expired`, `revoked`, `limited` or `misused` in it is refused.
+export async function startModel(host: string, port: number, think?: (said: string) => any[][] | undefined): Promise<{ url: string; asked: () => string[]; askedBy: () => string[]; last: () => string; close: () => void }> {
   // What a person said, without what Claude Code adds to it.
   const wordsOf = (content: any): string => (typeof content === 'string' ? content : content.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n'))
     .replace(/<system-reminder>[^]*?<\/system-reminder>|^Tool loaded\.$/g, '').trim();
   let answers = 0;
   const requests: string[] = [];
+  const credentials: string[] = [];
+  let last = '';
   const server = http.createServer(async (req, res) => {
     const chunks: Buffer[] = [];
-    for await (const c of req) chunks.push(c as Buffer);
-    const asked = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
+    // The hub ends a request in the middle when it does not pass it on.
+    try { for await (const c of req) chunks.push(c as Buffer); } catch { return; }
+    last = Buffer.concat(chunks).toString();
+    const asked = last ? JSON.parse(last) : {};
     if (!/^\/v1\/messages(\?|$)/.test(req.url!)) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(req.url!.includes('count_tokens') ? '{"input_tokens":100}' : '{}');
       return;
     }
     requests.push(JSON.stringify(asked.messages));
+    const credential = [req.headers.authorization, req.headers['x-api-key'] && `Key ${req.headers['x-api-key']}`].filter(Boolean).join(' and ');
+    credentials.push(credential);
+    const [, status, why] = [[/expired/, 401, 'OAuth access token has expired'], [/revoked/, 403, 'OAuth token has been revoked.'], [/limited/, 403, 'This plan does not have this model.'], [/misused/, 401, 'OAuth authentication is currently not supported.']].find(([word]) => (word as RegExp).test(credential)) ?? [];
+    if (status) {
+      res.writeHead(Number(status), { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ type: 'error', error: { type: 'permission_error', message: why } }));
+      return;
+    }
     const people = asked.messages.filter((m: any) => m.role === 'user');
     const said = people.map((m: any) => wordsOf(m.content)).filter(Boolean).at(-1) ?? '';
     const ran = Array.isArray(people.at(-1).content) && people.at(-1).content.some((b: any) => b.type === 'tool_result');
@@ -284,7 +297,7 @@ export async function startModel(host: string, port: number, think?: (said: stri
     server.once('error', reject);
     server.listen(port, host, () => resolve());
   });
-  return { url: `http://${host}:${port}`, asked: () => requests, close: () => { server.close(); server.closeAllConnections(); } };
+  return { url: `http://${host}:${port}`, asked: () => requests, askedBy: () => credentials, last: () => last, close: () => { server.close(); server.closeAllConnections(); } };
 }
 
 // A bank on the web as people know them: a sign-in with a password that is kept in a cookie, a list of

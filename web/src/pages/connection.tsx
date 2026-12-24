@@ -14,6 +14,7 @@ import { Switch } from '@/components/ui/switch.tsx';
 import { useConfirm } from '@/components/confirm.tsx';
 import { Choice, Copyable, Field, SecretInput } from '@/components/fields.tsx';
 import { Empty, Loading, Note, Page, Properties, Property, Section, table } from '@/components/page.tsx';
+import { Sites } from '@/components/service-form.tsx';
 import { KindTag, RunState, Status, Tag } from '@/components/tag.tsx';
 import { ContainerTerminal, STARTING } from '@/components/terminal.tsx';
 import { ToolPanel } from '@/pages/tool-panel.tsx';
@@ -143,6 +144,23 @@ function Values({ c }: { c: any }) {
   );
 }
 
+function ReachedSites({ c }: { c: any }) {
+  const [rules, setRules] = useState({ sites: c.sites, sites_approval: c.sites_approval });
+  useEffect(() => { setRules({ sites: c.sites, sites_approval: c.sites_approval }); }, [c.id]);
+  const save = (e: FormEvent) => {
+    e.preventDefault();
+    run('connection_update', { id: c.id, ...rules }, 'Saved');
+  };
+  return (
+    <form onSubmit={save} className="mt-11">
+      <Sites rules={rules} stored={c.sites} onChange={(patch) => setRules({ ...rules, ...patch })}>
+        <p className="text-[12.5px] text-muted-foreground">The approval function of the connection receives these requests as well.</p>
+      </Sites>
+      <Button type="submit" className="mt-4">Save sites</Button>
+    </form>
+  );
+}
+
 // Asks for a name: for the connection itself, or for one that is made like it.
 function Naming({ c, isCopy, onClose }: { c: any; isCopy: boolean; onClose: () => void }) {
   const others = useOp<any[]>('connection_list').data ?? [];
@@ -166,7 +184,7 @@ function Naming({ c, isCopy, onClose }: { c: any; isCopy: boolean; onClose: () =
             <DialogTitle>{isCopy ? 'Duplicate the connection' : 'Rename the connection'}</DialogTitle>
             <DialogDescription>
               {isCopy
-                ? 'The new one has the same values, enabled tools and rules. Its data folder is empty, so a sign-in to the service is not taken over. It is in no endpoint yet.'
+                ? 'The new one has the same values, sites, enabled tools and rules. Its data folder is empty, so a sign-in to the service is not taken over. It is in no endpoint yet.'
                 : 'Endpoints keep their prefixes, so agents see its tools under the same names.'}
             </DialogDescription>
           </DialogHeader>
@@ -349,6 +367,7 @@ export function ConnectionPage() {
       )}
       <Tools c={c} open={setTool} />
       {server && <Values c={c} />}
+      {server && server.kind !== 'remote' && <ReachedSites c={c} />}
       <ToolPanel c={c} name={tool} onClose={() => setTool(null)} />
       {naming && <Naming c={c} isCopy={naming === 'duplicate'} onClose={() => setNaming(undefined)} />}
     </Page>

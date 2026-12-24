@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { run, useOp } from '@/lib/api.ts';
 import { Button } from '@/components/ui/button.tsx';
 import { Input } from '@/components/ui/input.tsx';
+import { SignInState } from '@/components/claude.tsx';
 import { Field } from '@/components/fields.tsx';
 import { Loading, Note, Page, Section } from '@/components/page.tsx';
 
@@ -31,6 +32,9 @@ export function SettingsPage() {
               </Field>
               <div><Button type="submit" variant="outline">Save</Button></div>
             </form>
+          </Section>
+          <Section title="Claude" description="All agents use this sign-in, and none of them gets to see it. An agent that has a token or a key among its variables signs in with that.">
+            <SignInState />
           </Section>
           <Section title="Containers">
             <form className="flex flex-col gap-4" onSubmit={save(() => ({ idle_s: Number(s.idle_s), stop_s: Number(s.stop_s) }), 'Defaults saved')}>

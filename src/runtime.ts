@@ -90,6 +90,7 @@ async function containerSpec(server: Server, conn: Connection, io: 'stdio' | 'te
     image: await ensureImage(imageSource(server), stopped),
     env: containerEnv(server, values),
     folders: { '/data': connectionData(conn.id) },
+    guest: conn.sites ? { what: 'connection', id: conn.id } : undefined,
     io,
   };
   if (io === 'terminal') {

@@ -180,6 +180,18 @@ test('A-9: what the function says about a request is shown beside it', async () 
   assert.equal(unclear.message, 'Hard to say.');
   await hub.op('approval_decide', { id: unclear.id, decision: 'reject' });
   assert.match(textOf(await other), /Rejected/);
+
+  // AP-13: only sites can be approved for good or in part, whoever decides.
+  const forGood = add('always, for a call');
+  const wrong = await waitFor('the failure to be shown', async () => (await approvals()).waiting.find((a: any) => a.function_error));
+  assert.match(wrong.function_error, /decided "always", which is neither/);
+  await assert.rejects(hub.op('approval_decide', { id: wrong.id, decision: 'always' }), /only those can be approved for good or in part/);
+  await assert.rejects(hub.op('approval_decide', { id: wrong.id, decision: 'approve', sites: ['a.test'] }), /only those can be approved/);
+  const { approve_url } = await approvalAddresses(hub, wrong.id);
+  assert.equal((await fetch(`${approve_url}/always`, { method: 'POST' })).status, 404);
+  assert.doesNotMatch(await (await fetch(approve_url, { headers: { Accept: 'text/html' } })).text(), /Allow always/);
+  await hub.op('approval_decide', { id: wrong.id, decision: 'reject' });
+  assert.match(textOf(await forGood), /Rejected/);
 });
 
 test('A-9: the function is told how a request ended that was not decided by it', async () => {

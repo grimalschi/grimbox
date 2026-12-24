@@ -29,7 +29,12 @@ export const functionRunners = new Sleepers((functionId) => new ServiceRunner<Fn
   get: getFunction,
   image: functionImage,
   readySeconds: 60,
-  container: (fn) => ({ name: `fn-${fn.id}`, folders: { '/data': functionData(fn.id) }, env: [] }),
+  container: (fn) => ({
+    name: `fn-${fn.id}`,
+    folders: { '/data': functionData(fn.id) },
+    env: [],
+    guest: fn.sites ? { what: 'function', id: fn.id } : undefined,
+  }),
 }, functionId));
 
 // One request to a function from the hub itself (FN-11).

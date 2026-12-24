@@ -1,6 +1,6 @@
 // Operations on connections and on their tools (sections 6, 7, 8 and 14).
 import { auth as oauthFlow } from '@modelcontextprotocol/sdk/client/auth.js';
-import { all, get, run, tx, getAgent, getServer, getConnection, getFunction, isAvailable, type Connection, type Server, type Tool } from '../db.ts';
+import { all, get, run, tx, getAgent, getServer, getConnection, isAvailable, type Connection, type Server, type Sites, type Tool } from '../db.ts';
 import { agentRunners } from '../agents.ts';
 import { refreshAgentTools } from '../agent-tools.ts';
 import { runners, connectionData, fieldValues, substitute } from '../runtime.ts';
@@ -8,7 +8,9 @@ import { dataFolder } from '../containers.ts';
 import { toolsOf, toReview, needsApproval, confirmTools, enableTools, reviewMark } from '../tools.ts';
 import { oauthProvider, setManualClient, redirectUrl } from '../oauth-client.ts';
 import { validatorOf } from '../schema.ts';
+import { listChanged } from '../sites.ts';
 import { serverSource } from './servers.ts';
+import { sitesInput, sitesOf } from './sites.ts';
 import { operation, invalid, missing, conflict, MASK, id, text, list } from './registry.ts';
 
 const values = { type: 'object', additionalProperties: { type: 'string' }, description: 'Values of the fields the server declares, by field name' };
@@ -79,7 +81,10 @@ function detail(c: Connection): Record<string, unknown> {
       registered: !!c.oauth.client && !c.oauth.client.manual,
       redirect_url: redirectUrl(),
     } : null,
-    data_folder: server && server.kind !== 'remote' ? dataFolder(connectionData(c.id)) : null,
+    // Only a server in a container can be kept to a list of sites, and has a folder.
+    ...(server && server.kind !== 'remote'
+      ? { sites: c.sites, sites_approval: c.sites_approval, data_folder: dataFolder(connectionData(c.id)) }
+      : { data_folder: null }),
   };
 }
 
@@ -99,6 +104,12 @@ const maskValues = (serverId: number | undefined, given: Record<string, string> 
   const secret = new Set((serverId === undefined ? undefined : getServer(serverId))?.fields.filter((f) => f.secret).map((f) => f.name));
   return given && Object.fromEntries(Object.entries(given).map(([k, v]) => [k, secret.has(k) ? MASK : v]));
 };
+
+// CON-13: what is to hold about the sites of a connection to this server.
+function checkedSites(given: Partial<Sites>, server?: Server): Sites {
+  if (given.sites && server?.kind === 'remote') throw invalid('A remote server is reached by the hub itself, so there is no container to keep to a list of sites.');
+  return sitesOf(given);
+}
 
 // CON-3: a server that cannot start leaves its reason with the connection, where the admin sees it.
 const tryStart = (connectionId: number) => runners.of(connectionId).start().catch(() => {});
@@ -121,7 +132,7 @@ operation({
 operation({
   name: 'connection_create',
   description: 'Creates a connection to a server with the given values. The hub starts or reaches the server and reads its tools; the tools arrive turned off, to be confirmed and enabled. If the server cannot start, the connection is kept with the reason.',
-  input: { name: text('Letters, digits, _ and -; the default prefix of its tools on an endpoint'), server_id: id, values },
+  input: { name: text('Letters, digits, _ and -; the default prefix of its tools on an endpoint'), server_id: id, values, ...sitesInput },
   required: ['name', 'server_id'],
   redact: (b) => ({ ...b, values: maskValues(b.server_id, b.values) }),
   run: async (b) => {
@@ -129,8 +140,9 @@ operation({
     if (get('SELECT 1 FROM connections WHERE name = ?', name)) throw conflict('Another connection has this name.');
     const server = getServer(b.server_id);
     if (!server) throw invalid('Choose a server.');
-    const created = run('INSERT INTO connections (name, server_id, vals, created_at) VALUES (?, ?, ?, ?)',
-      name, server.id, JSON.stringify(mergeValues(server, {}, b.values)), Date.now()).id;
+    const { sites, sites_approval } = checkedSites(b, server);
+    const created = run('INSERT INTO connections (name, server_id, vals, sites, sites_approval, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      name, server.id, JSON.stringify(mergeValues(server, {}, b.values)), sites && JSON.stringify(sites), Number(sites_approval), Date.now()).id;
     await tryStart(created);
     return { id: created, error: getConnection(created)!.error };
   },
@@ -138,7 +150,7 @@ operation({
 
 operation({
   name: 'connection_duplicate',
-  description: 'Creates a connection like another one: to the same server, with the same values, approval function, enabled tools and rules. It has a data folder of its own, which is empty, so somebody has to sign in to the service again where that is needed. It is in no endpoint, and its server is not started.',
+  description: 'Creates a connection like another one: to the same server, with the same values, list of sites, approval function, enabled tools and rules. It has a data folder of its own, which is empty, so somebody has to sign in to the service again where that is needed. It is in no endpoint, and its server is not started.',
   input: { id, name: text('The name of the new connection: letters, digits, _ and -') },
   required: ['id', 'name'],
   run: (b) => {
@@ -149,8 +161,8 @@ operation({
     // Whoever signed in did so for the other one. What the hub is registered as there stays right.
     const oauth = { client: c.oauth.client?.manual ? c.oauth.client : undefined, needed: c.oauth.tokens || c.oauth.needed ? true : undefined };
     return tx(() => {
-      const created = run('INSERT INTO connections (name, server_id, vals, oauth, approval_function_id, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-        name, c.server_id, JSON.stringify(c.vals), JSON.stringify(oauth), c.approval_function_id, Date.now()).id;
+      const created = run('INSERT INTO connections (name, server_id, vals, oauth, sites, sites_approval, approval_function_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        name, c.server_id, JSON.stringify(c.vals), JSON.stringify(oauth), c.sites && JSON.stringify(c.sites), Number(c.sites_approval), c.approval_function_id, Date.now()).id;
       const kept = 'name, definition, pending, confirmed, enabled, missing, rule_schema, rule_code, rate_count, rate_period_s, approval';
       run(`INSERT INTO tools (connection_id, ${kept}) SELECT ?, ${kept} FROM tools WHERE connection_id = ? ORDER BY id`, created, c.id);
       return { id: created };
@@ -160,19 +172,19 @@ operation({
 
 operation({
   name: 'connection_update',
-  description: 'Changes the name, the values or the approval function of a connection. Only the given values change; an empty text removes a value. Changing a value stops the running server; the next call starts it with the new values.',
+  description: 'Changes the name, the values, the list of sites or the approval function of a connection. Only the given values change; an empty text removes a value. Changing a value stops the running server; the next call starts it with the new values.',
   input: {
     id,
     name: text('The new name'),
     values,
-    approval_function_id: { type: ['integer', 'null'], description: 'The function that receives the approval requests for the tools of this connection; null: none. It receives them as CloudEvents, a POST to / with the header ce-type: grimbox.approval.requested, whose JSON body has id, endpoint, key, connection, tool, arguments, approve_url, reject_url and expires_at, and later grimbox.approval.ended, which has id and status (approved, rejected, timed out or cancelled) in place of the addresses' },
+    ...sitesInput,
+    approval_function_id: { type: ['integer', 'null'], description: 'The function that receives the approval requests for the tools of this connection and for the sites its server wants to reach; null: none. It receives them as CloudEvents, a POST to / with the header ce-type: grimbox.approval.requested, whose JSON body has id, endpoint, key, connection, tool, arguments, approve_url, reject_url and expires_at, for a site (tool reach_site) also always_url, which puts the site on the list as well, and later grimbox.approval.ended, which has id and status (approved, rejected, timed out or cancelled) in place of the addresses' },
   },
   required: ['id'],
   redact: (b) => ({ ...b, values: maskValues(getConnection(b.id)?.server_id ?? undefined, b.values) }),
   run: async (b) => {
     const c = existingConnection(b.id);
-    const approver = b.approval_function_id === undefined ? c.approval_function_id : b.approval_function_id;
-    if (approver !== null && !getFunction(approver)) throw invalid('There is no such function.');
+    const { sites, sites_approval, approval_function_id } = checkedSites({ ...c, ...b }, b.sites ? withServer(c) : undefined);
     let name = c.name;
     let vals = c.vals;
     if (b.name !== undefined && b.name.trim() !== c.name) {
@@ -181,8 +193,10 @@ operation({
       if (get('SELECT 1 FROM connections WHERE name = ? AND id != ?', name, c.id)) throw conflict('Another connection has this name.');
     }
     if (b.values !== undefined) vals = mergeValues(withServer(c), c.vals, b.values);
-    run('UPDATE connections SET name = ?, vals = ?, approval_function_id = ? WHERE id = ?', name, JSON.stringify(vals), approver, c.id);
-    if (JSON.stringify(vals) !== JSON.stringify(c.vals)) await runners.of(c.id).stop();
+    run('UPDATE connections SET name = ?, vals = ?, sites = ?, sites_approval = ?, approval_function_id = ? WHERE id = ?',
+      name, JSON.stringify(vals), sites && JSON.stringify(sites), Number(sites_approval), approval_function_id, c.id);
+    if (JSON.stringify(vals) !== JSON.stringify(c.vals) || !sites !== !c.sites) await runners.of(c.id).stop();
+    else listChanged('connection', c.id);
   },
 });
 

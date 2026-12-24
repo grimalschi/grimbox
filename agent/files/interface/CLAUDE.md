@@ -44,6 +44,10 @@ says whether the interface works.
   in your settings: `{"name", "instruction", "input", "output"}`, where `output` is the JSON Schema of
   the answer. It is answered with `{"output": …}`, or with another status and `{"error": "…"}`.
   `triggers.ts` does this.
+- `POST /say` comes from the hub when it has something to say in a chat, for example that the admin has
+  allowed a site: `{"chat", "text"}`. It is said to Claude as the next message, whether or not the chat is
+  open. Without `text` the hub only asks whether this is possible. It is not in a chat that you do not have
+  or in which you answer a program: these get the status 404.
 - It starts Claude Code with its own environment, in which Claude Code finds how it is signed in.
 - While the hub gives you MCP servers, in `/etc/claude-code/managed-mcp.json`, Claude Code does not
   start with others (`mcpServers`, `--mcp-config`). Tools inside your program work

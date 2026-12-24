@@ -1,6 +1,6 @@
 // A small interface of an agent: tells what a request looked like when it arrived, says back what
 // is said over a WebSocket (or never answers, at /silent), is busy and has unread chats when told so,
-// and keeps a count in its folder.
+// keeps a count in its folder, and what the hub says in its only chat, which is called `known`.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -47,6 +47,15 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  if (req.url === '/say') {
+    let text = '';
+    req.on('data', (c) => { text += c; }).on('end', () => {
+      const told = JSON.parse(text);
+      if (told.chat === 'known' && told.text) fs.appendFileSync('/workspace/said.txt', `${told.text}\n`);
+      res.writeHead(told.chat === 'known' ? 200 : 404).end();
+    });
+    return;
+  }
   if (req.url.startsWith('/schedule/')) { schedule = JSON.parse(decodeURIComponent(req.url.slice(10))); return res.end(); }
   if (req.url.startsWith('/unread/')) { unread = JSON.parse(decodeURIComponent(req.url.slice(8))); return res.end(); }
   if (req.url === '/busy' || req.url === '/free') { busy = req.url === '/busy'; return res.end(); }
@@ -66,7 +75,7 @@ const server = http.createServer((req, res) => {
     'X-Accel-Redirect': '/internal/',
   });
   res.end(JSON.stringify({
-    method: req.method, url: req.url, headers: req.headers, count, token: process.env.TOKEN, claude: process.env.CLAUDE_CODE_OAUTH_TOKEN,
+    method: req.method, url: req.url, headers: req.headers, count, token: process.env.TOKEN,
     from_hub: req.headers['x-grimbox-secret'] === process.env.GRIMBOX_SECRET, kernel: fs.readFileSync('/proc/version', 'utf8'),
   }));
 });

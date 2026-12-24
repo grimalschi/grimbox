@@ -85,6 +85,8 @@ function said(at: string, text: string, pictures: string[]): Patch[] {
   if (printed !== undefined) return printed && !/^(Compacted|Set model to)/.test(plain(printed)) ? [note(short(plain(printed)))] : [];
   if (text.startsWith('<task-notification>')) return [endOf(at, inside(text, 'tool-use-id'), inside(text, 'summary'), inside(text, 'result'))];
   if (/^<(local-command-caveat|system-reminder)>/.test(text)) return [];
+  const byHub = inside(text, 'grimbox');
+  if (byHub) return [note(byHub.trim())];
   if (text.startsWith('[Request interrupted')) return [note('Stopped')];
   const files = [...text.matchAll(LISTED)].flatMap(([, list]) => list.trim().split('\n').map((line) => line.slice(4, -1)));
   const words = text.replace(LISTED, '\n').trim();
@@ -111,8 +113,6 @@ export function itemsIn({ type, uuid = crypto.randomUUID(), message, parent_tool
     // What a subagent is told is seen in the tool that started it.
     return parent || isSynthetic ? results : [...results, ...said(uuid, textIn(blocks), picturesIn(blocks))];
   }
-  // A token is given to the agent from outside: signing in would not help where it is refused.
-  if (error === 'authentication_failed' && !['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'].some((name) => process.env[name])) return [{ id, at, kind: 'note', signIn: true }];
   if (error) return [{ id, at, kind: 'note', text: textIn(blocks), bad: true }];
   return blocks.flatMap((b, i): Patch[] => {
     const own = i ? `${id}:${i}` : id;

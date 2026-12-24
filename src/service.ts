@@ -1,11 +1,12 @@
 // HTTP services in containers: what functions (section 15) and hosted agents (section 16) have in
 // common. The container is the one of the container layer; this file adds HTTP.
 import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
-import type { Duplex } from 'node:stream';
+import type { Duplex, Transform } from 'node:stream';
 import * as docker from './docker.ts';
 import { config } from './config.ts';
-import { Sleeper, ensureImage, requireGvisor, startContainer, stopContainer, unlessStopped, type ContainerSpec, type ImageSource, type Running, type SleepState } from './containers.ts';
+import { Sleeper, ensureImage, requireGvisor, requireRooms, startContainer, stopContainer, unlessStopped, type ContainerSpec, type ImageSource, type Running, type SleepState } from './containers.ts';
 import { run, getSettings, type Service } from './db.ts';
 import { compressing } from './http.ts';
 import { mask } from './mask.ts';
@@ -25,7 +26,7 @@ export type ServiceKind<S extends Service> = {
   table: 'functions' | 'agents';
   get: (id: number) => S | undefined;
   image: (service: S) => ImageSource;
-  container: (service: S) => Pick<ContainerSpec, 'name' | 'folders' | 'readOnly' | 'env' | 'gvisor' | 'processors' | 'memoryGb'>;
+  container: (service: S) => Pick<ContainerSpec, 'name' | 'folders' | 'readOnly' | 'env' | 'gvisor' | 'guest' | 'processors' | 'memoryGb'>;
   // How long a started container may take to open its port.
   readySeconds: number;
   // What the hub itself keeps secret about it.
@@ -151,6 +152,7 @@ export class ServiceRunner<S extends Service> {
     const { get, image, container, what } = this.kind;
     const service = get(this.id);
     if (!service) throw new Error(`The ${what} no longer exists.`);
+    if (service.sites) requireRooms();
     const spec = container(service);
     if (spec.gvisor) await requireGvisor();
     const ready = await ensureImage(image(service), stopped);
@@ -230,7 +232,7 @@ export function ask(address: string, opts: { method: string; path: string; heade
 // Headers that belong to one connection and are not passed on, in either direction.
 const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-connection', 'te', 'trailer', 'upgrade']);
 
-function passedOn(headers: http.IncomingHttpHeaders): http.OutgoingHttpHeaders {
+export function passedOn(headers: http.IncomingHttpHeaders): http.OutgoingHttpHeaders {
   const out: http.OutgoingHttpHeaders = {};
   for (const [k, v] of Object.entries(headers)) if (!HOP_BY_HOP.has(k) && v !== undefined) out[k] = v;
   return out;
@@ -248,15 +250,27 @@ export function requestHeaders(req: http.IncomingMessage, prefix: string): http.
   };
 }
 
-// Sends `from` to the container and its answer to `to`, with the headers that `answerHeaders`
-// makes of the ones it has. Resolves when the answer has been passed on.
-export function pipe(from: http.IncomingMessage, to: http.ServerResponse, address: string, path: string, headers: http.OutgoingHttpHeaders, answerHeaders = passedOn, compress = false): Promise<void> {
+type Pass = {
+  // The headers of the answer to `to`, made of the ones it has.
+  answerHeaders?: (headers: http.IncomingHttpHeaders) => http.OutgoingHttpHeaders;
+  compress?: boolean;
+  // Looks at what `from` says on its way. An error of it ends the request.
+  through?: Transform;
+  // Takes care of an answer that is not to be passed on as it is; undefined for one that is.
+  instead?: (answer: http.IncomingMessage) => Promise<void> | undefined;
+};
+
+// Sends `from` to an address and the answer to `to`. Resolves when the answer has been passed on.
+export function pipe(from: http.IncomingMessage, to: http.ServerResponse, address: string, path: string, headers: http.OutgoingHttpHeaders, { answerHeaders = passedOn, compress, through, instead }: Pass = {}): Promise<void> {
   return new Promise((resolve, reject) => {
     // The caller may have gone away while the container was starting.
     if (to.destroyed) return resolve();
     let answered = false;
-    const out = http.request({ ...target(address), method: from.method, path, headers }, (answer) => {
+    const { request } = address.startsWith('https:') ? https : http;
+    const out = request({ ...target(address), method: from.method, path, headers }, (answer) => {
       answered = true;
+      const other = instead?.(answer);
+      if (other) return void other.then(resolve, reject);
       let smaller: Duplex | undefined;
       try {
         // Below 200 it is no answer: something else would follow, which nobody asked for.
@@ -281,7 +295,9 @@ export function pipe(from: http.IncomingMessage, to: http.ServerResponse, addres
       if (!to.writableFinished) out.destroy();
       resolve();
     });
-    from.pipe(out);
+    if (!through) return void from.pipe(out);
+    through.on('error', (e) => { reject(e); out.destroy(); });
+    from.pipe(through).pipe(out);
   });
 }
 

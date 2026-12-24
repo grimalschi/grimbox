@@ -9,7 +9,7 @@ process.stdin.once('data', () => {
     key: process.env.TOKEN ?? null, endpoints: read('/etc/claude-code/managed-mcp.json')?.replace(/Bearer \S+?"/, 'Bearer …"') ?? null, kernel: read('/proc/version'),
   };
   const refused = [];
-  for (const file of ['/workspace/left.txt', '/home/agent/left.txt', '/workspace/tools/left.txt', '/workspace/memory.txt', '/var/sign-in/left.txt', '/etc/claude-code/left.txt']) {
+  for (const file of ['/workspace/left.txt', '/home/agent/left.txt', '/workspace/tools/left.txt', '/workspace/memory.txt', '/etc/claude-code/left.txt']) {
     try { fs.writeFileSync(file, 'written by a call'); } catch { refused.push(file); }
   }
   console.log(JSON.stringify({ result: { ...found, refused } }));

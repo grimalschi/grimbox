@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { claudeVariables, passToClaude } from './claude.ts';
 import { config } from './config.ts';
 import * as docker from './docker.ts';
 import { Sleepers, asRoot, builtImageName, dataFolder, ensureImage, type ContainerSpec, type Running } from './containers.ts';
@@ -17,9 +18,10 @@ import { all, getAgent, getSettings, run, type Agent, type FileEntry, type Plann
 import { bearer, callFromAgent, handleOwnEndpoint, type Caller } from './endpoint.ts';
 import { checkTools, refreshAgentTools, toolsToTry } from './agent-tools.ts';
 import { esc, page } from './html.ts';
-import { HttpError, LARGE_BODY, readText, sendHtml } from './http.ts';
+import { HttpError, LARGE_BODY, SMALL_BODY, readJson, readText, sendHtml } from './http.ts';
 import { addressOf, hasNewEmail, mailboxData, mailboxesOf, makeFolder } from './mail.ts';
 import { ServiceRunner, ask, connect, pipe, requestHeaders } from './service.ts';
+import { HUB_NAME, askFor, inOneLine, standingOf } from './sites.ts';
 import { Terminal } from './terminal.ts';
 
 // ---------- a new agent (HA-2) ----------
@@ -37,10 +39,11 @@ export function agentData(agentId: number): string {
 }
 export const FOLDERS = { files: '/workspace', home: '/home/agent' };
 
-// Whatever user a container has must be able to change what is in its folders.
+// Whatever user a container has must be able to change what is in its folders. A program stays one.
 export function openFolder(folder: string): void {
   for (const entry of fs.readdirSync(folder, { recursive: true, withFileTypes: true })) {
-    if (!entry.isSymbolicLink()) fs.chmodSync(path.join(entry.parentPath, entry.name), entry.isDirectory() ? 0o777 : 0o666);
+    const file = path.join(entry.parentPath, entry.name);
+    if (!entry.isSymbolicLink()) fs.chmodSync(file, fs.statSync(file).mode | (entry.isDirectory() ? 0o777 : 0o666));
   }
 }
 
@@ -83,7 +86,7 @@ export function mailFolders(agentId: number): Record<string, string> {
   }));
 }
 
-// Where a container reaches the endpoints of its agent; unknown until the hub listens there.
+// Where a container reaches Claude and the endpoints of its agent; unknown until the hub listens there.
 let forAgents: string | undefined;
 export function agentsReachTheHubAt(address: string): void {
   forAgents = address;
@@ -92,6 +95,35 @@ export function agentsReachTheHubAt(address: string): void {
 // The endpoints whose tools an agent has (HA-15).
 const endpointsOf = (agentId: number) => all<{ id: number; name: string }>(
   'SELECT e.id, e.name FROM agent_endpoints a JOIN endpoints e ON e.id = a.endpoint_id WHERE a.agent_id = ? ORDER BY e.name', agentId);
+
+// ---------- a list of sites (HA-23) ----------
+
+const QUIET = [
+  // By themselves Claude Code and the command that drives the browser look for updates and plugins and
+  // report on themselves. They are told not to, so that nobody is asked for sites that the agent does not
+  // need.
+  'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1',
+  'CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1',
+  'AGENT_BROWSER_NO_VERSION_CHECK=1',
+  // Claude Code gives a page up after half a minute in which nothing comes. Without this limit it tries
+  // twice, for a minute each, while the admin decides: https://code.claude.com/docs/en/env-vars
+  'CLAUDE_CODE_WEBFETCH_SILENCE_MS=0',
+];
+
+// What a container of the agent is given for it. What the admin has set is left as it is.
+export const keptToList = (agent: Agent): Pick<ContainerSpec, 'guest'> & { env: string[] } => ({
+  env: agent.sites ? QUIET.filter((v) => !agent.env.some(({ name }) => v.startsWith(`${name}=`))) : [],
+  guest: agent.sites ? { what: 'agent', id: agent.id } : undefined,
+});
+
+// What the agent is told about it. How to ask for other sites it is told only if that is of use.
+function aboutSites({ sites, sites_approval }: Agent): string {
+  const isEvery = sites!.includes('*');
+  const reached = isEvery ? 'every site over HTTP and HTTPS'
+    : sites!.length ? `only these sites, over HTTP and HTTPS: ${sites!.map((site) => `\`${site}\``).join(', ')}` : 'no site';
+  const [always, asking] = fs.readFileSync(path.join(newAgent, 'sites.md'), 'utf8').split('{asking}\n');
+  return always.replace('{sites}', () => reached) + (sites_approval && !isEvery ? asking : '');
+}
 
 // Writes the part of an agent that is the hub's, anew for every start, and returns its folder. What
 // runs beside the agent has a folder and a `token` of its own, and is `bare` when it is to have
@@ -102,24 +134,31 @@ export function fillSystem(agent: Agent, sub = `${agentData(agent.id)}/system`, 
   fs.cpSync(path.join(newAgent, 'system'), folder, { recursive: true });
   const notes = path.join(folder, 'CLAUDE.md');
   fs.writeFileSync(notes, fs.readFileSync(notes, 'utf8').replace('{name}', () => agent.name).replace('{browser}', () => `${config.publicUrl}/manage/agents/${agent.id}/browser`));
+  const hub = agent.sites ? `http://${HUB_NAME}` : forAgents;
   const command = path.join(folder, 'hub');
-  fs.writeFileSync(command, fs.readFileSync(command, 'utf8').replace('{token}', () => token).replace('{address}', () => forAgents ?? ''));
+  fs.writeFileSync(command, fs.readFileSync(command, 'utf8').replace('{token}', () => token).replace('{address}', () => hub ?? ''));
   const mailboxes = bare ? [] : mailboxesOf(agent.id);
   if (mailboxes.length) {
     const named = mailboxes.map((m) => `- \`${MAIL}/${m.name}/\`: ${addressOf(m)}`).join('\n');
     fs.appendFileSync(notes, fs.readFileSync(path.join(newAgent, 'mail.md'), 'utf8').replace('{mailboxes}', () => named).replace('{days}', String(getSettings().journal_days)));
   }
+  if (agent.sites) fs.appendFileSync(notes, aboutSites(agent));
+  const env = claudeVariables(agent, `${hub}`, token);
   const endpoints = bare ? [] : endpointsOf(agent.id);
-  if (endpoints.length && !forAgents) throw new Error('The hub is not reachable for agents, so this one cannot have the tools of its endpoints. The log of the hub says why.');
+  if (!hub && (endpoints.length || Object.keys(env).length)) throw new Error('The hub is not reachable for agents, so this one would have neither Claude nor the tools of its endpoints. The log of the hub says why.');
+  const settings = path.join(folder, 'managed-settings.json');
+  // Before it opens a site Claude Code asks Anthropic about it, whose site may not be on the list.
+  const more = agent.sites && { skipWebFetchPreflight: true };
+  fs.writeFileSync(settings, JSON.stringify({ ...JSON.parse(fs.readFileSync(settings, 'utf8')), env, ...more }, null, 2));
   // With this file Claude Code uses the servers in it and no others.
   if (endpoints.length) {
     const headers = { Authorization: `Bearer ${token}` };
-    const mcpServers = Object.fromEntries(endpoints.map((e) => [e.name, { type: 'http', url: `${forAgents}/${e.id}`, headers }]));
+    const mcpServers = Object.fromEntries(endpoints.map((e) => [e.name, { type: 'http', url: `${hub}/${e.id}`, headers }]));
     fs.writeFileSync(path.join(folder, 'managed-mcp.json'), JSON.stringify({ mcpServers }, null, 2));
   }
   // Whatever user the container has must be able to read it.
   fs.chmodSync(folder, 0o755);
-  for (const name of fs.readdirSync(folder)) fs.chmodSync(path.join(folder, name), name === 'hub' ? 0o755 : 0o644);
+  for (const entry of fs.readdirSync(folder, { recursive: true, withFileTypes: true })) fs.chmodSync(path.join(entry.parentPath, entry.name), entry.isDirectory() || entry.name === 'hub' ? 0o755 : 0o644);
   return sub;
 }
 
@@ -139,19 +178,23 @@ const same = (given: string, right: string) => {
 };
 
 // Which agent, or what runs for one, sent a request to the address only containers reach. It
-// proves itself with what the hub wrote into its part.
-function whoAsks(req: http.IncomingMessage): { agentId: number; hasTools: boolean; caller: Caller } | undefined {
+// proves itself with what the hub wrote into its part. `guest` is the one whose door it came through.
+function whoAsks(req: http.IncomingMessage, guest?: number): { agentId: number; hasTools: boolean; caller: Caller } | undefined {
   const given = bearer(req) ?? '';
   const run = apart.get(given);
+  if (run && ![undefined, run.agentId].includes(guest)) return undefined;
   if (run) return { agentId: run.agentId, hasTools: run.hasTools, caller: { label: run.label, credential: run.credential, depth: run.depth } };
-  const agent = all<{ id: number; name: string }>('SELECT id, name FROM agents').find(({ id }) => same(given, madeUp('token', id)));
+  const agent = all<{ id: number; name: string }>('SELECT id, name FROM agents').find(({ id }) => (guest ?? id) === id && same(given, madeUp('token', id)));
   return agent && { agentId: agent.id, hasTools: true, caller: { label: `Agent: ${agent.name}`, credential: `agent:${agent.id}`, depth: 0 } };
 }
 
-// A request of an agent: to one of its endpoints, or of the command `hub` (HA-29).
-export async function handleFromAgent(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+// A request of an agent: to Claude, to one of its endpoints, for sites, or of the command `hub` (HA-29).
+export async function handleFromAgent(req: http.IncomingMessage, res: http.ServerResponse, guest?: number): Promise<void> {
+  if (guest && /^\/sites(?:\?|$)/.test(req.url ?? '')) return handleSites(req, res, guest);
   const [, endpoint, command, tool] = /^\/(?:(\d+)|(check|call)(?:\/([\w-]+))?)$/.exec(req.url ?? '') ?? [];
-  const who = whoAsks(req);
+  const who = whoAsks(req, guest);
+  const toClaude = /^\/claude(\/.*)$/.exec(req.url ?? '')?.[1];
+  if (toClaude) return passToClaude(req, res, toClaude, getAgent(who?.agentId ?? guest ?? 0), !!who);
   const its = who?.hasTools ? endpointsOf(who.agentId) : [];
   if (!command) return handleOwnEndpoint(req, res, Number(endpoint ?? 0), its.some(({ id }) => id === Number(endpoint)) ? who!.caller : undefined);
   if (!who) throw new HttpError(403, 'The hub does not know this agent.');
@@ -164,27 +207,40 @@ export async function handleFromAgent(req: http.IncomingMessage, res: http.Serve
   return say(ok ? 200 : 422, answer);
 }
 
-// ---------- signing in to Claude (HA-14) ----------
+// How long an interface may take to say something in a chat, its start included.
+const SAY_MS = 300_000;
 
-// In this variable Claude Code looks for a token to sign in with.
-export const CLAUDE_TOKEN = 'CLAUDE_CODE_OAUTH_TOKEN';
-// The folder in which Claude Code keeps its sign-in. All agents have the same one, so whoever signs
-// in in one of them has signed in for all. Copies would not do: what renews a sign-in works once,
-// and only within one folder does Claude Code see to it that nobody else is renewing it.
-const SIGN_IN = '/var/sign-in';
-export const SIGN_IN_DATA = 'agents/sign-in';
-// The variables that name this folder. The first is for a plan of Claude, the second for an account
-// of the Console. The first is not documented: https://github.com/anthropics/claude-code/issues/79223
-const SIGN_IN_VARIABLES = ['CLAUDE_SECURESTORAGE_CONFIG_DIR', 'ANTHROPIC_CONFIG_DIR'];
+// Says something in a chat of an agent, which is woken for it.
+async function say(agentId: number, chat: string, text: string): Promise<void> {
+  const { status } = await requestAgent(agentId, '/say', { chat, text: `<grimbox>\n${text}\n</grimbox>` }, AbortSignal.timeout(SAY_MS));
+  if (status !== 200) throw new Error(`its interface answered with status ${status}.`);
+}
 
-// What the container of an agent is given for it. An agent with a token of its own has no part in
-// the sign-in of the others.
-export function signIn({ env }: Agent): Pick<ContainerSpec, 'env' | 'folders'> {
-  if (env.some((e) => e.name === CLAUDE_TOKEN)) return { env: [], folders: {} };
-  return {
-    env: SIGN_IN_VARIABLES.map((name) => `${name}=${SIGN_IN}`),
-    folders: { [SIGN_IN]: SIGN_IN_DATA },
+// Whether the interface of an agent can say something in this chat. In the terminal there is no interface.
+async function canSay(agentId: number, chat: string): Promise<boolean> {
+  if (agentRunners.state(agentId) !== 'running') return false;
+  return requestAgent(agentId, '/say', { chat }, AbortSignal.timeout(PING_MS)).then(({ status }) => status === 200, () => false);
+}
+
+const HOW_TO_ASK = 'Name the sites, and say in a few words what you need them for: --json \'{"sites": ["<site>", "<site>"], "why": "<what for>"}\'';
+
+// An agent that is kept to a list of sites asks for others by their names, or how they stand (HA-23).
+async function handleSites(req: http.IncomingMessage, res: http.ServerResponse, id: number): Promise<void> {
+  const answer = (status: number, text: string) => {
+    res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end(`${text}\n`);
   };
+  // A page that is open in a browser of the agent must not ask in its place.
+  if (req.headers.origin) return answer(403, 'This is not for web pages.');
+  const owner = { what: 'agent' as const, id };
+  const asked = await readJson(req, SMALL_BODY).catch(() => null);
+  if (asked === undefined) return answer(200, standingOf(owner));
+  const names: string[] = Array.isArray(asked?.sites) ? asked.sites.filter((name: unknown) => name && typeof name === 'string').slice(0, 100) : [];
+  const why = typeof asked?.why === 'string' ? inOneLine(asked.why) : '';
+  if (!names.length || !why) return answer(400, HOW_TO_ASK);
+  const chat = new URL(req.url!, 'http://hub').searchParams.get('chat') ?? '';
+  const tell = (text: string) => void say(id, chat, text).catch((e) => console.error(`Agent ${id} could not be told what was decided: ${e.message}`));
+  answer(200, await askFor(owner, names, why, chat && await canSay(id, chat) ? { id: chat, tell } : undefined));
 }
 
 // ---------- the runner ----------
@@ -273,17 +329,19 @@ class AgentRunner extends ServiceRunner<Agent> {
       table: 'agents',
       get: getAgent,
       image: ({ id, files }) => ({ files, owner: `agent-${id}` }),
-      // At its first start an agent installs the packages of its interface, also over a slow line.
+      // An agent may have to install the packages of its interface, also over a slow line.
       readySeconds: 300,
       secrets: (id) => [madeUp('key', id), madeUp('secret', id), madeUp('token', id)],
       container: (agent) => {
-        const { env, folders } = signIn(agent);
+        const system = fillSystem(agent);
+        const { env, guest } = keptToList(agent);
         return {
           name: `agent-${agent.id}`,
-          folders: { ...Object.fromEntries(Object.entries(FOLDERS).map(([name, target]) => [target, `${agentData(agent.id)}/${name}`])), ...folders },
-          readOnly: { [SYSTEM]: fillSystem(agent), ...mailFolders(agent.id) },
+          folders: Object.fromEntries(Object.entries(FOLDERS).map(([name, target]) => [target, `${agentData(agent.id)}/${name}`])),
+          readOnly: { [SYSTEM]: system, ...mailFolders(agent.id) },
           env: [`GRIMBOX_SECRET=${madeUp('secret', agent.id)}`, ...env],
           gvisor: true,
+          guest,
           processors: 2,
           memoryGb: 4,
         };
@@ -597,7 +655,7 @@ export async function handleAgentRequest(req: http.IncomingMessage, res: http.Se
     if (state === 'failed') return say(502, 'The agent could not be started', `<p>Correct it in its settings, or repair it in the terminal there.</p><pre class="code">${esc(getAgent(agentId)?.error)}</pre>`, false);
   }
   try {
-    await agentRunners.of(agentId).use((address) => pipe(req, res, address, rest, headersFor(req, agentId, key), answerHeaders(req), true));
+    await agentRunners.of(agentId).use((address) => pipe(req, res, address, rest, headersFor(req, agentId, key), { answerHeaders: answerHeaders(req), compress: true }));
   } catch (e: any) {
     if (res.headersSent) { res.destroy(); return; }
     if (forPerson) return say(502, 'The interface does not answer', '<p class="muted">The agent may be restarting it. If this stays, the agent can be repaired in the terminal in its settings.</p>');

@@ -9,7 +9,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { chromium, type Browser, type Page } from 'playwright';
-import { startHub, keepPackages, setupNotes, buildInterface, docker, dockerHostAddress, exampleFiles, port, sleep, waitFor, ROOT, PASSWORD } from './helpers.ts';
+import { startHub, keepImage, keepPackages, setupNotes, buildInterface, docker, dockerHostAddress, exampleFiles, port, sleep, waitFor, ROOT, PASSWORD } from './helpers.ts';
 import { startModel } from './doubles.ts';
 
 buildInterface();
@@ -88,10 +88,7 @@ test('A-21: the admin works with an agent through its list of chats', async (t) 
     id = Number(new URL(page.url()).pathname.split('/')[2]);
     // The next run finds the layers of the image and the packages of the interface, and needs
     // neither the time nor the internet.
-    const [kept, before] = ['grimbox-test-cache:agent', docker('images', '-q', 'grimbox-test-cache:agent')];
-    docker('tag', docker('inspect', '-f', '{{.Config.Image}}', `${hub.prefix}agent-${id}`), kept);
-    // One that something still uses stays.
-    if (before && before !== docker('images', '-q', kept)) try { docker('rmi', before); } catch {}
+    keepImage(docker('inspect', '-f', '{{.Config.Image}}', `${hub.prefix}agent-${id}`), 'agent');
     keepPackages(folder(), 'minimal');
   });
 
@@ -135,16 +132,6 @@ test('A-21: the admin works with an agent through its list of chats', async (t) 
     await consoleShows('The tool said: Saved note 1.');
     const [entry] = await hub.op('journal_read');
     assert.deepEqual([entry.endpoint, entry.key_label, entry.arguments], ['office', 'Agent: Assistant', { text: 'from a chat' }]);
-  });
-
-  await step('Claude Code finds the sign-in to Claude that another agent has made', async () => {
-    const kept = path.join(hub.dataDir, 'agents/sign-in/.credentials.json');
-    const inAnHour = Date.now() + 3_600_000;
-    fs.writeFileSync(kept, JSON.stringify({ claudeAiOauth: { accessToken: 'made-up', refreshToken: 'made-up', expiresAt: inAnHour, refreshTokenExpiresAt: inAnHour, scopes: ['user:inference', 'user:profile'], subscriptionType: 'max' } }), { mode: 0o666 });
-    // Without the token of the stand-in, and without telling anybody outside about the made-up one.
-    const status = JSON.parse(docker('exec', '-e', 'ANTHROPIC_AUTH_TOKEN=', '-e', 'HTTPS_PROXY=http://127.0.0.1:9', `${hub.prefix}agent-${id}`, 'claude', 'auth', 'status'));
-    assert.deepEqual([status.loggedIn, status.authMethod, status.subscriptionType], [true, 'claude.ai', 'max']);
-    fs.rmSync(kept);
   });
 
   await step('chats stand in the list by their titles, with what goes on in them', async () => {
@@ -366,6 +353,18 @@ test('A-21: the admin works with an agent through its list of chats', async (t) 
     assert.ok(!fs.existsSync(folder('tasks', 'letters.md')));
   });
 
+  await step('the hub says something in a chat, and Claude Code goes on there', async () => {
+    await frame().getByRole('button', { name: 'New chat', exact: true }).first().click();
+    await consoleShows('bypass permissions on');
+    await say('run: printf %s "$CLAUDE_CODE_SESSION_ID" > chat-id.txt');
+    await consoleShows('The command has finished.');
+    const chatId = fs.readFileSync(folder('chat-id.txt'), 'utf8');
+    const tell = (told: object) => docker('exec', `${hub.prefix}agent-${id}`, 'curl', '-s', '-o', '/dev/null', '-w', '%{http_code}', 'http://localhost:8080/say', '-d', JSON.stringify(told));
+    assert.deepEqual([tell({ chat: chatId }), tell({ chat: crypto.randomUUID() })], ['200', '404'], 'it says whether that is possible');
+    assert.equal(tell({ chat: chatId, text: '<grimbox>\nThe admin has allowed example.com.\n</grimbox>' }), '200');
+    await consoleShows(/You said: <grimbox>/);
+  });
+
   await step('removes the agent', async () => {
     await settings();
     await button('More').click();
@@ -405,7 +404,8 @@ test('HA-18: with a domain for agents an interface has a name of its own, and wh
     await own.fill('input[name=password]', PASSWORD);
     await own.getByRole('button', { name: 'Sign in', exact: true }).click();
     await own.locator('aside').waitFor();
-    // The page of an agent has its address with it.
+    // The page of an agent has its address with it. The one that opened after the sign-in had to ask.
+    await own.goto('about:blank');
     let asked = 0;
     own.on('request', (r) => { if (r.url().startsWith(value)) asked ||= 1; if (r.url().endsWith('/api/secret_show')) asked ||= 2; });
     await own.goto(`${named.url}/agents/${id}`);

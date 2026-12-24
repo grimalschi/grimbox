@@ -1,11 +1,14 @@
-// The parts of a form that functions and agents share: both are containers the admin defines.
+// The parts of a form that functions and agents share: both are containers the admin defines. The list
+// of sites a connection has as well.
+import { useEffect, useRef, type ReactNode } from 'react';
 import { Plus, X } from 'lucide-react';
-import { run } from '@/lib/api.ts';
+import { run, useOp } from '@/lib/api.ts';
 import { cn } from '@/lib/utils.ts';
 import { Button } from '@/components/ui/button.tsx';
 import { Checkbox } from '@/components/ui/checkbox.tsx';
 import { Input } from '@/components/ui/input.tsx';
-import { Field, SecretInput } from '@/components/fields.tsx';
+import { ListInput } from '@/components/editors.tsx';
+import { Choice, Field, SecretInput } from '@/components/fields.tsx';
 import { Section } from '@/components/page.tsx';
 
 type Variable = { name: string; value: string; secret: boolean };
@@ -58,6 +61,53 @@ export function Lifetime({ what, times, onChange }: { what: 'function' | 'agent'
         </Field>
       </div>
     </Section>
+  );
+}
+
+type Rules = { sites: string[] | null; sites_approval: boolean };
+
+// Which sites a container reaches, and whether somebody is asked when it wants another one. `stored` is
+// the list as the hub has it.
+export function Sites({ rules, stored, onChange, children }: { rules: Rules; stored?: string[] | null; onChange: (patch: Partial<Rules>) => void; children?: ReactNode }) {
+  // A site that is allowed always while the form is open comes into it, so that saving does not take it off again.
+  const before = useRef(stored);
+  useEffect(() => {
+    const written = rules.sites?.map((site) => site.toLowerCase().replace(/^https?:\/\/|\/$/g, ''));
+    const added = (stored ?? []).filter((site) => !before.current?.includes(site) && !written?.includes(site));
+    before.current = stored;
+    if (rules.sites && added.length) onChange({ sites: [...rules.sites, ...added] });
+  }, [stored]);
+  return (
+    <Section title="Sites" description="Without a list the container reaches everything: the internet, this machine and its network. With one it reaches the sites on the list and nothing else.">
+      <div className="flex max-w-[720px] flex-col gap-4">
+        <label className="flex w-fit items-center gap-2.5 text-[13px]">
+          <Checkbox name="sites-listed" checked={rules.sites !== null} onCheckedChange={(on) => onChange({ sites: on ? [] : null })} />
+          Only the sites on a list
+        </label>
+        {rules.sites && (
+          <>
+            <Field label="Sites" hint={<>One in each line: <code>example.com</code>, <code>*.example.com</code> for every name below it, or <code>*</code> for every site. They are reached over HTTP and HTTPS; SSH, databases and mail are not.</>}>
+              <ListInput name="sites" placeholder="example.com" value={rules.sites} onChange={(sites) => onChange({ sites })} />
+            </Field>
+            <label className="flex w-fit items-center gap-2.5 text-[13px]">
+              <Checkbox name="sites-approval" checked={rules.sites_approval} onCheckedChange={(on) => onChange({ sites_approval: !!on })} />
+              Ask for approval when it wants to reach another site
+            </label>
+            {rules.sites_approval && children}
+          </>
+        )}
+      </div>
+    </Section>
+  );
+}
+
+// Which function receives the approval requests. `except` is a function that cannot be chosen: itself.
+export function Approver({ id, onChange, except }: { id: number | null; onChange: (id: number | null) => void; except?: number }) {
+  const functions = (useOp<any[]>('function_list').data ?? []).filter((f) => f.id !== except);
+  return (
+    <Field label="Approval function" group className="max-w-[320px]" hint={id === null ? 'Requests wait on the Approvals page.' : 'Requests wait on the Approvals page and are sent to this function.'}>
+      <Choice name="approval-function" value={id === null ? '' : String(id)} options={[{ value: '', label: 'None' }, ...functions.map((f) => ({ value: String(f.id), label: f.name }))]} onChange={(v) => onChange(v === '' ? null : Number(v))} />
+    </Field>
   );
 }
 

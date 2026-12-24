@@ -45,12 +45,24 @@ export function FilesEditor({ files, onChange }: { files: FileEntry[]; onChange:
   );
 }
 
-// Words of a command line, one per line.
+// Several short texts, such as the words of a command line, one per line.
 export function ListInput({ value, onChange, placeholder, name }: { value: string[]; onChange: (value: string[]) => void; placeholder?: string; name?: string }) {
   const [text, setText] = useState(value.join('\n'));
+  const [known, setKnown] = useState(value);
+  // What is typed stays as it is typed, unless the list is changed from elsewhere.
+  if (value.join('\n') !== known.join('\n')) {
+    setKnown(value);
+    setText(value.join('\n'));
+  }
+  const type = (typed: string) => {
+    const items = typed.split('\n').map((x) => x.trim()).filter(Boolean);
+    setText(typed);
+    setKnown(items);
+    onChange(items);
+  };
   return (
     <Textarea name={name} rows={3} spellCheck={false} placeholder={placeholder} className="min-h-[72px] font-mono text-[13px]" value={text}
-      onChange={(e) => { setText(e.target.value); onChange(e.target.value.split('\n').map((x) => x.trim()).filter(Boolean)); }} />
+      onChange={(e) => type(e.target.value)} />
   );
 }
 

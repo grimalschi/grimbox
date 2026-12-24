@@ -108,7 +108,7 @@ test('A-19: every operation is a tool of the connection grimbox, and the other w
   const tools = (await hub.op('connection_get', { id: own })).tools;
   assert.deepEqual(tools.map((t: any) => t.name).sort(), defined);
   assert.ok(tools.every((t: any) => t.confirmed && !t.pending && t.definition.description && t.definition.inputSchema.type === 'object'));
-  assert.deepEqual(tools.filter((t: any) => !t.enabled).map((t: any) => t.name).sort(), ['secret_show', 'server_remove'], 'only the tool that shows secrets starts turned off (the other was turned off above)');
+  assert.deepEqual(tools.filter((t: any) => !t.enabled).map((t: any) => t.name).sort(), ['claude_signin_finish', 'claude_signin_remove', 'claude_signin_start', 'secret_show', 'server_remove'], 'only what shows secrets and what signs the hub in and out starts turned off (the last one was turned off above)');
 
   // Each is reachable over the HTTP API under the same name: the API knows it and refuses input it does not define.
   for (const name of defined) {

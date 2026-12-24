@@ -9,7 +9,7 @@ import unicode from '@xterm/addon-unicode11';
 import headless from '@xterm/headless';
 import type { ServerWebSocket } from 'bun';
 import { clock, saying, schedule, useZone, watch } from './tasks';
-import { answerTrigger } from './triggers';
+import { answerTrigger, answering } from './triggers';
 
 // The hub gives the port to listen on, and a secret that its requests carry.
 const { PORT = '8080', GRIMBOX_SECRET, ...ENV } = process.env;
@@ -322,6 +322,13 @@ const server = Bun.serve<{ chat?: Chat }>({
       server.timeout(req, 0);
       return answerTrigger(req, undefined, () => {});
     }
+    // The hub has something to say in a chat, or asks whether it can.
+    if (pathname === '/say' && req.method === 'POST') {
+      const { chat, text } = await req.json();
+      if (!isSaved(chat) || answering.has(chat)) return new Response('Nothing can be said in this chat.', { status: 404 });
+      if (text) say(chat, text);
+      return new Response();
+    }
     // From a hook in a console, and from a page in which something went wrong.
     if (req.method === 'POST' && first === 'moved') {
       [...running].find((chat) => chat.key === rest[0])?.moved((await req.json()).session_id);
@@ -371,16 +378,20 @@ const server = Bun.serve<{ chat?: Chat }>({
 });
 console.log(`The interface listens on port ${server.port}`);
 
-// A task is done in the chat that it names, or in a new one.
-watch((task) => {
-  if (runningChat(task.runs[0])?.state === 'working') return undefined;
-  const text = saying(task);
-  const id = task.chat && isSaved(task.chat) ? task.chat : crypto.randomUUID();
+// Says something in a chat, in place of a person.
+function say(id: string, text: string): void {
   const open = runningChat(id);
   // Pasted, so that a new line does not send it.
   if (open) open.type(`\x1b[200~${text}\x1b[201~\r`);
   else new Chat({ id, state: 'working', startedAt: Date.now(), cols: 120, rows: 30, picture: '' }, undefined, text);
   refresh(500);
+}
+
+// A task is done in the chat that it names, or in a new one.
+watch((task) => {
+  if (runningChat(task.runs[0])?.state === 'working') return undefined;
+  const id = task.chat && isSaved(task.chat) ? task.chat : crypto.randomUUID();
+  say(id, saying(task));
   return id;
 }, failed);
 

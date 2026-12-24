@@ -2,8 +2,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from './icons';
 import { IconButton, Menu } from './parts';
-import { attach, blank, choose, draft, say, signIn, stop, useKnown } from './state';
-import { SignInCard } from './talk';
+import { attach, blank, choose, draft, say, stop, useKnown } from './state';
 
 const EFFORTS: Record<string, string> = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Very high', max: 'Highest' };
 // A phone has no Shift to hold, so Enter makes a new line there.
@@ -33,8 +32,6 @@ export function Write() {
   const isWorking = useKnown((known) => !!known.chat && known.chat.state !== 'idle');
   const notice = useKnown((known) => known.notice);
   const isReady = useKnown((known) => known.isReady);
-  // Somebody asked to sign in, although the agent is signed in.
-  const isSigningIn = useKnown((known) => !!known.signIn && !known.signIn.done && ![...known.chat?.items.values() ?? []].at(-1)?.signIn);
   const commands = useKnown((known) => known.offers.commands);
   const field = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -57,7 +54,6 @@ export function Write() {
   const send = () => {
     if (!canSend) return;
     if (/^\/(clear|new|reset)\b/.test(text.trim())) { draft({ text: '' }); return blank(); }
-    if (text.trim() === '/login') { draft({ text: '' }); return signIn(); }
     draft({ text: '', files: [] });
     say(text.trim(), files.map(({ file }) => file!));
   };
@@ -73,7 +69,6 @@ export function Write() {
   return (
     <footer>
       {notice && <p className="notice" role="status">{notice.text}{notice.action && <button type="button" onClick={notice.act}>{notice.action}</button>}</p>}
-      {isSigningIn && <SignInCard />}
       <form className="write" hidden={!isReady} onSubmit={(e) => { e.preventDefault(); send(); }}>
         {offered.length > 0 && (
           <ul className="menu" role="listbox" aria-label="Commands">

@@ -1,7 +1,6 @@
 // What the page knows, and its connection to the server.
 import { useSyncExternalStore } from 'react';
 import { apply, type Change, type Item, type Items, type State } from '../item';
-import type { Step } from '../sign-in';
 import type { Task } from '../tasks';
 
 export type Row = { id: string; title: string; at: number; state?: State; unseen?: boolean; isRun?: boolean };
@@ -19,7 +18,6 @@ const known = {
   // The open one; without one, a new chat is about to begin.
   chat: undefined as Chat | undefined,
   offers: { model: '', effort: '', models: [] as Model[], commands: [] as Command[] },
-  signIn: undefined as Step | undefined,
   tasks: [] as Planned[],
   // The tasks are shown in place of a chat.
   isTasks: false,
@@ -153,7 +151,6 @@ function hear(message: any): void {
     version = message.version;
   }
   if (message.offers) become({ offers: message.offers });
-  if ('signIn' in message) hearSignIn(message.signIn ?? undefined);
   if (message.heard) unheard.delete(message.heard);
   if (message.tasks) become({ tasks: message.tasks });
   if (message.chats) become({ chats: message.chats });
@@ -281,25 +278,4 @@ export async function attach(list: Iterable<File>): Promise<void> {
     draft({ files: files().flatMap((other) => (other !== attached ? [other] : file ? [{ ...attached, file }] : [])) }, id);
     if (!file) become({ notice: { text: `“${attached.name}” could not be attached.`, action: 'Close', act: () => become({ notice: undefined }) } });
   }));
-}
-
-// ---------- signing in ----------
-
-// What is said again once somebody has signed in, and where.
-let unanswered: { text: string; files: string[]; to: string } | undefined;
-
-export function signIn(): void {
-  const [said, answer] = [...now.chat?.items.values() ?? []].slice(-2);
-  unanswered = answer?.signIn && said.kind === 'user' ? { text: said.text ?? '', files: said.files ?? [], to: now.chat!.id } : undefined;
-  send({ signIn: true });
-}
-export const stopSignIn = () => send({ signIn: false });
-export const enterCode = (code: string) => send({ code });
-
-function hearSignIn(step?: Step): void {
-  become({ signIn: step });
-  if (!step?.done || !unanswered) return;
-  const { text, files, to } = unanswered;
-  unanswered = undefined;
-  say(text, files, to);
 }
