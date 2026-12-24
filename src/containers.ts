@@ -226,7 +226,12 @@ export async function startContainer(spec: ContainerSpec): Promise<Running> {
   if (spec.command) cfg.Cmd = spec.command;
   if (spec.workdir) cfg.WorkingDir = spec.workdir;
   if (spec.stopSignal) cfg.StopSignal = spec.stopSignal;
-  if (spec.gvisor) cfg.HostConfig.Runtime = GVISOR;
+  if (spec.gvisor) {
+    cfg.HostConfig.Runtime = GVISOR;
+    // Docker's filter of system calls is there for the kernel of the machine, which gVisor guards with
+    // filters of its own. Inside it would keep the browser from having its sandbox (HA-22).
+    cfg.HostConfig.SecurityOpt = ['seccomp=unconfined'];
+  }
   // A container of an interrupted run may still hold the name. One the hub did not start stays (RUN-8).
   const holder = await docker.inspectContainer(name).catch(() => undefined);
   if (holder) {

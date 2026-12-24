@@ -50,10 +50,12 @@ test('A-20: an agent runs under gVisor and its interface is reached at its addre
   }
   assert.equal((await hub.op('secret_show', { kind: 'agent_value', id, name: 'TOKEN' })).value, SECRET);
 
-  // HA-3, HA-4, HA-16, RUN-9: gVisor, its limits, and nothing of the machine but its two folders and the
-  // part of the hub, which it may only read.
+  // HA-3, HA-4, HA-16, RUN-9: gVisor without the filter of Docker, which older versions of gVisor leave out
+  // by themselves, its limits, and nothing of the machine but its two folders and the part of the hub,
+  // which it may only read.
   const [made] = JSON.parse(docker('inspect', container(id)));
   assert.equal(made.HostConfig.Runtime, 'runsc');
+  assert.deepEqual(made.HostConfig.SecurityOpt, ['seccomp=unconfined']);
   assert.equal(made.HostConfig.NanoCpus, 2_000_000_000);
   assert.equal(made.HostConfig.Memory, 4 * 1024 ** 3);
   assert.deepEqual(made.Mounts.map((m: any) => [m.Source, m.Destination, m.RW]).sort(), [

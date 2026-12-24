@@ -628,8 +628,11 @@ a function or an agent. What else is use of an agent is said in HA-8.
   in its place. What the hub itself tells an agent is kept apart from this (HA-16).
 - **HA-3 gVisor.** The container of an agent always runs under gVisor
   (<https://gvisor.dev>), the Docker runtime `runsc`: the programs in it talk to a kernel
-  of gVisor instead of the kernel of the machine. The hub does not install gVisor. Without
-  it an agent does not start, and the reason says what to install.
+  of gVisor instead of the kernel of the machine. Docker's own filter of system calls
+  (seccomp) is off in it: it is there for the kernel of the machine, which gVisor guards with
+  filters of its own, and it would keep the browser from having its sandbox (HA-22). The hub
+  does not install gVisor. Without it an agent does not start, and the reason says what to
+  install.
 - **HA-4 Container and folders.** An agent has two folders of its own, which are kept:
   `/workspace`, the folder in which Claude Code works, and `/home/agent`, its home, with
   the chats, the settings of Claude Code and the programs the agent installs for itself.
