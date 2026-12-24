@@ -123,6 +123,8 @@ test('A-29: agents talk to Claude through the hub and do not have its sign-in', 
     p.stdin.write(JSON.stringify({ type: 'control_request', request_id: '1', request: { subtype: 'initialize' } }) + '\\n');
     let s = ''; p.stdout.on('data', (d) => { s += d; const line = s.split('\\n').slice(0, -1).find((l) => l.includes('control_response')); if (line) { console.log(JSON.parse(line).response.response.models[0].resolvedModel); process.exit(); } });`;
   assert.match(await inside(kept, 'node', '-e', models), /^claude-opus-/);
+  // A chat is summarized near a million tokens, and not near the size that Claude Code chooses by itself (HA-16).
+  assert.match(await inside(kept, 'claude', '-p', '/autocompact'), /^Auto-compact window for .+: 1m tokens/);
 
   for (const agent of [open, kept]) {
     const { status, text } = await say(agent, message());

@@ -780,7 +780,9 @@ a function or an agent. What else is use of an agent is said in HA-8.
      memory in the folder of the agent, in `memory`, where people can read it and git has its
      history. They turn off the connectors of an account of Claude (HA-15), the timers of
      Claude Code, which would not go off while the agent sleeps, and the line about Claude
-     under every commit. They hide from the model what is meant for developers.
+     under every commit. They hide from the model what is meant for developers. They let a
+     chat grow to a million tokens before Claude Code summarizes it; the variable
+     `CLAUDE_CODE_AUTO_COMPACT_WINDOW` of an agent sets another size.
   3. The endpoints of the agent (HA-15), if it has any.
 - **HA-17 Removal.** Removing an agent stops its container and deletes its folders.
 - **HA-18 A name of its own.** The hub can be given a domain for agents (DEP-6). Then the

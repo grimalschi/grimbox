@@ -1,5 +1,6 @@
 {
   "autoMemoryDirectory": "/workspace/memory",
+  "autoCompactWindow": 1000000,
   "disableClaudeAiConnectors": true,
   "attribution": { "commit": "", "pr": "" },
   "permissions": {
