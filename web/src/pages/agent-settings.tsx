@@ -17,19 +17,26 @@ import { Lifetime, Output, Variables } from '@/components/service-form.tsx';
 import { RunState } from '@/components/tag.tsx';
 import { Triggers } from '@/components/triggers.tsx';
 import { ContainerTerminal } from '@/components/terminal.tsx';
+import type { Mail } from '@/pages/mailboxes.tsx';
 
-// The endpoints of the hub, each to be given to the agent or not.
-function Endpoints({ chosen, onChange }: { chosen: number[]; onChange: (ids: number[]) => void }) {
-  const { data } = useOp<any[]>('endpoint_list');
-  if (!data) return <Loading />;
-  if (!data.length) return <p className="text-[13px] text-muted-foreground">There are none yet. Create one under <Link to="/endpoints" className="underline underline-offset-4">Endpoints</Link>.</p>;
+// What the hub has of one kind, each to be given to the agent or not.
+function Choices({ what, offered, from, chosen, onChange }: {
+  what: 'endpoint' | 'mailbox';
+  offered?: { id: number; name: string; note: string }[];
+  // Where the first one is made.
+  from: { to: string; label: string };
+  chosen: number[];
+  onChange: (ids: number[]) => void;
+}) {
+  if (!offered) return <Loading />;
+  if (!offered.length) return <p className="text-[13px] text-muted-foreground">There are none yet. Create one under <Link to={from.to} className="underline underline-offset-4">{from.label}</Link>.</p>;
   return (
-    <div className="flex flex-col gap-2.5" data-testid="agent-endpoints">
-      {data.map((e) => (
-        <label key={e.id} className="flex w-fit items-center gap-2.5 text-[13px]">
-          <Checkbox name={`endpoint-${e.name}`} checked={chosen.includes(e.id)} onCheckedChange={(on) => onChange(on ? [...chosen, e.id] : chosen.filter((x) => x !== e.id))} />
-          <span className="font-mono">{e.name}</span>
-          <span className="text-muted-foreground">{plural(e.tools + (e.eval_code ? 1 : 0), 'tool')}{e.enabled ? '' : ', turned off'}</span>
+    <div className="flex flex-col gap-2.5" data-testid={`agent-${what}`}>
+      {offered.map(({ id, name, note }) => (
+        <label key={id} className="flex w-fit items-center gap-2.5 text-[13px]">
+          <Checkbox name={`${what}-${name}`} checked={chosen.includes(id)} onCheckedChange={(on) => onChange(on ? [...chosen, id] : chosen.filter((x) => x !== id))} />
+          <span className="font-mono">{name}</span>
+          <span className="text-muted-foreground">{note}</span>
         </label>
       ))}
     </div>
@@ -39,6 +46,8 @@ function Endpoints({ chosen, onChange }: { chosen: number[]; onChange: (ids: num
 export function AgentSettingsPage() {
   const id = Number(useParams().id);
   const { data, error } = useOp<any>('agent_get', { id }, { every: 4000 });
+  const { data: endpoints } = useOp<any[]>('endpoint_list');
+  const { data: mail } = useOp<Mail>('mailbox_list');
   const [a, setA] = useState<any>(null);
   const [terminal, setTerminal] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -54,7 +63,7 @@ export function AgentSettingsPage() {
   const save = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
-    await run('agent_update', { id, name: a.name, files: a.files, env: a.env, idle_s: a.idle_s, stop_s: a.stop_s, endpoint_ids: a.endpoint_ids }, 'Agent saved');
+    await run('agent_update', { id, name: a.name, files: a.files, env: a.env, idle_s: a.idle_s, stop_s: a.stop_s, endpoint_ids: a.endpoint_ids, mailbox_ids: a.mailbox_ids }, 'Agent saved');
     setBusy(false);
   };
   const openTerminal = async () => {
@@ -105,7 +114,17 @@ export function AgentSettingsPage() {
         </Section>
 
         <Section title="Endpoints" description="The agent has the tools of these endpoints. It needs no key. Rules, approvals and the journal work as for any agent. An agent with an endpoint has no other MCP servers.">
-          <Endpoints chosen={a.endpoint_ids} onChange={(endpoint_ids) => set({ endpoint_ids })} />
+          <Choices
+            what="endpoint" from={{ to: '/endpoints', label: 'Endpoints' }} chosen={a.endpoint_ids} onChange={(endpoint_ids) => set({ endpoint_ids })}
+            offered={endpoints?.map((e) => ({ id: e.id, name: e.name, note: `${plural(e.tools + (e.eval_code ? 1 : 0), 'tool')}${e.enabled ? '' : ', turned off'}` }))}
+          />
+        </Section>
+
+        <Section title="Mailboxes" description={<>The agent can read what comes to these addresses, in the folder <code>/mail</code>, but not change or delete it. Tell it in a chat what it is to do when an email comes; until then it does nothing.</>}>
+          <Choices
+            what="mailbox" from={{ to: '/mailboxes', label: 'Mailboxes' }} chosen={a.mailbox_ids} onChange={(mailbox_ids) => set({ mailbox_ids })}
+            offered={mail?.mailboxes.map((m) => ({ id: m.id, name: m.name, note: m.address }))}
+          />
         </Section>
 
         <Section title="Environment variables" description="What the agent needs to know, such as the key of a service. Everything in the container can read them, Claude Code included.">

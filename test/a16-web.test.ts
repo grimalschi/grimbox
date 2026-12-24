@@ -56,7 +56,7 @@ test('A-16: the admin works through the web interface', async (t) => {
     assert.deepEqual([small.headers.get('content-encoding'), plain.headers.get('content-encoding')], ['gzip', null]);
     assert.equal(await small.text(), await plain.text());
     // AD-4: the sections of this side, three of them under the heading MCP.
-    assert.deepEqual(await page.locator('aside nav a').allInnerTexts(), ['Agents', 'Functions', 'Endpoints', 'Connections', 'Servers', 'Journal', 'Settings']);
+    assert.deepEqual(await page.locator('aside nav a').allInnerTexts(), ['Agents', 'Functions', 'Mailboxes', 'Endpoints', 'Connections', 'Servers', 'Journal', 'Settings']);
     assert.equal(await page.locator('aside nav > div').first().innerText(), 'MCP');
   });
 
@@ -244,9 +244,14 @@ test('A-16: the admin works through the web interface', async (t) => {
 
   await step('no page is longer than the window', async () => {
     await page.setViewportSize({ width: 1280, height: 400 });
-    await section('Functions');
-    await page.locator('main table a').first().click();
-    await button('Save function').waitFor();
+    // The rest of a row opens it as its name does.
+    for (const [name, what] of [['Endpoints', 'Attach connection'], ['Functions', 'Save function']]) {
+      await section(name);
+      const cell = page.locator('main table td').filter({ has: page.locator('code') }).first();
+      const { width, height } = (await cell.boundingBox())!;
+      await cell.click({ position: { x: width - 6, y: height / 2 } });
+      await button(what).first().waitFor();
+    }
     assert.deepEqual(await page.evaluate(() => [document.documentElement.scrollHeight, document.querySelector('main')!.scrollHeight > 400]), [400, true]);
     await page.setViewportSize({ width: 1280, height: 900 });
   });

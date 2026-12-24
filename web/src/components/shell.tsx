@@ -2,7 +2,7 @@
 // one the admin works with the agents and decides what they may do, on the other everything is managed.
 import { useState, type ComponentType } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
-import { Bot, Cable, CalendarClock, Ellipsis, LogOut, RotateCw, ScrollText, Server, Settings, ShieldCheck, SlidersHorizontal, SquareFunction, Waypoints } from 'lucide-react';
+import { Bot, Cable, CalendarClock, Ellipsis, LogOut, Mail, RotateCw, ScrollText, Server, Settings, ShieldCheck, SlidersHorizontal, SquareFunction, Waypoints } from 'lucide-react';
 import { run, signOut, useOp } from '@/lib/api.ts';
 import { plural } from '@/lib/format.ts';
 import { cn } from '@/lib/utils.ts';
@@ -115,6 +115,7 @@ function Sections() {
     <nav className={LIST}>
       <Section to="/manage/agents" icon={Bot} label="Agents" />
       <Section to="/functions" icon={SquareFunction} label="Functions" />
+      <Section to="/mailboxes" icon={Mail} label="Mailboxes" />
       <div className="px-2 pt-4 pb-1 text-[11.5px] font-medium text-faint">MCP</div>
       <Section to="/endpoints" icon={Waypoints} label="Endpoints" />
       <Section to="/connections" icon={Cable} label="Connections" attention={toReview ? `${plural(toReview, 'tool')} to review` : undefined} />

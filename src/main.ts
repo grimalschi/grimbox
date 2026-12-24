@@ -13,7 +13,7 @@ import { handleApi } from './api.ts';
 import { isAdmin } from './auth.ts';
 import { handleEndpoint } from './endpoint.ts';
 import { handleFunctionRequest, functionRunners } from './functions.ts';
-import { handleAgentRequest, handleAgentUpgrade, handleFromAgent, agentAddress, agentNamed, agentsReachTheHubAt, agentRunners, startWaking, stopWaking } from './agents.ts';
+import { handleAgentRequest, handleAgentUpgrade, handleFromAgent, agentAddress, agentNamed, agentsReachTheHubAt, agentRunners, startWaking, stopWaking, wakeWhoIsDue } from './agents.ts';
 import * as oauthServer from './oauth-server.ts';
 import { oauthProvider, connectionForState, CALLBACK_PATH } from './oauth-client.ts';
 import { approvalForToken, cancelLeftovers, decide, stopTelling } from './approvals.ts';
@@ -21,6 +21,7 @@ import { handleTrigger } from './triggers.ts';
 import { runners, fieldValues, substitute } from './runtime.ts';
 import { addressForAgents, locateHub, removeLeftovers } from './containers.ts';
 import { prepareHubConnection } from './hub-connection.ts';
+import { removeEmailsBefore, startMail, stopMail } from './mail.ts';
 import { closeSandbox } from './sandbox.ts';
 import { esc, page } from './html.ts';
 import { HttpError, accepted, readJson, readForm, sendJson as json, sendHtml as html, SMALL_BODY } from './http.ts';
@@ -28,7 +29,7 @@ import { HttpError, accepted, readJson, readForm, sendJson as json, sendHtml as 
 // The web interface as `npm run build` leaves it: one page, and files whose names change with their content.
 const webDir = path.join(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), 'web', 'dist');
 // The addresses of the web interface: for each of them a browser gets the page, which then shows the section.
-const SECTIONS = /^\/(?:(?:agents|schedule|manage|endpoints|connections|servers|functions|approvals|journal|settings)(?:\/.*)?)?$/;
+const SECTIONS = /^\/(?:(?:agents|schedule|manage|endpoints|connections|servers|functions|mailboxes|approvals|journal|settings)(?:\/.*)?)?$/;
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.svg': 'image/svg+xml',
@@ -187,14 +188,15 @@ server.on('upgrade', (req, socket, head) => {
 process.on('uncaughtException', (e) => console.error('An error nothing handled:', e));
 process.on('unhandledRejection', (e) => console.error('A failure nothing handled:', e));
 
-// J-5: entries older than the retention are removed, and ended approval requests with them (AP-8).
-// What is still in progress stays.
+// J-5: entries older than the retention are removed, and with them ended approval requests (AP-8) and
+// emails (ML-8). What is still in progress stays.
 function pruneJournal(): void {
   const cutoff = Date.now() - getSettings().journal_days * 86400_000;
   tx(() => {
     run(`DELETE FROM approvals WHERE created_at < ? AND status != 'waiting'`, cutoff);
     run(`DELETE FROM journal WHERE at < ? AND outcome != 'running'`, cutoff);
   });
+  removeEmailsBefore(cutoff);
 }
 
 // Start: find out where the hub runs (DEP-2), then clean up what an earlier run left behind (RUN-7, AP-10).
@@ -217,6 +219,8 @@ try {
   console.error(`The hub cannot listen where hosted agents could reach it, so they will not have the tools of endpoints: ${e.message}`);
 }
 
+await startMail(wakeWhoIsDue);
+
 // A hub that cannot listen is of no use: say why and end. Any later error of the server is only logged.
 server.on('error', (e: NodeJS.ErrnoException) => {
   if (e.syscall !== 'listen') return console.error('The HTTP server reported an error:', e);
@@ -237,6 +241,7 @@ async function shutdown(): Promise<void> {
   console.log('grimbox stopping: stopping containers');
   stopTelling();
   stopWaking();
+  stopMail();
   for (const s of [server, inside]) {
     s.close();
     s.closeAllConnections();

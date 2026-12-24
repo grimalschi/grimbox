@@ -15,6 +15,11 @@ const agentInput = {
     items: { type: 'integer' },
     description: 'The endpoints of the hub whose tools the agent has, without a key. With at least one of them, Claude Code in the container uses no other MCP servers.',
   },
+  mailbox_ids: {
+    type: 'array',
+    items: { type: 'integer' },
+    description: 'The mailboxes of the hub whose emails the agent can read, each as a folder in /mail',
+  },
 };
 
 const named = (name: string) => {
@@ -23,17 +28,23 @@ const named = (name: string) => {
 };
 const RESERVED = ['PORT', 'GRIMBOX_SECRET'];
 
-const endpointIds = (agentId: number) => all<{ endpoint_id: number }>('SELECT endpoint_id FROM agent_endpoints WHERE agent_id = ? ORDER BY endpoint_id', agentId).map((r) => r.endpoint_id);
+// What is chosen for an agent from what the hub has: endpoints, whose tools it has (HA-15), and
+// mailboxes, whose emails it can read (ML-6).
+const CHOICES = { endpoint: 'endpoints', mailbox: 'mailboxes' } as const;
+type Choice = keyof typeof CHOICES;
+const chosen = (what: Choice, agentId: number) => all<{ id: number }>(`SELECT ${what}_id AS id FROM agent_${CHOICES[what]} WHERE agent_id = ? ORDER BY id`, agentId).map((r) => r.id);
 
-// Gives an agent the tools of these endpoints and of no others (HA-15).
-function setEndpoints(agentId: number, ids: number[]): void {
-  run('DELETE FROM agent_endpoints WHERE agent_id = ?', agentId);
-  for (const endpoint of new Set(ids)) run('INSERT INTO agent_endpoints (agent_id, endpoint_id) VALUES (?, ?)', agentId, endpoint);
+// Gives an agent these and no others; without a list it keeps what it has.
+function choose(what: Choice, agentId: number, ids?: number[]): void {
+  if (!ids) return;
+  run(`DELETE FROM agent_${CHOICES[what]} WHERE agent_id = ?`, agentId);
+  for (const id of new Set(ids)) run(`INSERT INTO agent_${CHOICES[what]} (agent_id, ${what}_id) VALUES (?, ?)`, agentId, id);
 }
 
-function checkEndpoints(ids: number[] = []): number[] {
-  for (const endpoint of ids) if (!get('SELECT 1 FROM endpoints WHERE id = ?', endpoint)) throw invalid(`There is no endpoint ${endpoint}.`);
-  return ids;
+function checkChosen({ endpoint_ids = [], mailbox_ids = [] }: { endpoint_ids?: number[]; mailbox_ids?: number[] }): void {
+  for (const [what, ids] of [['endpoint', endpoint_ids], ['mailbox', mailbox_ids]] as const) {
+    for (const id of ids) if (!get(`SELECT 1 FROM ${CHOICES[what]} WHERE id = ?`, id)) throw invalid(`There is no ${what} ${id}.`);
+  }
 }
 
 export function existingAgent(agentId: number): Agent {
@@ -71,7 +82,7 @@ operation({
   run: (b) => {
     const agent = existingAgent(b.id);
     const { files, env, idle_s, stop_s } = agent;
-    return { ...summary(agent), files, env: maskEnv(env), idle_s, stop_s, endpoint_ids: endpointIds(agent.id), triggers: all('SELECT * FROM triggers WHERE agent_id = ? ORDER BY name COLLATE NOCASE', agent.id).map(parseTrigger).map(({ key, agent_id, ...trigger }) => trigger), output: agentRunners.of(agent.id).output() };
+    return { ...summary(agent), files, env: maskEnv(env), idle_s, stop_s, endpoint_ids: chosen('endpoint', agent.id), mailbox_ids: chosen('mailbox', agent.id), triggers: all('SELECT * FROM triggers WHERE agent_id = ? ORDER BY name COLLATE NOCASE', agent.id).map(parseTrigger).map(({ key, agent_id, ...trigger }) => trigger), output: agentRunners.of(agent.id).output() };
   },
 });
 
@@ -87,10 +98,11 @@ operation({
   run: ({ template = 'messenger', ...b }) => {
     const a = definition({ files: newAgentFiles, ...b }, named, RESERVED);
     if (get('SELECT 1 FROM agents WHERE name = ?', a.name)) throw conflict('Another agent has this name.');
-    const endpoints = checkEndpoints(b.endpoint_ids);
+    checkChosen(b);
     const created = tx(() => {
       const agentId = insert('agents', a);
-      setEndpoints(agentId, endpoints);
+      choose('endpoint', agentId, b.endpoint_ids);
+      choose('mailbox', agentId, b.mailbox_ids);
       return agentId;
     });
     try {
@@ -106,7 +118,7 @@ operation({
 
 operation({
   name: 'agent_update',
-  description: 'Changes the name of a hosted agent, its container, or the endpoints whose tools it has. What is not given stays as it is. The container is stopped and started again, without waiting for the start.',
+  description: 'Changes the name of a hosted agent, its container, the endpoints whose tools it has, or the mailboxes it can read. What is not given stays as it is. The container is stopped and started again, without waiting for the start.',
   input: { id, ...agentInput },
   required: ['id'],
   redact: redactEnv,
@@ -114,10 +126,11 @@ operation({
     const old = existingAgent(agentId);
     const a = definition({ ...old, ...changes }, named, RESERVED, old.env);
     if (get('SELECT 1 FROM agents WHERE name = ? AND id != ?', a.name, old.id)) throw conflict('Another agent has this name.');
-    const endpoints = changes.endpoint_ids && checkEndpoints(changes.endpoint_ids);
+    checkChosen(changes);
     await agentRunners.of(old.id).change(() => tx(() => {
       update('agents', old.id, a);
-      if (endpoints) setEndpoints(old.id, endpoints);
+      choose('endpoint', old.id, changes.endpoint_ids);
+      choose('mailbox', old.id, changes.mailbox_ids);
     }));
     if (JSON.stringify(old.files) !== JSON.stringify(a.files)) await removeImage(old);
     start(old.id);

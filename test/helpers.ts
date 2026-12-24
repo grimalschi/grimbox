@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import nodemailer from 'nodemailer';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const PASSWORD = 'test-password';
@@ -207,6 +208,12 @@ export async function confirmTools(hub: Hub, connectionId: number, names?: strin
 export async function approvalAddresses(hub: Hub, id: number): Promise<{ approve_url: string; reject_url: string }> {
   const address = async (name: string) => (await hub.op('secret_show', { kind: 'approval_address', id, name })).value;
   return { approve_url: await address('approve'), reject_url: await address('reject') };
+}
+
+// Sends an email as the server of a service does, encrypted, and returns what the hub answers.
+export function sendEmail(mailPort: number, email: Parameters<ReturnType<typeof nodemailer.createTransport>['sendMail']>[0], options: object = {}): Promise<string> {
+  return nodemailer.createTransport({ host: '127.0.0.1', port: mailPort, requireTLS: true, tls: { rejectUnauthorized: false }, ...options })
+    .sendMail(email).then(({ response }) => response, (e) => e.response ?? e.message);
 }
 
 // Sets rules on one tool of a connection; what is not given stays as it is.

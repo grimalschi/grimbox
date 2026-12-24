@@ -10,12 +10,16 @@ services:
       GRIMBOX_PUBLIC_URL: ${GRIMBOX_PUBLIC_URL:-http://localhost:8080}
       # Optional: a domain below which every agent gets a name of its own, e.g. grimbox.example.com
       GRIMBOX_AGENT_DOMAIN: ${GRIMBOX_AGENT_DOMAIN:-}
+      # Optional: another domain for the addresses of mailboxes than in.<name of the hub>
+      GRIMBOX_MAIL_DOMAIN: ${GRIMBOX_MAIL_DOMAIN:-}
     volumes:
       - grimbox-data:/data
       - /var/run/docker.sock:/var/run/docker.sock
     # Reachable from the machine itself; an HTTPS proxy in front makes it reachable from elsewhere.
     ports:
       - "127.0.0.1:8080:8080"
+      # Emails arrive at port 25. A hub without a public address takes none and leaves the port alone.
+      - "${GRIMBOX_MAIL_PORT:-${GRIMBOX_PUBLIC_URL:+25}}:25"
     # The hub stops its containers when it stops; give it the time to.
     stop_grace_period: 60s
 

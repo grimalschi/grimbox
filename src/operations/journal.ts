@@ -1,4 +1,4 @@
-// Operations on the journal (section 17), the settings (AD-5) and the summary the sidebar shows.
+// Operations on the journal (section 18), the settings (AD-5) and the summary the sidebar shows.
 import { all, get, getSettings, saveSettings } from '../db.ts';
 import { operation, missing, id, text, LONGEST_S } from './registry.ts';
 
@@ -62,7 +62,7 @@ operation({
     approval_wait_s: duration(1, 'How long an approval request waits for a decision, in seconds'),
     idle_s: duration(1, 'How long a container keeps running after its last use when its server, function or agent does not say, in seconds'),
     stop_s: duration(0, 'How long a container is given to save its state when stopped, when its server, function or agent does not say, in seconds'),
-    journal_days: wholeNumber(1, 'How many days entries of the journal are kept'),
+    journal_days: wholeNumber(1, 'How many days entries of the journal and emails are kept'),
   },
   run: (b) => {
     const s = { ...getSettings(), ...b };

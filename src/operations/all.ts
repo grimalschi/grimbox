@@ -5,6 +5,7 @@ import './endpoints.ts';
 import './functions.ts';
 import './agents.ts';
 import './triggers.ts';
+import './mail.ts';
 import './approvals.ts';
 import './journal.ts';
 import './terminal.ts';

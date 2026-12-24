@@ -3,11 +3,11 @@ import { Link, useNavigate } from 'react-router';
 import { useOp } from '@/lib/api.ts';
 import { Empty, Loading, Note, Page, Section, table } from '@/components/page.tsx';
 
-type Planned = { name: string; when: string; next?: string; agent: { id: number; name: string } };
+type Planned = { name: string; when: string; next?: string; mail?: string[]; agent: { id: number; name: string } };
 
 const midnight = (at: number) => new Date(at).setHours(0, 0, 0, 0);
-function dayOf(next?: string): string {
-  if (!next) return 'Paused';
+function dayOf({ next, mail }: Planned): string {
+  if (!next) return mail ? 'When an email comes' : 'Paused';
   const at = Date.parse(next);
   const days = Math.round((midnight(at) - midnight(Date.now())) / 86_400_000);
   if (at < Date.now()) return 'Due';
@@ -15,15 +15,18 @@ function dayOf(next?: string): string {
   return new Date(at).toLocaleDateString('en', { weekday: 'long', day: 'numeric', month: 'long', ...(days > 300 && { year: 'numeric' }) });
 }
 
+// By time, then what waits for an email, then what is paused.
+const order = ({ next, mail }: Planned) => next ?? (mail ? '8' : '9');
+
 export function SchedulePage() {
   const { data, error } = useOp<any[]>('agent_list', undefined, { every: 5000 });
   const navigate = useNavigate();
   const planned: Planned[] = (data ?? []).flatMap((agent) => agent.schedule.map((it: any) => ({ ...it, agent })))
-    .sort((a: Planned, b: Planned) => (a.next ?? '9').localeCompare(b.next ?? '9') || a.name.localeCompare(b.name));
+    .sort((a: Planned, b: Planned) => order(a).localeCompare(order(b)) || a.name.localeCompare(b.name));
   const days = new Map<string, Planned[]>();
-  for (const it of planned) days.set(dayOf(it.next), [...days.get(dayOf(it.next)) ?? [], it]);
+  for (const it of planned) days.set(dayOf(it), [...days.get(dayOf(it)) ?? [], it]);
   return (
-    <Page crumbs={[{ label: 'Schedule' }]} title="Schedule" description="What the agents will do later. The hub wakes them for it. To add or change something, ask the agent.">
+    <Page crumbs={[{ label: 'Schedule' }]} title="Schedule" description="What the agents will do later, or when an email comes. The hub wakes them for it. To add or change something, ask the agent.">
       {error && <Note kind="bad">{error.message}</Note>}
       {!data ? !error && <Loading /> : !planned.length ? (
         <Empty title="Nothing is planned">Ask an agent to remind you of something, or to do something every week.</Empty>

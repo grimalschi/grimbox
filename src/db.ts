@@ -193,6 +193,33 @@ CREATE TABLE triggers (
 );
 -- What the approval function says about a request (AP-4).
 ALTER TABLE approvals ADD COLUMN message TEXT;
+`, `
+-- Addresses at which the hub takes emails (ML-1). An identifier is never used again, because it names a folder.
+CREATE TABLE mailboxes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  address TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL
+);
+-- What came. The identifiers grow, so that an agent knows what is new to it (ML-7).
+CREATE TABLE emails (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  mailbox_id INTEGER NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,
+  at INTEGER NOT NULL,
+  sender TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  confirmed TEXT,
+  attachments TEXT NOT NULL,
+  folder TEXT NOT NULL DEFAULT '',
+  hash TEXT NOT NULL,
+  UNIQUE (mailbox_id, hash)
+);
+-- The mailboxes that an agent can read (ML-6).
+CREATE TABLE agent_mailboxes (
+  agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  mailbox_id INTEGER NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,
+  PRIMARY KEY (agent_id, mailbox_id)
+);
 `];
 
 // How many steps the data has seen is kept in the file itself.
@@ -345,8 +372,9 @@ export type Service = {
 };
 // A function can also be a finished image, and has no files then.
 export type Fn = Service & { kind: 'image' | 'files'; image: string };
-// What an agent will do later: `when` in words, and `next` as a point in time unless it is paused (HA-19).
-export type Planned = { name: string; when: string; next?: string };
+// What an agent will do later: `when` in words, and `next` as a point in time (HA-19), or `mail`, the
+// mailboxes whose emails it waits for, and `after`, the last one it knows of (ML-7). With neither it is paused.
+export type Planned = { name: string; when: string; next?: string; mail?: string[]; after?: number };
 // `unread` is how many chats of an agent hold something that nobody has seen (HA-8).
 export type Agent = Service & { unread: number; schedule: Planned[] };
 

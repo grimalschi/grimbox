@@ -45,7 +45,7 @@ export function SettingsPage() {
           </Section>
           <Section title="Journal">
             <form className="flex flex-col gap-4" onSubmit={save(() => ({ journal_days: Number(s.journal_days) }), 'Retention saved')}>
-              <Field label="Keep entries, days" hint="Older entries are deleted, and ended approval requests with them.">
+              <Field label="Keep entries, days" hint="Older entries are deleted, and ended approval requests and emails with them.">
                 <Input type="number" min={1} name="retention" className="max-w-[160px]" value={s.journal_days} onChange={set('journal_days')} />
               </Field>
               <div><Button type="submit" variant="outline">Save</Button></div>

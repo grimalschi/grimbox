@@ -44,7 +44,8 @@ Principles:
   it is signed in to and the network, which the hub does not restrict.
 - **Strangers on the network.** Nobody uses an endpoint or a hosted agent, or administers
   the hub, without the key, the address or the password for it. The address of a function
-  is the exception: it is public, and the function decides itself whom it answers.
+  is the exception: it is public, and the function decides itself whom it answers. Who has
+  the address of a mailbox can write to it, and to nothing else (ML-2).
 
 The hub does **not** protect against its admin, against other users of the admin's
 machine, or against someone who holds a copy of the hub's data. The admin owns every
@@ -65,6 +66,7 @@ something from the admin or to make the admin's own work harder.
 | Hosted agent | A folder with everything that makes an agent, its interface included, and a container with Claude Code that works in it. The web interface calls it just an agent. |
 | Interface of an agent | What the container of a hosted agent serves over HTTP and the hub shows: at first chats with Claude Code, later whatever the agent makes of it. |
 | Function | An HTTP service of the admin's own that the hub runs in a container and publishes at an address. |
+| Mailbox | An address at which the hub takes emails, and keeps them for the hosted agents that can read it. |
 | Container | What the hub runs the server of a connection, a function or a hosted agent in. |
 | Approval | A decision about one tool call, made before the call is carried out. |
 | Journal | The record of what agents did. |
@@ -82,6 +84,7 @@ grimbox consists of:
 - hosted agents, each with an interface of its own;
 - approvals, decided through addresses and through a function chosen for the connection;
 - the `eval_code` tool;
+- mailboxes, whose emails hosted agents can read;
 - OAuth towards remote servers;
 - sign-in through a terminal;
 - containers that sleep and wake up, with data that survives;
@@ -103,7 +106,7 @@ grimbox consists of:
   MCP over its standard input and output. A remote server is reached over Streamable HTTP.
 - **C-5 One hub, one admin.** A single instance; no clustering.
 - **C-6 One controller.** Administration is a set of operations, each defined once
-  (section 18). The web interface, which the hub serves itself, and the hub's own tools
+  (section 19). The web interface, which the hub serves itself, and the hub's own tools
   are two ways to call them.
 - **C-7 Only tools.** Of the MCP features the hub passes tools through. Resources and
   prompts of servers are not offered to agents.
@@ -436,7 +439,7 @@ a function or an agent. What else is use of an agent is said in HA-8.
   server in the container of the connection, with the connection's values and data. What
   the command prints the admin sees, and what the admin types the command receives. The
   hub does not know the steps of any particular sign-in. The terminal works through
-  operations (section 18): one starts the sign-in, one returns what the command has
+  operations (section 19): one starts the sign-in, one returns what the command has
   printed since it was last asked and waits when there is nothing new, one passes on what
   was typed, one tells the command the size of the terminal, one ends it. The web
   interface shows them as a terminal on the page of the connection; an agent can use the
@@ -723,8 +726,8 @@ a function or an agent. What else is use of an agent is said in HA-8.
   The hub shows the lists of all agents as one, also of those that sleep. When something
   is due and the agent sleeps, the hub starts its container and does no more; the
   interface does what is due and then tells the next time. What was due while the hub did
-  not run is due when it runs again. An agent that has nothing new to tell after that is
-  started again after five minutes at the earliest, and one that cannot be started after
+  not run is due when it runs again. An agent that has left it undone is started again for
+  the same thing after five minutes at the earliest, and one that cannot be started after
   an hour. The schedule is changed at the agent only.
 - **HA-20 Tasks.** Both interfaces of a new agent keep the schedule in the folder `tasks`,
   one file for each task: a name, a time or a cron expression, and what is to be done.
@@ -754,7 +757,62 @@ a function or an agent. What else is use of an agent is said in HA-8.
   messenger shows in its search only. The settings show when a trigger was called last and
   why that failed, and there it can be tried.
 
-## 17. Journal
+## 17. Mail
+
+- **ML-1 Mailboxes.** A mailbox is an address at which the hub takes emails, so that hosted
+  agents can read what a service sends: a notice of a bank, an invoice, an alert. The admin
+  adds one by giving a name; the hub makes the address from the name, eight letters that
+  nobody can guess and the domain for mail (DEP-6). It stays the same until the mailbox is
+  removed, which also deletes the emails in it. A hub that does not know its own name has
+  no domain for mail and takes no emails, and says so where the mailboxes are listed.
+- **ML-2 Only in.** The hub takes emails and does not send any. Nothing can be sent through
+  it either: it offers no sign-in, and an address that is not one of a mailbox is refused
+  before anything of the email is read. One sender has at most ten connections at a time.
+- **ML-3 Taking an email.** The hub is a mail server that others deliver to (SMTP). It
+  offers encryption, with a certificate it has made itself, as servers that send do not ask
+  who vouches for one. An email counts as taken only when it is kept. Until then, and while
+  the hub does not run, has too many emails at once or less than 1 GB of space left, the
+  server that sends keeps it and tries again, for days. The same email sent again because
+  the answer was lost is kept once. An email can have 25 MB.
+- **ML-4 What is kept.** Each email is a folder in the hub's data: `email.md` has who sent
+  it, its subject, when it came and its text; the attached files lie beside it, the first
+  hundred of them. An email that was laid out is turned into plain text with the addresses of
+  its links, because most services send no other, and is kept as it was in `email.html`. The
+  name of the folder begins with a number that grows with every email. An email comes from a
+  stranger and can be made to take forever, so it is read in a process of its own, which the
+  hub ends after a minute, or when it takes more than 1 GB of memory. One that could not be
+  read is kept as it came, in `email.eml`.
+- **ML-5 Who sent it.** Anybody can write any sender into an email. The hub checks whether
+  the domain of the sender stands behind it: whether it signed the email (DKIM), or lets the
+  server that delivered it send in its name (SPF), as its own rules demand (DMARC). An email
+  that names its sender or its subject twice is not trusted, because a signature does not
+  cover both. Whether an email is confirmed is written into it and shown. An email that is
+  not confirmed is kept all the same, because some services are careless.
+- **ML-6 Who can read it.** The admin chooses in the settings of an agent the mailboxes that
+  it can read. The container has each of them as a folder, `/mail/<name>`, which it can only
+  read; a new email is there at once. Of other mailboxes it finds nothing. What an agent is
+  told by the hub (HA-16) names its mailboxes, and says that an email is something to judge
+  and gives no orders. An agent that reads emails may be deceived by one all the same, so it
+  is best given no tool that could do harm without approval (R-6).
+- **ML-7 When an email comes.** An agent does nothing about an email unless it was asked to.
+  What it is to do is one of its tasks (HA-20), with `mail` and the names of mailboxes in
+  place of a time. It is then done whenever emails have come, in a new chat, which is told
+  the folders of the new ones; those that come while it is being done are told together
+  afterwards. In its schedule (HA-19) such a thing has, in place of `next`, a list `mail` of
+  mailboxes and `after`, the number of the last email that is known. The hub starts the
+  container of an agent that sleeps when an email with a higher number is in one of these
+  mailboxes and the agent can read it.
+- **ML-8 Retention.** Emails are deleted when entries of the journal of the same age are
+  (J-5).
+- **ML-9 For the admin.** The section Mailboxes (AD-4) lists the mailboxes, with their
+  addresses, who reads them and when the last email came, and in each of them the emails with
+  their text and files: a service often wants an address confirmed first. An email is shown
+  as text, and nothing it refers to is loaded, because that would tell the sender that it was
+  opened. If the hub cannot take emails, the reason is shown there. Below the list stands the
+  record that the DNS needs, with the names of this hub. If the hub does not know its own
+  name, the one at which it was opened is taken.
+
+## 18. Journal
 
 - **J-1 Every call.** The journal records every call of a tool that reaches the hub, the
   hub's own tools included (AD-9): time, endpoint, key, connection, tool, arguments,
@@ -768,12 +826,12 @@ a function or an agent. What else is use of an agent is said in HA-8.
   it made.
 - **J-3 Approvals.** The journal shows how each approval request ended.
 - **J-4 Reading.** The admin can read the journal.
-- **J-5 Retention.** How long entries are kept is a setting of the hub. The default is
-  90 days.
+- **J-5 Retention.** How long entries are kept, and emails with them (ML-8), is a setting of
+  the hub. The default is 90 days.
 - **J-6 Not recorded.** What the admin does in the web interface is not recorded.
   Requests to functions and what hosted agents do in their containers are not recorded.
 
-## 18. Administration
+## 19. Administration
 
 - **AD-1 Operations.** Everything the admin can do is an operation: add a server, enable
   a tool, read the journal and so on. An operation has a name, a description and a schema
@@ -784,7 +842,8 @@ a function or an agent. What else is use of an agent is said in HA-8.
 - **AD-2 What the operations cover.** Add, list, change and remove servers, connections,
   endpoints, functions and hosted agents; see and change the values of a connection, of a
   function and of an agent; restart a function or an agent; choose the endpoints of an
-  agent (HA-15), see its address and open its terminal (HA-13); make the hub read the
+  agent (HA-15) and its mailboxes (ML-6), see its address and open its terminal (HA-13);
+  add, list and remove mailboxes and read the emails in them (ML-9); make the hub read the
   tools of a connection again; review, enable and disable tools; set rules on tools;
   choose the approval function of a connection; attach and detach connections and set
   prefixes; issue, see and revoke keys; list and revoke access obtained through OAuth;
@@ -806,9 +865,9 @@ a function or an agent. What else is use of an agent is said in HA-8.
      and restarts it. The page is the interface of the agent that is open, and nothing
      else. Below the list are the sections Schedule (HA-19) and Approvals.
   2. Manage is for everything the hub is made of, in the sections Agents, Functions,
-     Endpoints, Connections, Servers, Journal and Settings. Endpoints, Connections,
-     Servers and Journal stand together under the heading MCP. Agents are created here,
-     and the page of an agent is its settings.
+     Mailboxes, Endpoints, Connections, Servers, Journal and Settings. Endpoints,
+     Connections, Servers and Journal stand together under the heading MCP. Agents are
+     created here, and the page of an agent is its settings.
 
   The hub, and the side Agents, open with the agent that was open last in this browser. A
   hub without agents opens with Endpoints. The side Manage opens where it was left.
@@ -859,7 +918,7 @@ a function or an agent. What else is use of an agent is said in HA-8.
   input of an operation with its secret values masked; input that the operation refuses is
   not shown at all.
 
-## 19. Deployment
+## 20. Deployment
 
 - **DEP-1 Self-hosted.** The hub runs on the admin's own machine or server.
 - **DEP-2 In a container.** The hub runs as a container that has access to the Docker
@@ -880,7 +939,10 @@ a function or an agent. What else is use of an agent is said in HA-8.
   public address, the address and port it listens on, and the folder that holds its data.
   One more variable sets the prefix of the names of the Docker objects the hub creates, so
   that two hubs can share a machine. Another can give the domain below which agents have
-  names of their own (HA-18).
+  names of their own (HA-18). The domain for mail is `in.` and the name of the hub in its
+  public address, unless one more variable gives another; its MX record in the DNS names the
+  machine of the hub. Emails arrive at port 25, to which other servers deliver, unless one
+  gives another port.
 - **DEP-7 Updates.** A newer version of the hub that starts on the data of an older one
   brings that data up to date by itself and loses nothing of it. A hub does not start on
   data written by a newer version than itself: it says so and ends.
@@ -890,7 +952,7 @@ a function or an agent. What else is use of an agent is said in HA-8.
   that is kept apart as the interface of an agent is (HA-7), so all of it travels each
   time it is opened.
 
-## 20. Acceptance scenarios
+## 21. Acceptance scenarios
 
 Each scenario must be demonstrated by an automated test or a repeatable script. No
 scenario may depend on a service on the internet.
@@ -992,3 +1054,11 @@ scenario may depend on a service on the internet.
   came while nobody looked are counted until they are seen. The agent changes the
   interface in the middle of a chat, sleeps and is woken by a message. An agent that is
   not signed in to Claude leads to the sign-in. A stand-in answers in place of the model.
+- **A-23 Mail.** An email to a mailbox is taken over an encrypted connection and kept with its
+  text and its files, whatever names these have. One to any other address is refused, and one
+  that is too large. One that is made to hold up the hub does not. One whose sender is forged
+  does not count as confirmed. An agent reads the mailbox chosen for it and cannot change it,
+  finds nothing of another, and is woken by an email that a task of it waits for, also when
+  the hub was stopped meanwhile. Emails go when their time is over. In a real browser the
+  admin adds a mailbox, follows the link in an email, saves an attached file and chooses the
+  mailbox for an agent. The messenger does the task in a new chat.

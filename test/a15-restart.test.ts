@@ -91,8 +91,8 @@ test('DEP-7: a hub brings older data up to date and does not start on newer data
 
   // Data of the time before the layout was counted, when there were no agents either: the hub
   // takes it over as it is and adds what is new.
-  layout(0, `DROP TABLE triggers; DROP TABLE agent_endpoints; DROP TABLE agents; ALTER TABLE approvals DROP COLUMN untold; ALTER TABLE approvals DROP COLUMN message;
-    DELETE FROM tools WHERE name LIKE 'agent_%'`);
+  layout(0, `DROP TABLE agent_mailboxes; DROP TABLE emails; DROP TABLE mailboxes; DROP TABLE triggers; DROP TABLE agent_endpoints; DROP TABLE agents; ALTER TABLE approvals DROP COLUMN untold; ALTER TABLE approvals DROP COLUMN message;
+    DELETE FROM tools WHERE name LIKE 'agent_%' OR name LIKE 'mailbox_%'`);
   await hub.start('another-password');
   await hub.signIn();
   assert.deepEqual((await hub.op('endpoint_list')).map((e: any) => e.name), ['admin', 'main'], 'nothing is lost');
@@ -101,7 +101,10 @@ test('DEP-7: a hub brings older data up to date and does not start on newer data
   const own = (await hub.op('connection_list')).find((c: any) => c.name === 'grimbox').id;
   const { tools } = await hub.op('connection_get', { id: own });
   const enabled = (name: string) => tools.find((t: any) => t.name === name).enabled;
-  assert.deepEqual(['agent_create', 'agent_terminal_start', 'endpoint_list'].map(enabled), [false, false, true]);
+  assert.deepEqual(['agent_create', 'agent_terminal_start', 'mailbox_create', 'endpoint_list'].map(enabled), [false, false, false, true]);
+  // ML-1: this one was given no domain for mail.
+  assert.deepEqual(await hub.op('mailbox_list'), { domain: null, error: null, dns: { type: 'MX', name: null, value: null, priority: 10 }, mailboxes: [] });
+  await assert.rejects(hub.op('mailbox_create', { name: 'bank' }), /has no domain for mail/);
   await hub.stop();
   assert.equal(layout(), current);
 

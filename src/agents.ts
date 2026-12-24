@@ -10,10 +10,11 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { config } from './config.ts';
 import { Sleepers, dataFolder, type ContainerSpec } from './containers.ts';
-import { all, getAgent, run, type Agent, type FileEntry, type Planned } from './db.ts';
+import { all, getAgent, getSettings, run, type Agent, type FileEntry, type Planned } from './db.ts';
 import { bearer, handleOwnEndpoint } from './endpoint.ts';
 import { esc, page } from './html.ts';
 import { sendHtml } from './http.ts';
+import { addressOf, hasNewEmail, mailboxData, mailboxesOf, makeFolder } from './mail.ts';
 import { ServiceRunner, ask, connect, pipe, requestHeaders } from './service.ts';
 import { Terminal } from './terminal.ts';
 
@@ -65,6 +66,15 @@ const fromHub = (agentId: number) => ({ 'x-grimbox-secret': madeUp('secret', age
 // Where Claude Code looks for instructions and settings that are not the user's own.
 const SYSTEM = '/etc/claude-code';
 
+// Where an agent finds the emails of its mailboxes, each mailbox a folder that it can only read (ML-6).
+const MAIL = '/mail';
+function mailFolders(agentId: number): Record<string, string> {
+  return Object.fromEntries(mailboxesOf(agentId).map(({ id, name }) => {
+    makeFolder(id);
+    return [`${MAIL}/${name}`, mailboxData(id)];
+  }));
+}
+
 // Where a container reaches the endpoints of its agent; unknown until the hub listens there.
 let forAgents: string | undefined;
 export function agentsReachTheHubAt(address: string): void {
@@ -83,6 +93,11 @@ function fillSystem(agent: Agent): string {
   fs.cpSync(path.join(newAgent, 'system'), folder, { recursive: true });
   const notes = path.join(folder, 'CLAUDE.md');
   fs.writeFileSync(notes, fs.readFileSync(notes, 'utf8').replace('{name}', () => agent.name));
+  const mailboxes = mailboxesOf(agent.id);
+  if (mailboxes.length) {
+    const named = mailboxes.map((m) => `- \`${MAIL}/${m.name}/\`: ${addressOf(m)}`).join('\n');
+    fs.appendFileSync(notes, fs.readFileSync(path.join(newAgent, 'mail.md'), 'utf8').replace('{mailboxes}', () => named).replace('{days}', String(getSettings().journal_days)));
+  }
   const endpoints = endpointsOf(agent.id);
   if (endpoints.length && !forAgents) throw new Error('The hub is not reachable for agents, so this one cannot have the tools of its endpoints. The log of the hub says why.');
   // With this file Claude Code uses the servers in it and no others.
@@ -144,7 +159,12 @@ function planned(told: unknown): Planned[] {
   const text = (value: unknown) => (typeof value === 'string' ? value.trim().slice(0, 200) : '');
   return told.slice(0, 200).filter((it) => text(it?.name)).map((it) => {
     const next = new Date(text(it.next));
-    return { name: text(it.name), when: text(it.when), ...(Number.isNaN(next.getTime()) ? {} : { next: next.toISOString() }) };
+    const mail = Array.isArray(it.mail) ? it.mail.slice(0, 50).map(text).filter(Boolean) : [];
+    return {
+      name: text(it.name), when: text(it.when),
+      ...(Number.isNaN(next.getTime()) ? {} : { next: next.toISOString() }),
+      ...(mail.length && Number.isSafeInteger(it.after) ? { mail, after: it.after } : {}),
+    };
   });
 }
 
@@ -190,7 +210,7 @@ class AgentRunner extends ServiceRunner<Agent> {
         return {
           name: `agent-${agent.id}`,
           folders: { ...Object.fromEntries(Object.entries(FOLDERS).map(([name, target]) => [target, `${agentData(agent.id)}/${name}`])), ...folders },
-          readOnly: { [SYSTEM]: fillSystem(agent) },
+          readOnly: { [SYSTEM]: fillSystem(agent), ...mailFolders(agent.id) },
           env: [`GRIMBOX_SECRET=${madeUp('secret', agent.id)}`, ...env],
           gvisor: true,
           processors: 2,
@@ -269,28 +289,35 @@ export function requestAgent(agentId: number, path: string, body: unknown, signa
   return agentRunners.of(agentId).use((address) => ask(address, { method: 'POST', path, headers: { ...fromHub(agentId), 'content-type': 'application/json' }, body: JSON.stringify(body), signal }));
 }
 
-// ---------- waking for the schedule (HA-19) ----------
+// ---------- waking for the schedule (HA-19) and for emails (ML-7) ----------
 
 const TICK_MS = 10_000;
 // A running agent is also asked from time to time, in case the hub ends without asking it.
 const ASK_MS = 60_000;
-// An agent whose schedule is wrong, or that cannot be started, is not started again and again.
+// An agent that was started for something and left it undone, or that cannot be started, is not
+// started again and again.
 const AGAIN_MS = 5 * 60_000;
 const FAILED_AGAIN_MS = 60 * 60_000;
-const woken = new Map<number, number>();
+const woken = new Map<number, { at: number; what: string }>();
 let asked = 0;
 
 // Starts the agents for which something is due. What it is and how it is done is up to their interfaces.
-function wakeWhoIsDue(): void {
+export function wakeWhoIsDue(): void {
+  // An email may still come while the hub stops.
+  if (!waking) return;
   const now = Date.now();
   const isAsking = now - asked >= ASK_MS;
   if (isAsking) asked = now;
   for (const { id, schedule, error } of all<{ id: number; schedule: string; error: string | null }>('SELECT id, schedule, error FROM agents')) {
     const state = agentRunners.state(id);
     if (state === 'running' && isAsking) void agentRunners.of(id).look();
-    if (state !== 'asleep' || now - (woken.get(id) ?? 0) < (error ? FAILED_AGAIN_MS : AGAIN_MS)) continue;
-    if (!(JSON.parse(schedule) as Planned[]).some(({ next }) => next && Date.parse(next) <= now)) continue;
-    woken.set(id, now);
+    if (state !== 'asleep') continue;
+    const due = (JSON.parse(schedule) as Planned[]).filter(({ next, mail, after }) => (next ? Date.parse(next) <= now : mail && hasNewEmail(id, mail, after!)));
+    if (!due.length) continue;
+    const what = JSON.stringify(due.map(({ name, next, after }) => [name, next, after]));
+    const last = woken.get(id);
+    if (last && (error ? now - last.at < FAILED_AGAIN_MS : last.what === what && now - last.at < AGAIN_MS)) continue;
+    woken.set(id, { at: now, what });
     // Why it could not be started is kept with the agent.
     agentRunners.of(id).start().catch(() => {});
   }
@@ -302,6 +329,7 @@ export function startWaking(): void {
 }
 export function stopWaking(): void {
   clearInterval(waking);
+  waking = undefined;
 }
 
 // ---------- the address ----------

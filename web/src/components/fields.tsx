@@ -69,10 +69,10 @@ export function CopyButton({ text, label = 'Copy', className }: { text: string |
   );
 }
 
-// A value shown as code, with a way to copy it.
+// A value shown as code, with a way to copy it. Selecting it does not open the row it stands in.
 export function Copyable({ text, className }: { text: string; className?: string }) {
   return (
-    <span className={cn('inline-flex max-w-full items-center gap-0.5', className)}>
+    <span className={cn('inline-flex max-w-full items-center gap-0.5', className)} onClick={(e) => { if (getSelection()?.toString()) e.stopPropagation(); }}>
       <code className="truncate rounded-[4px] bg-muted px-1.5 py-0.5 text-[12.5px]">{text}</code>
       <CopyButton text={text} />
     </span>

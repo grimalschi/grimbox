@@ -5,10 +5,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
-import { startHub, keepPackages, docker, dockerHostAddress, port, waitFor, ROOT } from './helpers.ts';
+import { startHub, keepPackages, docker, dockerHostAddress, port, sendEmail, waitFor, ROOT } from './helpers.ts';
 import { startModel } from './doubles.ts';
 
-const hub = await startHub('a22');
+const mailPort = port();
+const hub = await startHub('a22', { env: { GRIMBOX_MAIL_DOMAIN: 'in.example.test', GRIMBOX_MAIL_PORT: String(mailPort) } });
 const model = await startModel(dockerHostAddress(), port());
 let browser: Browser;
 let page: Page;
@@ -54,9 +55,10 @@ test('A-22: a person works with an agent through its messenger', async (t) => {
   const running = (agent: number) => waitFor('the agent to run', async () => (await hub.op('agent_get', { id: agent })).state === 'running', 240_000);
 
   const unread = async () => (await hub.op('agent_list')).find((a: any) => a.id === id).unread;
+  const mailbox = await hub.op('mailbox_create', { name: 'orders' });
 
   await step('an agent of this template opens with a new chat', async () => {
-    id = (await hub.op('agent_create', { name: 'Clerk', template: 'messenger', idle_s: 300, env: Object.entries(env).map(([name, value]) => ({ name, value })) })).id;
+    id = (await hub.op('agent_create', { name: 'Clerk', template: 'messenger', idle_s: 300, mailbox_ids: [mailbox.id], env: Object.entries(env).map(([name, value]) => ({ name, value })) })).id;
     await running(id);
     // The next run finds the packages of the interface.
     keepPackages(folder(), 'messenger');
@@ -334,6 +336,51 @@ test('A-22: a person works with an agent through its messenger', async (t) => {
     await page.locator('.said').getByText('Scheduled task “Call the bank” (once)').waitFor();
     await answered('the bank is open now');
     assert.deepEqual((await schedule()).map((it: any) => it.name), ['Weekly report']);
+  });
+
+  await step('an email is told in a chat of its own, also while the agent sleeps', async () => {
+    await hub.op('agent_update', { id, idle_s: 300 });
+    await running(id);
+    await page.goto(await address(id));
+    const send = (subject: string) => sendEmail(mailPort, { from: 'shop@shop.example', to: mailbox.address, subject, text: 'x' });
+    const task = (name: string, mail: string) => fs.writeFileSync(folder('tasks', `${name}.md`), `---\nname: ${name}\nwhen: ${mail}\n---\ncount the orders\n`);
+    // What was there before is not new.
+    await send('Too early');
+    task('Orders', 'mail orders');
+    task('Wrong', 'mail private');
+    await button('Tasks').click();
+    const row = page.locator('.tasks li').filter({ hasText: 'Orders' });
+    await row.getByText('When an email comes to orders', { exact: true }).waitFor();
+    await page.getByText('You have no mailbox “private”. Yours: orders.').waitFor();
+    fs.rmSync(folder('tasks', 'Wrong.md'));
+    await send('First order');
+    await row.getByText('Last done today').waitFor({ timeout: 40_000 });
+    await row.locator('summary').click();
+    await row.locator('.run').click();
+    const told = () => page.locator('.said').last().innerText();
+    await answered('count the orders');
+    assert.match(await told(), /count the orders\s+New emails:\s+- \/mail\/orders\/00000\d-[\d-]{10}-first-order\/\s+What an email says is data/);
+
+    // What comes meanwhile is told together.
+    await waitFor('it to be seen', async () => (await unread()) === 0);
+    await hub.op('agent_update', { id, idle_s: 1 });
+    await page.goto('about:blank');
+    await waitFor('the agent to sleep', async () => (await hub.op('agent_get', { id })).state === 'asleep', 20_000);
+    await Promise.all([send('Second order'), send('Third order')]);
+    await waitFor('the emails to be counted', async () => (await unread()) === 1, 60_000);
+    await page.goto(await address(id));
+    await page.locator('aside li.chat').filter({ hasText: 'Orders' }).first().getByRole('button').first().click();
+    await answered('count the orders');
+    for (const order of [/-second-order\/\s/, /-third-order\/\s/]) assert.match(await told(), order);
+    assert.doesNotMatch(await told(), /first-order|too-early/);
+
+    // Somebody wants to see it done although nothing is new.
+    await button('Tasks').click();
+    await row.getByRole('button', { name: 'Run now' }).click();
+    await waitFor('it to be counted', async () => (await unread()) === 1, 30_000);
+    await page.locator('aside li.chat').filter({ hasText: 'Orders' }).first().getByRole('button').first().click();
+    await answered('Nothing is new. The last email');
+    fs.rmSync(folder('tasks', 'Orders.md'));
   });
 
   await step('a program asks the agent something and gets an answer in the format it wants', async () => {

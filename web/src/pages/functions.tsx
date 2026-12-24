@@ -40,7 +40,7 @@ export function FunctionsPage() {
                   {f.error && <div className="mt-0.5 max-w-[260px] truncate text-[12.5px] text-destructive">{f.error.split('\n')[0]}</div>}
                 </td>
                 <td className={table.cell}><KindTag kind={f.kind} /><div className="mt-0.5 max-w-[200px] truncate font-mono text-xs text-muted-foreground">{f.source}</div></td>
-                <td className={table.cell} onClick={(e) => e.stopPropagation()}><Copyable text={f.url} /></td>
+                <td className={table.cell}><Copyable text={f.url} /></td>
                 <td className={table.cell}><RunState state={f.state} error={f.error} /></td>
                 <td className={table.cell}>
                   <div className="flex flex-wrap gap-1">

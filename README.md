@@ -52,6 +52,8 @@ The hub reads its deployment from environment variables at start:
 | `GRIMBOX_HOST` | `127.0.0.1` | The address to listen on |
 | `GRIMBOX_PORT` | `8080` | The port to listen on |
 | `GRIMBOX_AGENT_DOMAIN` | none | A domain below which every agent gets a name of its own; see [below](#names-for-agents) |
+| `GRIMBOX_MAIL_DOMAIN` | `in.` and the name of the hub | The domain of the addresses at which the hub takes emails; see [below](#mail) |
+| `GRIMBOX_MAIL_PORT` | `25` | The port at which emails arrive, or an address and a port; other servers deliver to port 25 only |
 | `GRIMBOX_DATA` | `./data` | The folder that holds the hub's data |
 | `GRIMBOX_DOCKER_PREFIX` | `grimbox-` | The prefix of the names of containers and images the hub creates |
 
@@ -127,6 +129,29 @@ as `1.grimbox.example.com`. For this:
    }
    ```
 
+### Mail
+
+The hub can take emails that services send, so that agents read them: notices of a bank, invoices,
+alerts. It only receives. The addresses of a hub at `grimbox.example.com` are at
+`in.grimbox.example.com`.
+
+1. In the DNS, add the MX record that the hub shows under *Mailboxes*: `in.grimbox.example.com` with
+   the value `grimbox.example.com`. That name has to lead to the server itself: a proxy like the one
+   of Cloudflare does not pass mail on.
+2. Let port 25 of the server be reached from the internet. Many providers block it for sending only,
+   which does no harm here.
+
+Then create a mailbox under *Mailboxes*, give its address to the service, and choose the mailbox in the
+settings of the agents that may read it. The email with which most services want the address confirmed
+is shown there too. What an agent is to do when an email comes you tell it in a chat.
+
+If Docker says that port 25 is in use, the machine runs a mail server of its own. One that listens at
+`127.0.0.1` only can stay when the hub is given the public address, `GRIMBOX_MAIL_PORT=203.0.113.5:25`.
+With `GRIMBOX_MAIL_PORT=127.0.0.1:` the hub does without emails. Outside a container it needs the right
+to use port 25.
+
+`openssl` has to be installed for emails to arrive encrypted. The image of the hub has it.
+
 ## Administering it
 
 Everything the admin can do is an operation. There are two ways to call one:
@@ -187,6 +212,12 @@ To let an agent use MCP servers, choose endpoints of the hub in its settings. It
 at once: there is no key to copy and nothing to sign in to. Rules, approvals and the journal work
 as for any other agent. The connectors of your Claude account are turned off in agents.
 
+An agent can read emails of services when a [mailbox](#mail) is chosen in its settings. Ask it in a
+chat to do something whenever one comes, such as to add every payment to a table; it is woken for that.
+An email may try to deceive the agent, so give one that reads emails no tool that could do harm without
+approval. An agent from before can read emails as well. To be woken by them it has to take
+`interface/tasks.ts` and `tasks/CLAUDE.md` from [`agent/files`](agent/files); ask it to.
+
 A program can ask an agent something through a *trigger*, which you add in the settings of the agent:
 an address that takes JSON and answers with JSON from the agent, both checked against a JSON Schema.
 
@@ -238,7 +269,7 @@ GRIMBOX_DEV_HUB=http://localhost:8080 npx vite --config web/vite.config.ts
 | Path | Content |
 | --- | --- |
 | `src/` | The hub; `src/operations/` holds the operations |
-| `agent/` | What an agent is given: once its Dockerfile, its folder and its home; at every start `system/` |
+| `agent/` | What an agent is given: once its Dockerfile, its folder and its home; at every start `system/`, and `mail.md` if it can read a mailbox |
 | `web/` | The web interface; `web/src/components/ui/` holds the shadcn/ui components |
 | `test/` | The acceptance tests; `test/fixtures/` holds the servers, the function and the agent they run |
 | `docs/` | The specification |

@@ -36,8 +36,10 @@ says whether the interface works.
 - The hub asks for `/ping`. `{"status": "HealthyBusy"}` keeps you awake; an open page does not.
   `{"status": "Healthy", "unread": 2}` shows a 2 beside your name: that many chats hold something
   nobody has seen. `"schedule": [{"name", "when", "next"}]` tells what is planned, `when` in words.
-  The hub shows it, and starts the container at the time in `next`, an ISO date. What is due then is
-  up to the interface: `tasks.ts` reads the files in `tasks/` and says it.
+  The hub shows it, and starts the container at the time in `next`, an ISO date. In place of `next`
+  there can be `mail`, a list of mailboxes, and `after`, a number: the hub starts the container when an
+  email with a higher number lies in one of them. What is due then is up to the interface: `tasks.ts`
+  reads the files in `tasks/` and says it.
 - `POST /trigger` comes from the hub when a program calls a trigger of yours, which the admin has made
   in your settings: `{"name", "instruction", "input", "output"}`, where `output` is the JSON Schema of
   the answer. It is answered with `{"output": …}`, or with another status and `{"error": "…"}`.

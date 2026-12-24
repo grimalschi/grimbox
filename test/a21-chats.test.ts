@@ -104,7 +104,7 @@ test('A-21: the admin works with an agent through its list of chats', async (t) 
     }
     assert.deepEqual(await page.getByTestId('files-editor').locator('button.font-mono').allInnerTexts(), ['Dockerfile']);
     // HA-15: an endpoint with a few tools; there is no key to enter.
-    await page.getByTestId('agent-endpoints').getByText('office').click();
+    await page.getByTestId('agent-endpoint').getByText('office').click();
     await button('Save agent').click();
     await link('Open').click();
     await consoleShows('bypass permissions on');
