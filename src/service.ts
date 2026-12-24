@@ -11,12 +11,12 @@ import { compressing } from './http.ts';
 import { mask } from './mask.ts';
 
 // The port a service listens on; the hub passes it in the environment variable PORT (FN-3).
-const PORT = 8080;
+export const PORT = 8080;
 // How many lines of what the container printed the hub keeps (FN-13).
 const OUTPUT_LINES = 200;
 // How long the hub waits for the answer to a request (RUN-10).
 const ANSWER_MS = 3_600_000;
-// How long the answer to a request of the hub itself may be.
+// How long the answer to a request of the hub itself may be, if nothing else is said.
 const ANSWER_MAX = 1024 * 1024;
 
 // What the hub has to know about one kind of service to run it.
@@ -42,7 +42,7 @@ export function secretsOf(service: Service | undefined): string[] {
 }
 
 // Resolves once the address accepts connections; rejects when the container ends first or takes too long.
-function waitForPort(address: string, stream: Duplex, seconds: number): Promise<void> {
+export function waitForPort(address: string, stream: Duplex, seconds: number): Promise<void> {
   const { hostname, port } = new URL(address);
   return new Promise((resolve, reject) => {
     const until = Date.now() + seconds * 1000;
@@ -208,15 +208,15 @@ function target(address: string): { host: string; port: string } {
 }
 
 // One request of the hub itself, sent to the container directly.
-export function ask(address: string, opts: { method: string; path: string; headers: Record<string, string>; body?: string; signal?: AbortSignal }): Promise<{ status: number; body: string }> {
+export function ask(address: string, opts: { method: string; path: string; headers: Record<string, string>; body?: string; signal?: AbortSignal; most?: number }): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
-    const { body, ...request } = opts;
+    const { body, most = ANSWER_MAX, ...request } = opts;
     const req = http.request({ ...target(address), ...request }, (res) => {
       const chunks: Buffer[] = [];
       let size = 0;
       res.on('data', (c) => {
         size += c.length;
-        if (size > ANSWER_MAX) req.destroy(new Error('The answer is too long.'));
+        if (size > most) req.destroy(new Error('The answer is too long.'));
         else chunks.push(c);
       });
       res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));

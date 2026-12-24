@@ -6,7 +6,7 @@ import { defineConfig } from 'vite';
 
 // While the interface is being worked on, `vite` serves it and passes everything else to a running hub.
 const hub = process.env.GRIMBOX_DEV_HUB ?? 'http://127.0.0.1:8080';
-const toHub = Object.fromEntries(['api', 'mcp', 'agent', 'fn', 'oauth', 'approval', '\\.well-known'].map((part) => [`^/${part}/`, { target: hub, ws: part === 'agent' }]));
+const toHub = Object.fromEntries(['api', 'mcp', 'agent', 'fn', 'oauth', 'approval', '\\.well-known'].map((part) => [`^/${part}/`, { target: hub, ws: ['api', 'agent'].includes(part) }]));
 
 export default defineConfig({
   root: import.meta.dirname,

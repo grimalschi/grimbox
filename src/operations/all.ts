@@ -9,4 +9,5 @@ import './mail.ts';
 import './approvals.ts';
 import './journal.ts';
 import './terminal.ts';
+import './browser-window.ts';
 import './secrets.ts';

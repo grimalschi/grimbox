@@ -15,7 +15,7 @@ import { useConfirm } from '@/components/confirm.tsx';
 import { Choice, Copyable, Field, SecretInput } from '@/components/fields.tsx';
 import { Empty, Loading, Note, Page, Properties, Property, Section, table } from '@/components/page.tsx';
 import { KindTag, RunState, Status, Tag } from '@/components/tag.tsx';
-import { ContainerTerminal } from '@/components/terminal.tsx';
+import { ContainerTerminal, STARTING } from '@/components/terminal.tsx';
 import { ToolPanel } from '@/pages/tool-panel.tsx';
 
 export const toReview = (t: any) => !t.missing && (!t.confirmed || !!t.pending);
@@ -228,6 +228,20 @@ function RemoteSignIn({ c }: { c: any }) {
   );
 }
 
+// The sign-in command of the server, which a person answers.
+function SignInTerminal({ id, onEnd }: { id: number; onEnd: () => void }) {
+  const [status, setStatus] = useState(STARTING);
+  return (
+    <div>
+      <div className="mb-2 flex items-center justify-between gap-3">
+        <div className="text-[13px] whitespace-pre-wrap text-muted-foreground" data-testid="terminal-status">{status.message}</div>
+        <Button size="sm" variant="outline" onClick={onEnd}>{status.state === 'ended' ? 'Close' : 'Stop and close'}</Button>
+      </div>
+      <ContainerTerminal operations="signin" owner={{ connection_id: id }} onStatus={setStatus} className="h-[380px] rounded-lg" />
+    </div>
+  );
+}
+
 export function ConnectionPage() {
   const id = Number(useParams().id);
   const { data: c, error } = useOp<any>('connection_get', { id }, { every: 5000 });
@@ -329,7 +343,7 @@ export function ConnectionPage() {
       {server?.signin && (
         <Section title="Sign-in to the service" description="Runs the server's sign-in command in this connection's container, instead of the server. What it keeps in the connection's data stays after the server sleeps. Calls wait meanwhile.">
           {terminal
-            ? <ContainerTerminal operations="signin" owner={{ connection_id: c.id }} onEnd={() => setTerminal(false)} />
+            ? <SignInTerminal id={c.id} onEnd={() => setTerminal(false)} />
             : <Button variant="outline" onClick={() => setTerminal(true)}><SquareTerminal />Open sign-in terminal</Button>}
         </Section>
       )}

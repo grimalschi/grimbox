@@ -93,4 +93,8 @@
   ::selection {
     background: rgb(35 131 226 / 0.22);
   }
+  /* What can be pressed has the cursor of a link, also where it is none. */
+  button:not(:disabled), summary, [role="button"], [role="checkbox"], [role="switch"], [role="combobox"] {
+    cursor: pointer;
+  }
 }

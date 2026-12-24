@@ -101,7 +101,7 @@ export function fillSystem(agent: Agent, sub = `${agentData(agent.id)}/system`, 
   fs.rmSync(folder, { recursive: true, force: true });
   fs.cpSync(path.join(newAgent, 'system'), folder, { recursive: true });
   const notes = path.join(folder, 'CLAUDE.md');
-  fs.writeFileSync(notes, fs.readFileSync(notes, 'utf8').replace('{name}', () => agent.name));
+  fs.writeFileSync(notes, fs.readFileSync(notes, 'utf8').replace('{name}', () => agent.name).replace('{browser}', () => `${config.publicUrl}/manage/agents/${agent.id}/browser`));
   const command = path.join(folder, 'hub');
   fs.writeFileSync(command, fs.readFileSync(command, 'utf8').replace('{token}', () => token).replace('{address}', () => forAgents ?? ''));
   const mailboxes = bare ? [] : mailboxesOf(agent.id);

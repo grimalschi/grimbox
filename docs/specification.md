@@ -87,7 +87,7 @@ grimbox consists of:
 - the `eval_code` tool;
 - mailboxes, whose emails hosted agents can read;
 - OAuth towards remote servers;
-- sign-in through a terminal;
+- sign-in through a terminal, and to sites in the browser of a hosted agent;
 - containers that sleep and wake up, with data that survives;
 - the journal;
 - administration as a set of operations, used by a web interface and offered to agents as
@@ -668,9 +668,9 @@ a function or an agent. What else is use of an agent is said in HA-8.
   the agent is told. The folder is a git repository from the first start on, so that a
   change can be taken back. When something is committed, the agent decides, for example
   once it has checked that it works.
-- **HA-13 Terminal.** An agent whose interface does not work is repaired in a terminal in
-  its settings. In it Claude Code runs in the folder of the agent, and a shell when Claude
-  Code has ended. The terminal takes the place of the interface, as the sign-in takes the
+- **HA-13 Terminal.** An agent whose interface does not work is repaired in a terminal,
+  which opens from its settings. In it Claude Code runs in the folder of the agent, and a
+  shell when Claude Code has ended. The terminal takes the place of the interface, as the sign-in takes the
   place of a server (SI-3), and works through operations of the same kind (SI-2). When it
   is closed, the next use starts the interface again.
 - **HA-14 Signing in to Claude.** All agents use the same sign-in to Claude. Whoever signs
@@ -763,8 +763,8 @@ a function or an agent. What else is use of an agent is said in HA-8.
   command `agent-browser`, with which Claude Code uses it. The browser has a window, on a
   screen that nobody sees, because some sites turn away one without. Its own sandbox is on,
   so that what breaks out of a page does not get at the files of the agent. All chats of
-  the agent share the browser. What is signed in to there stays signed in while the agent
-  sleeps, also where the site means it to end with the browser: the browser is closed
+  the agent share the browser. What is signed in to there (HA-31) stays signed in while the
+  agent sleeps, also where the site means it to end with the browser: the browser is closed
   before the container is stopped. A browser that was killed with its container opens again
   as well, without such sign-ins.
 - **HA-24 Tools for others.** A hosted agent can have tools of its own, which other agents
@@ -881,6 +881,28 @@ a function or an agent. What else is use of an agent is said in HA-8.
   and the steps of a session are buttons. Its rules hold, and the call is recorded. What
   works beside the agent (HA-26) cannot try its tools, because one of them could change the
   agent.
+- **HA-31 The browser for the admin.** The admin opens the browser of an agent from its
+  settings, mostly to sign in to a site for it. The web interface shows the screen of an
+  ordinary Chrome, to which the hub passes on what the admin types, clicks and pastes. It
+  begins with the session that the browser of the agent has: its cookies, and what sites
+  keep in the local storage. At the end the admin saves the session or cancels. Whatever has
+  changed in a session that is saved, a sign-out as well as a sign-in, changes in the browser
+  of the agent, which is woken for it and otherwise stays where it was. What sites keep in
+  other places, such as IndexedDB, is not passed on. The admin can also reset the session:
+  the browser of the agent then forgets everything it keeps and is as new.
+
+  The agent does not see what the admin does, and never has the password. This browser runs
+  in a container of its own, made like that of the agent, which can read the home of the
+  agent to take the session from and has nothing else of it. The agent goes on with its work
+  meanwhile. No program drives this browser, because some sites let nobody sign in to one
+  that says so. Only a page of the hub that the admin has opened reaches the screen, and the
+  hub keeps nothing of what passes through.
+
+  The container is removed with everything in it when the session is saved or reset, when
+  the admin cancels or leaves the page, when nobody has looked at it for half a minute or
+  has done anything in it for ten, when it is opened again elsewhere, and when the agent
+  is changed or removed. The part of the hub (HA-16) tells the agent the address of the
+  page, so that it can give people a link when a site wants a sign-in.
 
 ## 17. Mail
 
@@ -972,7 +994,8 @@ a function or an agent. What else is use of an agent is said in HA-8.
 - **AD-2 What the operations cover.** Add, list, change and remove servers, connections,
   endpoints, functions and hosted agents; see and change the values of a connection, of a
   function and of an agent; restart a function or an agent; choose the endpoints of an
-  agent (HA-15) and its mailboxes (ML-6), see its address and open its terminal (HA-13);
+  agent (HA-15) and its mailboxes (ML-6), see its address, open its browser (HA-31) and its
+  terminal (HA-13);
   add, list and remove mailboxes and read the emails in them (ML-9); make the hub read the
   tools of a connection again; review, enable and disable tools; set rules on tools; try
   the tools of an agent and end a session with it (HA-30, J-2); choose the approval
@@ -998,7 +1021,8 @@ a function or an agent. What else is use of an agent is said in HA-8.
   2. Manage is for everything the hub is made of, in the sections Agents, Functions,
      Mailboxes, Endpoints, Connections, Servers, Journal and Settings. Endpoints,
      Connections, Servers and Journal stand together under the heading MCP. Agents are
-     created here, and the page of an agent is its settings.
+     created here, and the page of an agent is its settings. Its browser and its terminal
+     open from there, each on a page of its own that looks like the other.
 
   The hub, and the side Agents, open with the agent that was open last in this browser. A
   hub without agents opens with Endpoints. The side Manage opens where it was left.
@@ -1216,3 +1240,14 @@ scenario may depend on a service on the internet.
   steps. A bank that gives a new sign-in with every page works when the tool writes the state
   of the agent, and loses the sign-in when it only reads it. The browser of a session ends
   with it, and that of the agent does not.
+- **A-28 The browser for the admin.** In a real browser the admin opens the browser of an
+  agent, types an address, pastes and types a password, and the site sees a browser that
+  no program drives. They sign in to a second site through a window that it opens, and
+  save the session. The browser of the agent is signed in to both afterwards and still at
+  its page. The password is nowhere in the data of the hub, the folders of the agent
+  included. Opened again, also at once, the browser has the session of the agent. Where
+  the admin signs out and saves, the agent is signed out too, and after a reset it is
+  signed out everywhere; without a save nothing changes. Without the session of the admin,
+  from a page elsewhere and from another container nobody reaches the screen. The
+  container is gone after a save, after the admin cancelled or left the page, and when the
+  agent is changed. An agent without such a browser is told what is missing.

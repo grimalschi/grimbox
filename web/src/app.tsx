@@ -14,6 +14,7 @@ import { ServerPage } from '@/pages/server.tsx';
 import { AgentsPage } from '@/pages/agents.tsx';
 import { AgentPage, LastAgent } from '@/pages/agent.tsx';
 import { AgentSettingsPage } from '@/pages/agent-settings.tsx';
+import { AgentBrowserPage, AgentTerminalPage } from '@/pages/agent-window.tsx';
 import { FunctionsPage } from '@/pages/functions.tsx';
 import { FunctionPage } from '@/pages/function.tsx';
 import { MailboxesPage } from '@/pages/mailboxes.tsx';
@@ -45,11 +46,14 @@ export function App() {
     <Routes>
       <Route index element={<Home />} />
       <Route element={<Shell />}>
-        {/* An agent has two pages: its interface, and its settings among everything that is managed. */}
+        {/* An agent has two pages: its interface, and its settings among everything that is managed. From
+            these its browser and its terminal open. */}
         <Route path="agents" element={<LastAgent />} />
         <Route path="agents/:id" element={<ById page={AgentPage} />} />
         <Route path="manage/agents" element={<AgentsPage />} />
         <Route path="manage/agents/:id" element={<ById page={AgentSettingsPage} />} />
+        <Route path="manage/agents/:id/browser" element={<ById page={AgentBrowserPage} />} />
+        <Route path="manage/agents/:id/terminal" element={<ById page={AgentTerminalPage} />} />
         <Route path="endpoints" element={<EndpointsPage />} />
         <Route path="endpoints/:id" element={<ById page={EndpointPage} />} />
         <Route path="connections" element={<ConnectionsPage />} />

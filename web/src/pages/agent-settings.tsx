@@ -1,7 +1,8 @@
-// The settings of a hosted agent: its container, a terminal into it, and what it printed.
+// The settings of a hosted agent: its container, and what it printed. Its browser and its terminal have
+// pages of their own.
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { Ellipsis, SquareTerminal, Trash2 } from 'lucide-react';
+import { Ellipsis, Globe, SquareTerminal, Trash2 } from 'lucide-react';
 import { run, useOp } from '@/lib/api.ts';
 import { plural } from '@/lib/format.ts';
 import { cn } from '@/lib/utils.ts';
@@ -17,7 +18,6 @@ import { Lifetime, Output, Variables } from '@/components/service-form.tsx';
 import { RunState } from '@/components/tag.tsx';
 import { AgentTools } from '@/components/agent-tools.tsx';
 import { Triggers } from '@/components/triggers.tsx';
-import { ContainerTerminal } from '@/components/terminal.tsx';
 import type { Mail } from '@/pages/mailboxes.tsx';
 
 // What the hub has of one kind, each to be given to the agent or not.
@@ -50,7 +50,6 @@ export function AgentSettingsPage() {
   const { data: endpoints } = useOp<any[]>('endpoint_list');
   const { data: mail } = useOp<Mail>('mailbox_list');
   const [a, setA] = useState<any>(null);
-  const [terminal, setTerminal] = useState(false);
   const [busy, setBusy] = useState(false);
   const confirm = useConfirm();
   const navigate = useNavigate();
@@ -69,7 +68,7 @@ export function AgentSettingsPage() {
   };
   const openTerminal = async () => {
     if (data.state === 'running' && !(await confirm({ title: 'Open the terminal?', description: 'It takes the place of the interface. A chat that is at work is interrupted.', action: 'Open' }))) return;
-    setTerminal(true);
+    navigate(`/manage/agents/${id}/terminal`);
   };
   const remove = async () => {
     if (!(await confirm({ title: `Remove the agent ${data.name}?`, description: 'Its container is stopped, and its folder is deleted with all files and chats.', action: 'Remove' }))) return;
@@ -83,7 +82,8 @@ export function AgentSettingsPage() {
       badge={<RunState state={data.state} error={data.error} />}
       actions={(
         <>
-          <Button size="sm" variant="ghost" onClick={openTerminal} disabled={terminal}><SquareTerminal />Terminal</Button>
+          <Link to={`/manage/agents/${id}/browser`} className={buttonVariants({ size: 'sm', variant: 'ghost' })}><Globe />Browser</Link>
+          <Button size="sm" variant="ghost" onClick={openTerminal}><SquareTerminal />Terminal</Button>
           <Link to={`/agents/${id}`} className={buttonVariants({ size: 'sm' })}>Open</Link>
           <DropdownMenu>
             <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label="More" />}><Ellipsis /></DropdownMenuTrigger>
@@ -96,20 +96,14 @@ export function AgentSettingsPage() {
     >
       {data.error && (
         <div className="mb-6" data-testid="agent-error">
-          <Note kind="bad" title="The agent could not be built or started." action={!terminal && <Button size="sm" variant="outline" onClick={openTerminal}><SquareTerminal />Open the terminal</Button>}>
+          <Note kind="bad" title="The agent could not be built or started." action={<Button size="sm" variant="outline" onClick={openTerminal}><SquareTerminal />Open the terminal</Button>}>
             Correct its container below, or repair its interface in the terminal.
             <pre className="mt-2 max-h-56 overflow-auto text-xs whitespace-pre-wrap">{data.error}</pre>
           </Note>
         </div>
       )}
-      {terminal && (
-        <Section title="Terminal" description="Claude Code in the folder of the agent, and a shell when Claude Code has ended. The interface comes back when the terminal is closed.">
-          {/* Claude Code has light colours in a new agent. */}
-          <ContainerTerminal operations="agent_terminal" owner={{ id }} light className="h-[560px]" onEnd={() => setTerminal(false)} />
-        </Section>
-      )}
 
-      <form onSubmit={save} className={cn((data.error || terminal) && 'mt-11')}>
+      <form onSubmit={save} className={cn(data.error && 'mt-11')}>
         <Section title="What it is">
           <Field label="Name" className="max-w-[720px]"><Input name="agent-name" required value={a.name} onChange={(e) => set({ name: e.target.value })} /></Field>
         </Section>

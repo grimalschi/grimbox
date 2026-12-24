@@ -5,10 +5,10 @@ import { cn } from '@/lib/utils.ts';
 
 export type Crumb = { label: string; to?: string };
 
-// The bar at the top of a page: where you are, and what can be done here.
-function Bar({ crumbs, actions }: { crumbs: Crumb[]; actions?: ReactNode }) {
+// The bar at the top of a page: where you are, what there is to know about it, and what can be done here.
+function Bar({ crumbs, note, actions }: { crumbs: Crumb[]; note?: ReactNode; actions?: ReactNode }) {
   return (
-    <header className="sticky top-0 z-10 flex h-11 shrink-0 items-center justify-between gap-4 bg-background/85 px-3 backdrop-blur-sm">
+    <header className="sticky top-0 z-10 flex h-11 shrink-0 items-center gap-4 bg-background/85 px-3 backdrop-blur-sm">
       <nav className="flex min-w-0 items-center text-[13px] text-muted-foreground" aria-label="Where you are">
         {crumbs.map((c, i) => (
           <span key={i} className="flex min-w-0 items-center">
@@ -19,7 +19,8 @@ function Bar({ crumbs, actions }: { crumbs: Crumb[]; actions?: ReactNode }) {
           </span>
         ))}
       </nav>
-      {actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
+      {note && <span className="min-w-0 shrink-99 truncate text-[13px] text-faint" data-testid="note">{note}</span>}
+      {actions && <div className="ml-auto flex shrink-0 items-center gap-1.5">{actions}</div>}
     </header>
   );
 }
@@ -45,6 +46,31 @@ export function Page({ crumbs, title, badge, description, actions, wide, childre
         <div className="mt-7">{children}</div>
       </div>
     </>
+  );
+}
+
+// A page that is a window into an agent, from the bar to the edges: its browser or its terminal. When
+// there is nothing to see any more, it says why in `over`.
+export function WindowPage({ crumbs, note, actions, isStarting, over, children }: {
+  crumbs: Crumb[];
+  note?: ReactNode;
+  actions: ReactNode;
+  isStarting: boolean;
+  over?: { why: string; again: ReactNode };
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex h-full flex-col">
+      <Bar crumbs={crumbs} note={note} actions={actions} />
+      <div className="relative flex min-h-0 flex-1 flex-col border-t">
+        {over ? (
+          <div className="mx-auto mt-16 w-full max-w-[560px] px-6" data-testid="over">
+            <Note action={over.again}><div className="max-h-80 overflow-auto whitespace-pre-wrap">{over.why}</div></Note>
+          </div>
+        ) : children}
+        {isStarting && !over && <div className="absolute inset-0 grid place-items-center bg-background text-[13px] text-muted-foreground">Starting…</div>}
+      </div>
+    </div>
   );
 }
 

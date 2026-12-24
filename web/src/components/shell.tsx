@@ -129,9 +129,11 @@ export function Shell() {
   const { pathname } = useLocation();
   const waiting = useOp<{ waiting: any[] }>('approval_list', { ended: false }, { every: 3000 }).data?.waiting ?? [];
   const withAgents = /^\/(agents|schedule|approvals)/.test(pathname);
-  // This side opens where it was left; the side of the agents opens with the last one, see LastAgent.
+  // This side opens where it was left; the side of the agents opens with the last one, see LastAgent. The
+  // browser and the terminal of an agent do not open again by themselves.
   const [managed, setManaged] = useState('/manage/agents');
-  if (!withAgents && managed !== pathname) setManaged(pathname);
+  const here = pathname.replace(/\/(browser|terminal)$/, '');
+  if (!withAgents && managed !== here) setManaged(here);
   return (
     <div className="flex h-screen overflow-hidden">
       <aside className="flex w-60 shrink-0 flex-col border-r bg-sidebar">

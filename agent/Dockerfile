@@ -3,10 +3,12 @@ FROM node:24-slim
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl dtach git jq less openssh-client procps python3 ripgrep unzip \
   && rm -rf /var/lib/apt/lists/*
-# A browser. It has a window, on a screen that nobody sees, because some sites turn away one without.
+# A browser. It has a window, on a screen that nobody sees, because some sites turn away one without. The
+# admin can use it as well: the hub runs it in a container of its own, whose screen tigervnc passes on.
 RUN curl -fsSLo /tmp/chrome.deb "https://dl.google.com/linux/direct/google-chrome-stable_current_$(dpkg --print-architecture).deb" \
   && apt-get update \
   && apt-get install -y --no-install-recommends /tmp/chrome.deb fonts-liberation fonts-noto-color-emoji fonts-noto-core xauth xvfb \
+    matchbox-window-manager tigervnc-standalone-server \
   && rm -rf /tmp/chrome.deb /var/lib/apt/lists/*
 # In a container the tools that drive a browser turn its sandbox off. Under gVisor it works, so it stays
 # on. A browser that was killed with its container has left a lock, for which it would not start again.

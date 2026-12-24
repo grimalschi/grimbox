@@ -9,7 +9,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { chromium, type Browser, type Page } from 'playwright';
-import { startHub, keepPackages, setupNotes, buildInterface, docker, dockerHostAddress, exampleFiles, port, waitFor, ROOT, PASSWORD } from './helpers.ts';
+import { startHub, keepPackages, setupNotes, buildInterface, docker, dockerHostAddress, exampleFiles, port, sleep, waitFor, ROOT, PASSWORD } from './helpers.ts';
 import { startModel } from './doubles.ts';
 
 buildInterface();
@@ -316,15 +316,11 @@ test('A-21: the admin works with an agent through its list of chats', async (t) 
     await terminal.getByText('The command has finished.').waitFor({ timeout: 30_000 });
     assert.equal(fs.readFileSync(folder('told'), 'utf8'), 'The interface works. The hub starts it when this terminal is closed.\n');
     // The terminal stays while the hub cannot be reached for a moment.
-    await page.route('**/api/agent_get', (route) => route.abort(), { times: 1 });
-    await page.waitForEvent('requestfailed', { predicate: (r) => r.url().endsWith('/api/agent_get') });
-    await waitFor('the failure to show', () => problems.length);
-    assert.match(problems.splice(0).join(), /^console: Failed to load resource: net::ERR_FAILED$/);
     await page.route('**/api/agent_terminal_read', (route) => route.abort(), { times: 1 });
     await page.keyboard.type('x');
-    await page.getByTestId('terminal-status').filter({ hasText: 'Trying again' }).waitFor({ timeout: 30_000 });
+    await page.getByTestId('note').filter({ hasText: 'Trying again' }).waitFor({ timeout: 30_000 });
     await page.keyboard.press('Backspace');
-    await page.getByTestId('terminal-status').filter({ hasText: 'Running' }).waitFor({ timeout: 30_000 });
+    await page.getByTestId('note').filter({ hasText: 'waits until you close this' }).waitFor({ timeout: 30_000 });
     problems.splice(0);
     // Around Claude Code there is a shell.
     await page.keyboard.press('Control+z');
@@ -333,8 +329,21 @@ test('A-21: the admin works with an agent through its list of chats', async (t) 
     await terminal.getByText('bypass permissions on').waitFor();
     await say('/exit');
     await terminal.getByText(/agent@\w+:\/workspace\$ ?$/).waitFor();
+    // The terminal has the size of the page, also when that changes.
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: 1000, height: 560 });
+    const { rows, below } = await waitFor('the terminal to fit', () => terminal.evaluate((it) => {
+      const [box, last] = [it.closest('[data-testid=terminal]')!, it.lastElementChild!].map((e) => e.getBoundingClientRect());
+      const below = box.bottom - last.bottom;
+      return below > 0 && below < 40 && { rows: it.childElementCount, below };
+    }));
+    await sleep(500);
+    await say('stty size > size.txt');
+    await waitFor('the size', () => fs.existsSync(folder('size.txt')) && fs.readFileSync(folder('size.txt'), 'utf8'));
+    assert.equal(fs.readFileSync(folder('size.txt'), 'utf8').split(' ')[0], String(rows), `the last line is ${below} pixels above the edge`);
+    await page.setViewportSize(size);
     await say('echo $((6*7)) > shell.txt; exit');
-    await page.getByTestId('terminal-status').filter({ hasText: 'The terminal has ended.' }).waitFor();
+    await page.getByTestId('over').getByText('The terminal has ended.').waitFor();
     assert.equal(fs.readFileSync(folder('shell.txt'), 'utf8'), '42\n');
     await button('Close').click();
     await link('Open').click();

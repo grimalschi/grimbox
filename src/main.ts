@@ -25,6 +25,7 @@ import { removeEmailsBefore, startMail, stopMail } from './mail.ts';
 import { closeSandbox } from './sandbox.ts';
 import { closeOldSessions, endSessions, forgetOldSessions } from './sessions.ts';
 import { endAllRuns } from './agent-runs.ts';
+import { handleScreen } from './browser-window.ts';
 import { esc, page } from './html.ts';
 import { HttpError, accepted, readJson, readForm, sendJson as json, sendHtml as html, SMALL_BODY } from './http.ts';
 
@@ -171,9 +172,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   throw new HttpError(404, 'Not found');
 }
 
-// The interface of an agent is the only thing that uses WebSockets (HA-6). A request that offers to
-// change to another protocol is answered as an ordinary one.
-const opensAgentSocket = (req: http.IncomingMessage) => req.headers.upgrade?.toLowerCase() === 'websocket' && AGENT.test(req.url ?? '');
+// WebSockets are used by the interface of an agent (HA-6) and for the screen of its browser (HA-31). Any
+// other request that offers to change to another protocol is answered as an ordinary one.
+const SCREEN = /^\/api\/agent_browser_screen\/(\d{1,15})\/(\d{1,10})$/;
+const opensSocket = ({ headers, url = '' }: http.IncomingMessage) => headers.upgrade?.toLowerCase() === 'websocket' && (AGENT.test(url) || SCREEN.test(url));
 
 const answering = (serve: typeof handle): http.RequestListener => (req, res) => {
   serve(req, res).catch((e) => {
@@ -183,8 +185,10 @@ const answering = (serve: typeof handle): http.RequestListener => (req, res) => 
     res.end(e instanceof HttpError ? e.message : 'Internal error');
   });
 };
-const server = http.createServer({ shouldUpgradeCallback: opensAgentSocket }, answering(handle));
+const server = http.createServer({ shouldUpgradeCallback: opensSocket }, answering(handle));
 server.on('upgrade', (req, socket, head) => {
+  const screen = SCREEN.exec(req.url!);
+  if (screen) return void handleScreen(req, socket as net.Socket, head, Number(screen[1]), Number(screen[2]));
   const [, key, rest] = AGENT.exec(req.url!)!;
   void handleAgentUpgrade(req, socket as net.Socket, head, key, fromRoot(rest));
 });

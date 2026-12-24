@@ -239,6 +239,12 @@ gets one when the lines about the browser in [`agent/Dockerfile`](agent/Dockerfi
 Dockerfile in its settings. Tell it in a chat that it has `agent-browser` now, and ask it to take
 `interface/start.sh` from [`agent/files`](agent/files), with which more sign-ins outlast its sleep.
 
+When the agent needs a sign-in to a site, do it yourself: open *Browser* in the settings of the agent,
+or the link that it gives you in the chat. It is an ordinary Chrome with the session of the agent, but the
+agent does not see what you do in it. Sign in as you always do and press *Save session and close*. The
+agent is then signed in as well, and your password has stayed with you. *Reset session and close* signs the
+agent out everywhere.
+
 A program that has to be installed as root is added to the Dockerfile in the settings of the
 agent. A container of your own works too: name its image there after `FROM`. It has to serve an
 interface over HTTP on the port given in `PORT`.
