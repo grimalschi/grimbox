@@ -9,6 +9,7 @@ agent beside it. This file tells what is where; keep it true when you change som
 - `item.ts` says what a page shows of a chat, a list of items, and `messages.ts` makes them from
   the messages of Claude Code, just said or saved.
 - `tasks.ts` reads the tasks in `../tasks` and says what is due; `server.ts` does them in chats.
+- `triggers.ts` answers programs that call a trigger. The chats of these are found with the search.
 - `sign-in.ts` signs the agent in to Claude from the page.
 - `page/` is the page, in React and TypeScript. The server puts it together at its start, so there
   is nothing to build. `state.ts` is what the page knows and its connection to the server;

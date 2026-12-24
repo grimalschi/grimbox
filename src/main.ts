@@ -17,6 +17,7 @@ import { handleAgentRequest, handleAgentUpgrade, handleFromAgent, agentAddress, 
 import * as oauthServer from './oauth-server.ts';
 import { oauthProvider, connectionForState, CALLBACK_PATH } from './oauth-client.ts';
 import { approvalForToken, cancelLeftovers, decide, stopTelling } from './approvals.ts';
+import { handleTrigger } from './triggers.ts';
 import { runners, fieldValues, substitute } from './runtime.ts';
 import { addressForAgents, locateHub, removeLeftovers } from './containers.ts';
 import { prepareHubConnection } from './hub-connection.ts';
@@ -146,6 +147,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   const p = url.pathname;
   if ((m = /^\/mcp\/([^/]+)\/?$/.exec(p))) return handleEndpoint(req, res, named(m[1]));
   if (p.startsWith('/api/')) return handleApi(req, res, p.slice('/api/'.length));
+  if ((m = /^\/trigger\/([\w-]+)$/.exec(p))) return handleTrigger(req, res, m[1]);
   if ((m = /^\/approval\/([A-Za-z0-9_-]+)$/.exec(p))) return handleApproval(req, res, m[1]);
 
   if ((m = /^\/\.well-known\/oauth-protected-resource\/mcp\/([^/]+)$/.exec(p))) return json(res, 200, oauthServer.protectedResourceMetadata(named(m[1])));

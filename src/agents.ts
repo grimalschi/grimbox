@@ -264,6 +264,11 @@ class AgentRunner extends ServiceRunner<Agent> {
 // The runner of each agent.
 export const agentRunners = new Sleepers((agentId) => new AgentRunner(agentId));
 
+// A question of the hub to the interface of an agent, which is woken for it (HA-21).
+export function requestAgent(agentId: number, path: string, body: unknown, signal: AbortSignal): ReturnType<typeof ask> {
+  return agentRunners.of(agentId).use((address) => ask(address, { method: 'POST', path, headers: { ...fromHub(agentId), 'content-type': 'application/json' }, body: JSON.stringify(body), signal }));
+}
+
 // ---------- waking for the schedule (HA-19) ----------
 
 const TICK_MS = 10_000;

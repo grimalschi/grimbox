@@ -177,6 +177,22 @@ ALTER TABLE approvals ADD COLUMN untold INTEGER NOT NULL DEFAULT 0;
 `, `
 -- What an agent has told of its schedule (HA-19).
 ALTER TABLE agents ADD COLUMN schedule TEXT NOT NULL DEFAULT '[]';
+`, `
+-- An address that puts a request to an agent and returns its answer (HA-21).
+CREATE TABLE triggers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  instruction TEXT NOT NULL,
+  input TEXT NOT NULL,
+  output TEXT NOT NULL,
+  key TEXT NOT NULL,
+  called_at INTEGER,
+  error TEXT,
+  UNIQUE (agent_id, name)
+);
+-- What the approval function says about a request (AP-4).
+ALTER TABLE approvals ADD COLUMN message TEXT;
 `];
 
 // How many steps the data has seen is kept in the file itself.

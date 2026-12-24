@@ -456,6 +456,14 @@ test('A-21: the admin goes from one agent to another, and to what is managed and
   await page.getByRole('heading', { name: 'Paused' }).waitFor();
   await page.getByText('Call the bank').click();
   await shown('Neighbour');
+  // A trigger is made in the settings of an agent and tried there.
+  await page.goto(`${hub.url}/manage/agents/${id}`);
+  await button('Add trigger').click();
+  await button('Save and try').click();
+  await page.getByTestId('trigger-answer').getByText('"decision": "approve"').waitFor();
+  await button('Close').last().click();
+  await page.getByTestId('triggers').getByText('Last called').waitFor();
+  assert.equal((await hub.op('agent_get', { id })).triggers[0].name, 'Approval check');
   // An agent that is gone is not opened.
   await hub.op('agent_remove', { id: stranger.id });
   await page.goto(hub.url);

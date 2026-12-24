@@ -1,7 +1,7 @@
 // Approvals: every request. The waiting ones can be decided here; the ended ones show how they ended.
 import { run, useOp } from '@/lib/api.ts';
 import { ago, when } from '@/lib/format.ts';
-import { decide } from '@/components/approval.tsx';
+import { decide, FunctionSays } from '@/components/approval.tsx';
 import { Button } from '@/components/ui/button.tsx';
 import { CopyButton } from '@/components/fields.tsx';
 import { Empty, Loading, Note, Page, Section, table } from '@/components/page.tsx';
@@ -45,6 +45,7 @@ export function ApprovalsPage() {
                       </div>
                     </div>
                     <pre className="mt-3 max-h-72 overflow-auto rounded-lg bg-muted p-3 text-[12.5px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{JSON.stringify(a.request.arguments, null, 2)}</pre>
+                    <div className="mt-3 empty:hidden"><FunctionSays a={a} /></div>
                     {a.function_error && (
                       <div className="mt-3">
                         <Note kind="bad" title="The approval function failed, so the request waits for a person."><pre className="mt-1 text-xs whitespace-pre-wrap">{a.function_error}</pre></Note>
@@ -83,6 +84,7 @@ export function ApprovalsPage() {
                       <td className={`${table.cell} whitespace-nowrap`}>{a.request.key}</td>
                       <td className={`${table.cell} max-w-[260px]`}><div className="truncate font-mono text-xs text-muted-foreground" title={JSON.stringify(a.request.arguments)}>{JSON.stringify(a.request.arguments)}</div></td>
                       <td className={table.cell}>{a.function ? <Tag mono>{a.function}</Tag> : <span className="text-muted-foreground">A person</span>}
+                        {a.message && <div className="mt-0.5 line-clamp-3 max-w-[220px] text-xs text-muted-foreground" title={a.message}>{a.message}</div>}
                         {a.function_error && <div className="mt-0.5 max-w-[220px] truncate text-xs text-destructive" title={a.function_error}>Failed: {a.function_error}</div>}
                       </td>
                       <td className={table.cell}><Tag color={ENDED[a.status] ?? 'gray'}>{a.status[0].toUpperCase() + a.status.slice(1)}</Tag></td>

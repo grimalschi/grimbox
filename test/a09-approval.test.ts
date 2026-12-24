@@ -163,6 +163,25 @@ test('A-9: when the function fails the request keeps waiting, and the failure is
   assert.match(textOf(await call), /Rejected/);
 });
 
+test('A-9: what the function says about a request is shown beside it', async () => {
+  const call = add('advise me');
+  const first = await waiting();
+  assert.deepEqual([first.asking, first.message], [true, null]);
+  const said = await waitFor('the function to say something', async () => (await approvals()).waiting.find((a: any) => a.message));
+  assert.deepEqual([said.asking, said.message, said.function_error], [false, 'It only adds a note.', null]);
+  await hub.op('approval_decide', { id: said.id, decision: 'approve' });
+  assert.ok(!(await call).isError);
+  assert.equal((await approvals()).ended[0].message, 'It only adds a note.');
+
+  // A decision that is none decides nothing and is not passed over in silence.
+  const other = add('perhaps');
+  const unclear = await waitFor('the failure to be shown', async () => (await approvals()).waiting.find((a: any) => a.function_error));
+  assert.match(unclear.function_error, /decided "perhaps", which is neither/);
+  assert.equal(unclear.message, 'Hard to say.');
+  await hub.op('approval_decide', { id: unclear.id, decision: 'reject' });
+  assert.match(textOf(await other), /Rejected/);
+});
+
 test('A-9: the function is told how a request ended that was not decided by it', async () => {
   const told = (text: string) => waitFor(`the function to be told of ${text}`, () => eventsOf(approver, 'ended').find((e) => e.arguments?.text === text)?.status);
   const decided = add('decided in the web interface');

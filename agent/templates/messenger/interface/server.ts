@@ -11,6 +11,7 @@ import { apply, type Change, type Item, type Items, type State } from './item';
 import { fileOf, FOLDER, itemsIn, MARK, saved, UPLOADS, whole, withFiles, withoutFiles } from './messages';
 import { SignIn } from './sign-in';
 import { begun, change, clock, NOTHING, saying, schedule, type Task, tasks, useZone, watch } from './tasks';
+import { answerTrigger } from './triggers';
 
 // The hub gives the port to listen on, and a secret that its requests carry.
 const { PORT = '8080', GRIMBOX_SECRET, ...ENV } = process.env;
@@ -321,17 +322,17 @@ async function remove(id: string): Promise<void> {
 async function list(): Promise<{ id: string; title: string }[]> {
   const options = { dir: FOLDER, includeWorktrees: false };
   const consoles = new Set((await listSessions({ ...options, includeProgrammatic: false })).map((s) => s.sessionId));
-  const chats = (await listSessions(options)).filter((s) => s.tag === MARK || consoles.has(s.sessionId))
-    .map((s) => ({ id: s.sessionId, title: s.customTitle ?? withoutFiles(s.firstPrompt ?? s.summary), at: memory.said?.[s.sessionId] ?? s.createdAt ?? s.lastModified }));
+  const chats = (await listSessions(options)).filter((s) => s.tag === MARK || s.tag === CALLED || consoles.has(s.sessionId))
+    .map((s) => ({ id: s.sessionId, isCalled: s.tag === CALLED, title: s.customTitle ?? withoutFiles(s.firstPrompt ?? s.summary), at: memory.said?.[s.sessionId] ?? s.createdAt ?? s.lastModified }));
   // One in which something was said just now may not be saved yet.
   for (const chat of live.values()) {
     const first = [...chat.items.values()].find((item) => item.kind === 'user');
-    if (first && !chats.some(({ id }) => id === chat.id)) chats.push({ id: chat.id, title: first.text!, at: memory.said?.[chat.id] ?? chat.since });
+    if (first && !chats.some(({ id }) => id === chat.id)) chats.push({ id: chat.id, isCalled: false, title: first.text!, at: memory.said?.[chat.id] ?? chat.since });
   }
   // A chat in which only a task was done is found with the task.
   const runs = new Set(tasks().flatMap((task) => task.runs));
   return chats.sort((a, b) => b.at - a.at).map((chat) => ({
-    ...chat, isRun: (runs.has(chat.id) && !memory.said?.[chat.id]) || undefined, title: chat.title.split('\n')[0].slice(0, 100) || 'New chat', state: live.get(chat.id)?.state, unseen: memory.unseen?.includes(chat.id),
+    ...chat, isRun: ((runs.has(chat.id) || chat.isCalled) && !memory.said?.[chat.id]) || undefined, title: chat.title.split('\n')[0].slice(0, 100) || 'New chat', state: live.get(chat.id)?.state, unseen: memory.unseen?.includes(chat.id),
   }));
 }
 
@@ -346,6 +347,9 @@ async function beginning(asked: string): Promise<object> {
   const messages = [{ version: VERSION, offers: offers(), signIn: signIn.step }, { tasks: lasting() }, { chats: await list() }, chat ? { chat: asShown(chat), turn: 0 } : { none: true }];
   return { messages, known: chat && markOf(chat) };
 }
+
+// The mark of a chat in which the agent has answered a program.
+const CALLED = 'trigger';
 
 // ---------- tasks ----------
 
@@ -457,6 +461,11 @@ const server = Bun.serve<PageData>({
     if (name === 'chats' && server.upgrade(req, { data: {} })) return;
     // The hub asks this before it puts the agent to sleep, and to show how many chats hold something new.
     if (name === 'ping') return Response.json({ status: [...live.values()].some((chat) => chat.isAtWork) ? 'HealthyBusy' : 'Healthy', unread: memory.unseen?.length ?? 0, schedule: schedule() });
+    // The hub passes on what a program asks (HA-21). The chat can be found with the search.
+    if (name === 'trigger' && req.method === 'POST') {
+      server.timeout(req, 0);
+      return answerTrigger(req, memory.model, (chat, name) => void tagSession(chat, CALLED, { dir: FOLDER }).then(() => renameSession(chat, name, { dir: FOLDER })).then(() => refresh(0)).catch(failed));
+    }
     // From a page in which something went wrong.
     if (name === 'failed' && req.method === 'POST') {
       failed(`In the page: ${await req.text()}`);

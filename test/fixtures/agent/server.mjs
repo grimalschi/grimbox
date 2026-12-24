@@ -35,6 +35,18 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': req.url.endsWith('css') ? 'text/css' : 'image/png', 'Content-Length': body.length });
     return res.end(req.method === 'HEAD' ? '' : body);
   }
+  // Answers a trigger as its input asks for.
+  if (req.url === '/trigger' && !req.headers['x-old']) {
+    let text = '';
+    req.on('data', (c) => { text += c; }).on('end', () => {
+      const asked = JSON.parse(text);
+      const { answer, fail, wait } = asked.input;
+      if (fail) return res.writeHead(502, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: fail }));
+      if (wait) return void res.on('close', () => console.log('whoever asked has gone'));
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ output: answer ?? { decision: 'approve', message: `${asked.name}: ${asked.instruction}` } }));
+    });
+    return;
+  }
   if (req.url.startsWith('/schedule/')) { schedule = JSON.parse(decodeURIComponent(req.url.slice(10))); return res.end(); }
   if (req.url.startsWith('/unread/')) { unread = JSON.parse(decodeURIComponent(req.url.slice(8))); return res.end(); }
   if (req.url === '/busy' || req.url === '/free') { busy = req.url === '/busy'; return res.end(); }

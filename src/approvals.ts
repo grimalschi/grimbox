@@ -26,6 +26,8 @@ const FINISH_MS = 5000;
 const END_MS = 300_000;
 
 const waiting = new Map<number, (end: ApprovalEnd) => void>();
+// The requests whose function has not answered yet.
+const asking = new Set<number>();
 
 function addressOf(token: string): string {
   return `${config.publicUrl}/approval/${token}`;
@@ -68,9 +70,10 @@ export function requestApproval(req: ApprovalRequest, functionId: number | null,
     if (fn) {
       run('UPDATE approvals SET untold = 1 WHERE id = ?', id);
       const event = { id, ...req, approve_url: addressOf(approveToken), reject_url: addressOf(rejectToken), expires_at: new Date(expires).toISOString() };
+      asking.add(id);
       asked = askFunction(fn.id, event, ended.signal).catch((e) => {
         if (waiting.has(id)) failed(fn.id, id, e);
-      });
+      }).finally(() => { asking.delete(id); });
     }
   });
 }
@@ -100,11 +103,16 @@ async function tellFunction(functionId: number, type: string, eventId: string, e
   return answer.body;
 }
 
-// AP-4: the answer to a request may decide it; anything else leaves it waiting for an address.
+// AP-4: the answer to a request may decide it, and say something about it to whoever decides.
+// Without a decision it goes on waiting for an address.
 async function askFunction(functionId: number, event: { id: number }, signal: AbortSignal): Promise<void> {
   const answer = await tellFunction(functionId, REQUESTED, String(event.id), event, signal);
-  let decision: unknown;
-  try { decision = JSON.parse(answer).decision; } catch { return; }
+  let told: any;
+  try { told = JSON.parse(answer); } catch { return; }
+  const { decision, message } = told ?? {};
+  if (typeof message === 'string' && message.trim()) run('UPDATE approvals SET message = ? WHERE id = ?', mask(message.trim(), secretsOf(getFunction(functionId))).slice(0, 4000), event.id);
+  if (![undefined, null, 'approve', 'reject'].includes(decision)) throw new Error(`The approval function decided ${JSON.stringify(decision).slice(0, 100)}, which is neither "approve" nor "reject".`);
+  if (![undefined, null].includes(message) && typeof message !== 'string') throw new Error('The approval function sent a message that is not a text.');
   const end = waiting.get(event.id);
   if (decision === 'approve') end?.('approved');
   else if (decision === 'reject') end?.('rejected');
@@ -164,6 +172,9 @@ export function listApprovals(withEnded: boolean): { waiting: unknown[]; ended: 
     request: JSON.parse(r.request),
     function: r.function,
     function_error: r.function_error,
+    // What the function says about the request, and whether it is still thinking about it.
+    message: r.message,
+    asking: asking.has(r.id),
     created_at: r.created_at,
     expires_at: r.expires_at,
     ended_at: r.ended_at,

@@ -7,6 +7,7 @@ when you change something.
 - `index.html` is the page: the list and the console.
 - `server.ts` is the server behind it. It keeps the list and runs the consoles, each on its own
   under `dtach`, so that they go on while the interface is restarted.
+- `triggers.ts` answers programs that call a trigger.
 - `tasks.ts` reads the tasks in `../tasks` and says what is due; `server.ts` does each in a chat.
 
 To show something in place of the console, hide the element `#console`: it leaves the keys, the

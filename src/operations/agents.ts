@@ -1,6 +1,7 @@
 // Operations on hosted agents (section 16).
 import { all, get, run, tx, getAgent, parseAgent, type Agent } from '../db.ts';
 import { agentRunners, agentData, fillFolders, newAgentFiles, TEMPLATES } from '../agents.ts';
+import { parseTrigger } from '../triggers.ts';
 import { removeBuiltImage } from '../containers.ts';
 import { operation, invalid, missing, conflict, files, id, text } from './registry.ts';
 import { serviceInput, definition, insert, update, maskEnv, redactEnv } from './services.ts';
@@ -70,7 +71,7 @@ operation({
   run: (b) => {
     const agent = existingAgent(b.id);
     const { files, env, idle_s, stop_s } = agent;
-    return { ...summary(agent), files, env: maskEnv(env), idle_s, stop_s, endpoint_ids: endpointIds(agent.id), output: agentRunners.of(agent.id).output() };
+    return { ...summary(agent), files, env: maskEnv(env), idle_s, stop_s, endpoint_ids: endpointIds(agent.id), triggers: all('SELECT * FROM triggers WHERE agent_id = ? ORDER BY name COLLATE NOCASE', agent.id).map(parseTrigger).map(({ key, agent_id, ...trigger }) => trigger), output: agentRunners.of(agent.id).output() };
   },
 });
 

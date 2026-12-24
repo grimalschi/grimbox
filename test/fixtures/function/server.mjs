@@ -38,6 +38,8 @@ const server = http.createServer(async (req, res) => {
     if (text.startsWith('auto')) return json(200, { decision: 'approve' });
     if (text.startsWith('deny')) return json(200, { decision: 'reject' });
     if (text.startsWith('fail')) return json(500, { error: 'The approver is broken.' });
+    if (text.startsWith('advise')) return void setTimeout(() => json(200, { message: `It only adds a note. ${process.env.SECRET ?? ''}`.trim() }), 1500);
+    if (text.startsWith('perhaps')) return json(200, { decision: 'perhaps', message: 'Hard to say.' });
     if (text.startsWith('later')) {
       // Decides a moment after answering, by calling the address it was given.
       setTimeout(() => fetch(event.approve_url, { method: 'POST' }).catch((e) => console.log(`could not reach the hub: ${e.message}`)), 300);

@@ -153,10 +153,14 @@ export async function startHub(name: string, opts: { port?: number; dataDir?: st
 }
 
 // Keeps the packages of an interface with its template, where the agents of the next run find them.
+// They are left alone while they are the right ones, because another test may be copying them.
 export function keepPackages(folder: string, template: string): void {
   const kept = path.join(ROOT, 'agent/templates', template, 'interface/node_modules');
+  const [mark, lock] = [path.join(kept, '.kept'), fs.readFileSync(path.join(folder, 'interface/bun.lock'), 'utf8')];
+  if (fs.existsSync(mark) && fs.readFileSync(mark, 'utf8') === lock) return;
   fs.rmSync(kept, { recursive: true, force: true });
   fs.cpSync(path.join(folder, 'interface/node_modules'), kept, { recursive: true, verbatimSymlinks: true });
+  fs.writeFileSync(mark, lock);
 }
 
 export async function mcpClient(endpointUrl: string, key: string): Promise<Client> {

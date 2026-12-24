@@ -91,7 +91,8 @@ test('DEP-7: a hub brings older data up to date and does not start on newer data
 
   // Data of the time before the layout was counted, when there were no agents either: the hub
   // takes it over as it is and adds what is new.
-  layout(0, `DROP TABLE agent_endpoints; DROP TABLE agents; ALTER TABLE approvals DROP COLUMN untold; DELETE FROM tools WHERE name LIKE 'agent_%'`);
+  layout(0, `DROP TABLE triggers; DROP TABLE agent_endpoints; DROP TABLE agents; ALTER TABLE approvals DROP COLUMN untold; ALTER TABLE approvals DROP COLUMN message;
+    DELETE FROM tools WHERE name LIKE 'agent_%'`);
   await hub.start('another-password');
   await hub.signIn();
   assert.deepEqual((await hub.op('endpoint_list')).map((e: any) => e.name), ['admin', 'main'], 'nothing is lost');

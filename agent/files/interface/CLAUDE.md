@@ -38,6 +38,10 @@ says whether the interface works.
   nobody has seen. `"schedule": [{"name", "when", "next"}]` tells what is planned, `when` in words.
   The hub shows it, and starts the container at the time in `next`, an ISO date. What is due then is
   up to the interface: `tasks.ts` reads the files in `tasks/` and says it.
+- `POST /trigger` comes from the hub when a program calls a trigger of yours, which the admin has made
+  in your settings: `{"name", "instruction", "input", "output"}`, where `output` is the JSON Schema of
+  the answer. It is answered with `{"output": …}`, or with another status and `{"error": "…"}`.
+  `triggers.ts` does this.
 - It starts Claude Code with its own environment, in which Claude Code finds how it is signed in.
 - While the hub gives you MCP servers, in `/etc/claude-code/managed-mcp.json`, Claude Code does not
   start with others (`mcpServers`, `--mcp-config`). Tools inside your program work

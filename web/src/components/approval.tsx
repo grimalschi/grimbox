@@ -14,6 +14,17 @@ export async function decide(id: number, decision: 'approve' | 'reject'): Promis
   else toast.error(`The request had ended before: ${request.status}.`);
 }
 
+// What the approval function thinks of a request, or that it is still thinking.
+export function FunctionSays({ a }: { a: any }) {
+  if (!a.message && !a.asking) return null;
+  return (
+    <div className="border-l-2 border-primary/50 pl-2.5 text-[13px] leading-snug wrap-anywhere" data-testid="function-says">
+      <div className="text-xs text-muted-foreground">{a.function}</div>
+      {a.message ? <div className="max-h-40 overflow-auto whitespace-pre-wrap">{a.message}</div> : <div className="animate-pulse text-muted-foreground">is looking at it…</div>}
+    </div>
+  );
+}
+
 // A press on a button that leaves the keyboard where it is, with an agent for example.
 const keepFocus = { onMouseDown: (e: MouseEvent) => e.preventDefault() };
 
@@ -39,6 +50,7 @@ export function WaitingApproval({ waiting }: { waiting: any[] }) {
             <Button size="icon-xs" variant="ghost" aria-label="Later" title="Later" {...keepFocus} onClick={() => setLater([...later, a.id])}><X /></Button>
           </div>
           <pre className="max-h-[45vh] overflow-auto rounded-lg bg-muted px-2.5 py-2 text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere">{JSON.stringify(a.request.arguments, null, 2)}</pre>
+          <FunctionSays a={a} />
           {a.function_error && <div className="line-clamp-2 text-xs text-destructive" title={a.function_error}>The approval function failed: {a.function_error}</div>}
           <div className="flex animate-[settle_600ms] items-center gap-1.5" {...keepFocus}>
             {waiting.length > 1 && <Link to="/approvals" className="rounded px-0.5 text-xs text-muted-foreground hover:text-foreground">{waiting.length - 1} more</Link>}

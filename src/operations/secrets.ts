@@ -2,15 +2,17 @@
 import { get, getAgent, getFunction } from '../db.ts';
 import { approvalAddress } from '../approvals.ts';
 import { agentAddress } from '../agents.ts';
+import { triggerAddress } from '../triggers.ts';
 import { existingConnection } from './connections.ts';
+import { existingTrigger } from './triggers.ts';
 import { operation, invalid, missing, text } from './registry.ts';
 
 operation({
   name: 'secret_show',
-  description: 'Returns one secret that other operations do not return: a secret value of a connection, a secret environment variable of a function or of a hosted agent, the secret of an OAuth client entered by hand, a key of an endpoint, the address of the interface of a hosted agent, or one of the two addresses that decide a waiting approval request.',
+  description: 'Returns one secret that other operations do not return: a secret value of a connection, a secret environment variable of a function or of a hosted agent, the secret of an OAuth client entered by hand, a key of an endpoint, the address of the interface of a hosted agent or of one of its triggers, or one of the two addresses that decide a waiting approval request.',
   input: {
-    kind: { enum: ['connection_value', 'connection_oauth_client_secret', 'function_value', 'agent_value', 'agent_address', 'key', 'approval_address'] },
-    id: { type: 'integer', description: 'The identifier of the connection, the function, the agent, the key or the approval request.' },
+    kind: { enum: ['connection_value', 'connection_oauth_client_secret', 'function_value', 'agent_value', 'agent_address', 'trigger_address', 'key', 'approval_address'] },
+    id: { type: 'integer', description: 'The identifier of the connection, the function, the agent, the trigger, the key or the approval request.' },
     name: text('For a value: the name of the field or of the environment variable. For the address of an approval request: approve or reject.'),
   },
   required: ['kind', 'id'],
@@ -28,6 +30,7 @@ operation({
       if (!address) throw missing('There is no such waiting approval request.');
       return { value: address };
     }
+    if (b.kind === 'trigger_address') return { value: triggerAddress(existingTrigger(b.id)) };
     if (b.kind === 'agent_address') {
       if (!getAgent(b.id)) throw missing('There is no such agent.');
       return { value: agentAddress(b.id) };

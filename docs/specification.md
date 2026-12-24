@@ -312,12 +312,13 @@ There is one mechanism.
   made when the button is pressed; this is what a browser sends when a person opens the
   address. A program that only previews links sends `GET`, so it decides nothing.
 - **AP-4 Approval function.** When a request is created for a tool of a connection that
-  names an approval function (CON-11), the hub sends the request with its two addresses
-  to that function (FN-11). The function can decide in its answer, decide later by
-  calling an address, pass the addresses to a person or to another program, or do
-  anything else. Whatever it needs to know, such as the token of a bot, is in its own
-  values (FN-6). If the function fails, the request keeps waiting, and the failure is
-  shown with the request.
+  names an approval function (CON-11), the hub sends the request with its two addresses to
+  that function (FN-11). The function can decide in its answer, decide later by calling an
+  address, pass the addresses to a person or to another program, or do anything else.
+  Whatever it needs to know, such as the token of a bot, is in its own values (FN-6). It
+  can also say something about the request, for example what an AI thinks of it (HA-21);
+  whoever decides sees that beside the request. If the function fails, the request keeps
+  waiting, and the failure is shown with the request.
 - **AP-5 The call waits.** The call does not return until the request is decided. If it is
   approved, the call is passed to the server and its result is returned. If it is rejected
   or nobody decides in time, the agent receives an error. While a call waits, the hub
@@ -329,14 +330,15 @@ There is one mechanism.
   the request is cancelled and the call is not made.
 - **AP-8 Every request is shown.** A request that comes shows itself in the lower left
   corner of whatever page of the web interface is open: who wants to call which tool with
-  which arguments, and a button to approve it and one to reject it. Of several it is the
-  one that has waited longest. It leaves the keyboard to what the admin is typing, and it
-  can be put off. All requests are listed, whether or not their connection names an
+  which arguments, what the approval function says about it, and a button to approve it
+  and one to reject it. While the function has not answered, this is said. Of several it
+  is the one that has waited longest. It leaves the keyboard to what the admin is typing,
+  and it can be put off. All requests are listed, whether or not their connection names an
   approval function: the waiting ones, each with a way to decide it, and the latest
   hundred of the ended ones with how each ended. Deciding in the corner or in the list
   does the same as a `POST` to the address. An address decides, so the hub shows the two
-  addresses of a waiting request the way it shows secrets (AD-11). Ended requests are
-  kept as long as the journal (J-5).
+  addresses of a waiting request the way it shows secrets (AD-11). Ended requests are kept
+  as long as the journal (J-5).
 - **AP-9 No record of who decided.** The hub records how a request ended: approved,
   rejected, timed out or cancelled. It does not record who or what decided.
 - **AP-10 Restart.** Requests that are waiting when the hub stops are cancelled.
@@ -516,18 +518,20 @@ a function or an agent. What else is use of an agent is said in HA-8.
   request, and a JSON body with `id`, `endpoint`, `key`, `connection`, `tool`,
   `arguments`, `approve_url`, `reject_url` and `expires_at`. If the function answers with
   the JSON body `{"decision": "approve"}` or `{"decision": "reject"}`, that decides the
-  request. Any other answer leaves the request waiting; the function, or whoever it passed
-  the addresses to, decides later by calling an address. The function may keep the request
-  open for as long as the approval request waits. When the request has ended, the function
-  receives a second event with `ce-type: grimbox.approval.ended` and, as `ce-id`, the
-  identifier with `-ended` after it. Its body has `id`, `endpoint`, `key`, `connection`,
-  `tool`, `arguments`, `ended_at` and `status`, which is `approved`, `rejected`, `timed
-  out` or `cancelled`. It comes also when the function decided itself. It comes after the
-  function has answered the first event; one that has not done so within five seconds
-  after the end is let go. The answer to it means nothing, and it can come twice when the
-  hub was stopped meanwhile. The hub sends the events to the container directly, not
-  through the function's public address, and refuses a request to that address whose
-  `ce-type` begins with `grimbox.`: a function can trust that they come from the hub.
+  request. A text in `message`, with a decision or without, is shown with the request. A
+  decision of another kind counts as a failure of the function. Any other answer leaves
+  the request waiting; the function, or whoever it passed the addresses to, decides later
+  by calling an address. The function may keep the request open for as long as the
+  approval request waits. When the request has ended, the function receives a second event
+  with `ce-type: grimbox.approval.ended` and, as `ce-id`, the identifier with `-ended`
+  after it. Its body has `id`, `endpoint`, `key`, `connection`, `tool`, `arguments`,
+  `ended_at` and `status`, which is `approved`, `rejected`, `timed out` or `cancelled`. It
+  comes also when the function decided itself. It comes after the function has answered
+  the first event; one that has not done so within five seconds after the end is let go.
+  The answer to it means nothing, and it can come twice when the hub was stopped
+  meanwhile. The hub sends the events to the container directly, not through the
+  function's public address, and refuses a request to that address whose `ce-type` begins
+  with `grimbox.`: a function can trust that they come from the hub.
 - **FN-12 Removal.** Removing a function stops its container and deletes its data. A
   function that a connection names as its approval function cannot be removed.
 - **FN-13 Output.** The hub keeps the last 200 lines the container of a function printed
@@ -734,6 +738,21 @@ a function or an agent. What else is use of an agent is said in HA-8.
   which they were done, and there they can be done at once, paused and removed. The chat
   of a task stands among the other chats only until it was seen or somebody says something
   in it.
+- **HA-21 Triggers.** An agent can have triggers. A trigger is an address on the hub to
+  which a program sends JSON with `POST`, and which answers with JSON from the agent. The
+  admin makes it in the settings of the agent: a name, what the agent is to do with what
+  comes in, and two JSON Schemas (draft 7), one of what comes in and one of the answer,
+  which is an object. The hub refuses a request that does not fit the first with status
+  400 and says what is wrong, without waking the agent. Otherwise it wakes the agent and
+  puts the request to its interface with `POST /trigger`. Claude Code is made to keep to
+  the second schema, and the hub checks the answer again: the caller receives an answer
+  that fits, or an error with the reason, 502 when the agent did not manage it and 504
+  after ten minutes. What comes in is given to Claude as data and not as an order. An
+  address holds a key that cannot be guessed; whoever has it can call the trigger, so it
+  is handed out like a secret (AD-11). It stays the same until the trigger is removed.
+  Several calls are thought about at the same time, each in a chat of its own, which the
+  messenger shows in its search only. The settings show when a trigger was called last and
+  why that failed, and there it can be tried.
 
 ## 17. Journal
 

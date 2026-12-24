@@ -15,6 +15,7 @@ import { Field } from '@/components/fields.tsx';
 import { Loading, Note, Page, Section } from '@/components/page.tsx';
 import { Lifetime, Output, Variables } from '@/components/service-form.tsx';
 import { RunState } from '@/components/tag.tsx';
+import { Triggers } from '@/components/triggers.tsx';
 import { ContainerTerminal } from '@/components/terminal.tsx';
 
 // The endpoints of the hub, each to be given to the agent or not.
@@ -122,6 +123,8 @@ export function AgentSettingsPage() {
           <Link to="/manage/agents" className={buttonVariants({ variant: 'ghost' })}>Cancel</Link>
         </div>
       </form>
+
+      <div className="mt-11"><Triggers agentId={id} triggers={data.triggers} /></div>
 
       <Output text={data.output} testid="agent-output" />
     </Page>

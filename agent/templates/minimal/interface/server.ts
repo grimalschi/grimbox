@@ -9,6 +9,7 @@ import unicode from '@xterm/addon-unicode11';
 import headless from '@xterm/headless';
 import type { ServerWebSocket } from 'bun';
 import { clock, saying, schedule, useZone, watch } from './tasks';
+import { answerTrigger } from './triggers';
 
 // The hub gives the port to listen on, and a secret that its requests carry.
 const { PORT = '8080', GRIMBOX_SECRET, ...ENV } = process.env;
@@ -316,6 +317,11 @@ const server = Bun.serve<{ chat?: Chat }>({
     if (pathname === '/chats' && server.upgrade(req, { data: {} })) return;
     // The hub asks this before it puts the agent to sleep, and to show how many chats hold something new.
     if (pathname === '/ping') return Response.json({ status: [...running].some((chat) => chat.state === 'working') ? 'HealthyBusy' : 'Healthy', unread: unseen.size, schedule: schedule() });
+    // The hub passes on what a program asks.
+    if (pathname === '/trigger' && req.method === 'POST') {
+      server.timeout(req, 0);
+      return answerTrigger(req, undefined, () => {});
+    }
     // From a hook in a console, and from a page in which something went wrong.
     if (req.method === 'POST' && first === 'moved') {
       [...running].find((chat) => chat.key === rest[0])?.moved((await req.json()).session_id);

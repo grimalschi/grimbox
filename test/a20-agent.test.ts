@@ -232,6 +232,58 @@ test('A-20: who opens an agent that starts, or cannot start, is told so', async 
   assert.doesNotMatch(reason, /Output:|listening on/);
 });
 
+test('HA-21: a trigger puts a request to an agent, and what goes in and out is checked', async () => {
+  const id = await create('Judge');
+  const parts = {
+    name: 'Check', instruction: 'Judge it.',
+    input: { type: 'object', properties: { tool: { type: 'string' }, answer: {} }, required: ['tool'] },
+    output: { type: 'object', properties: { decision: { enum: ['approve', 'reject'] }, message: { type: 'string' } }, required: ['decision'], additionalProperties: false },
+  };
+  // A trigger that cannot work is not made.
+  const make = (more: object) => hub.op('trigger_create', { agent_id: id, ...parts, ...more });
+  await assert.rejects(make({ input: { type: 'nonsense' } }), /The input schema is not valid/);
+  await assert.rejects(make({ output: { type: 'string' } }), /has to describe an object/);
+  await assert.rejects(make({ instruction: ' ' }), /Say what the agent is to do/);
+  const { id: trigger } = await make({});
+  await assert.rejects(make({}), /Another trigger of this agent has this name/);
+  const { value } = await hub.op('secret_show', { kind: 'trigger_address', id: trigger });
+  assert.match(value, new RegExp(`^${hub.url}/trigger/${trigger}-[\\w-]{43}$`));
+  const known = async () => (await hub.op('agent_get', { id })).triggers;
+  assert.doesNotMatch(JSON.stringify(await known()), /key/, 'the address is not told by the way');
+
+  const call = async (body: string, address = value, method = 'POST') => { const res = await fetch(address, { method, ...(method === 'POST' && { body }) }); return [res.status, await res.json()]; };
+  // What does not fit does not even wake the agent.
+  await running(id);
+  await asleep(id);
+  assert.deepEqual(await call('{"tool": 5}'), [400, { error: "The input does not fit the schema of the trigger: 'tool' must be string." }]);
+  assert.deepEqual(await call('{}'), [400, { error: "The input does not fit the schema of the trigger: 'tool' is required." }]);
+  assert.equal((await call('not json'))[0], 400);
+  assert.equal((await call('', value, 'GET'))[0], 405);
+  for (const wrong of [`${value}x`, value.replace(/-.*/, '-made-up'), `${hub.url}/trigger/999-${'x'.repeat(43)}`]) assert.equal((await call('{"tool": "x"}', wrong))[0], 404);
+  assert.equal(await state(id), 'asleep');
+
+  assert.deepEqual(await call('{"tool": "x"}'), [200, { decision: 'approve', message: 'Check: Judge it.' }]);
+  assert.equal((await known())[0].error, null);
+  // An answer that does not fit does not reach the caller.
+  const [status, { error }] = await call('{"tool": "x", "answer": {"decision": "perhaps", "more": 1}}');
+  assert.equal(status, 502);
+  assert.match(error, /^The answer of the agent does not fit the schema of the trigger: .*'more' is not allowed.*"approve", "reject"/);
+  assert.equal((await known())[0].error, error);
+  assert.deepEqual(await call('{"tool": "x", "fail": "No idea."}'), [502, { error: 'No idea.' }]);
+
+  // A caller that goes away is not waited for.
+  await assert.rejects(fetch(value, { method: 'POST', body: '{"tool": "x", "wait": true}', signal: AbortSignal.timeout(500) }));
+  await waitFor('the agent to be told', async () => /whoever asked has gone/.test((await hub.op('agent_get', { id })).output));
+
+  // Another agent can do the same with tools, and a change keeps the address.
+  await hub.op('trigger_update', { id: trigger, instruction: 'Look twice.' });
+  assert.deepEqual(await hub.op('trigger_call', { id: trigger, input: { tool: 'x' } }), { output: { decision: 'approve', message: 'Check: Look twice.' } });
+  await assert.rejects(hub.op('trigger_call', { id: trigger, input: 1 }), /the input must be object/);
+  await hub.op('trigger_remove', { id: trigger });
+  assert.equal((await call('{"tool": "x"}'))[0], 404);
+  await hub.op('agent_remove', { id });
+});
+
 test('HA-19: the hub keeps the schedule of an agent and wakes it when something is due', async () => {
   const id = await create('Planner');
   const tell = async (schedule: unknown) => { await running(id); await fetch(`${await address(id)}schedule/${encodeURIComponent(JSON.stringify(schedule))}`); };

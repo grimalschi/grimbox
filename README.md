@@ -187,6 +187,17 @@ To let an agent use MCP servers, choose endpoints of the hub in its settings. It
 at once: there is no key to copy and nothing to sign in to. Rules, approvals and the journal work
 as for any other agent. The connectors of your Claude account are turned off in agents.
 
+A program can ask an agent something through a *trigger*, which you add in the settings of the agent:
+an address that takes JSON and answers with JSON from the agent, both checked against a JSON Schema.
+
+```sh
+curl -d '{"tool": "delete_user", "connection": "shop", "arguments": {"id": 42}}' https://grimbox.example.com/trigger/1-…
+{"decision": "reject", "message": "It deletes a customer, and nothing brings one back."}
+```
+
+An approval function can use this for a second opinion: what it answers in `message` stands beside the
+request for approval. An agent that only judges is best one of its own, without endpoints.
+
 To change the interface, ask the agent in a chat. It tries the change before it puts it in
 place, and the chat goes on meanwhile. The folder is a git repository, so a change can be taken
 back. If the interface breaks all the same, *Terminal* in the settings of the agent runs Claude
