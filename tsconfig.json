@@ -12,5 +12,5 @@
     "noUnusedLocals": true,
     "types": ["node"]
   },
-  "include": ["src", "test"]
+  "include": ["src", "test", "dev"]
 }

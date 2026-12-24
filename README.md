@@ -297,6 +297,41 @@ to the hub:
 GRIMBOX_DEV_HUB=http://localhost:8080 npx vite --config web/vite.config.ts
 ```
 
+## Working in several worktrees
+
+Every git worktree of this repository can run a hub of its own:
+
+```sh
+node dev/worktree.ts up        # starts it, or starts it anew with the present code, and prints its address
+node dev/worktree.ts remove    # stops it and deletes everything it has
+```
+
+At first it has a copy of what the hub of the main checkout has: the database, the sign-in to Claude, the
+agents with their chats and files, the functions, connections and mailboxes. From then on the two are
+independent. Some things stay with the main hub, so that the copy neither does its work twice nor signs
+it out: the schedules of the agents, the approvals that are waited for, and what renews the sign-ins to
+remote servers. For a fresh copy, remove the hub and start it again.
+
+`dev/.env` in the main checkout says how the main hub is started, in the variables [above](#running-it):
+
+```sh
+GRIMBOX_ADMIN_PASSWORD=choose-a-password
+GRIMBOX_PORT=8080
+GRIMBOX_PUBLIC_URL=http://localhost:8080
+GRIMBOX_DATA=data
+GRIMBOX_DOCKER_PREFIX=grimbox-
+```
+
+There `node dev/worktree.ts up` starts the main hub. The hub of a worktree has the same password and a
+port from 4801 to 4820, which takes the place of the one of the main hub in the public address. The tests
+of a worktree have ports and names of their own too, so they can run in several worktrees at once.
+
+These hubs can be looked at through a proxy that asks for a sign-in. For this `dev/front.ts` gives up what
+keeps the interface of an agent apart from the pages of the hub.
+
+[bb](https://getbb.app) runs both commands by itself when it makes and removes a worktree, by way of
+`.bb-env-setup.sh` and `.bb-env-teardown.sh`.
+
 ## Layout
 
 | Path | Content |
@@ -304,6 +339,7 @@ GRIMBOX_DEV_HUB=http://localhost:8080 npx vite --config web/vite.config.ts
 | `src/` | The hub; `src/operations/` holds the operations |
 | `agent/` | What an agent is given: once its Dockerfile, its folder and its home; at every start `system/`, and `mail.md` if it can read a mailbox |
 | `web/` | The web interface; `web/src/components/ui/` holds the shadcn/ui components |
+| `dev/` | The hub of a worktree: what starts it, and what stands before it |
 | `test/` | The acceptance tests; `test/fixtures/` holds the servers, the function and the agent they run |
 | `docs/` | The specification |
 

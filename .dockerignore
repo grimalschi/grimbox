@@ -5,3 +5,5 @@ data
 test
 docs
 web/dist
+.env*
+dev

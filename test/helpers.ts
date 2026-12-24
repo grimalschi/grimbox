@@ -11,7 +11,10 @@ export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 export const PASSWORD = 'test-password';
 
 // Files run one at a time, each from port 4580 on. Tests that run beside others are given another
-// range, another GRIMBOX_DOCKER_PREFIX, and a web interface that is built already.
+// range, another GRIMBOX_DOCKER_PREFIX, and a web interface that is built already. A worktree has a range
+// and a prefix of its own (dev/worktree.ts).
+const own = path.join(ROOT, '.env.test');
+if (fs.existsSync(own)) process.loadEnvFile(own);
 let nextPort = Number(process.env.GRIMBOX_TEST_PORT ?? 4580);
 export function port(): number {
   return nextPort++;
