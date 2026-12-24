@@ -13,3 +13,8 @@ const KEPT = 20_000;
 export function cut(text: string): string {
   return text.length <= KEPT ? text : `${text.slice(0, KEPT)}… (cut; ${text.length} characters in all)`;
 }
+
+// The same for what was printed, of which the end says most.
+export function cutBefore(text: string): string {
+  return text.length <= KEPT ? text : `(cut; ${text.length} characters in all) …${text.slice(-KEPT)}`;
+}

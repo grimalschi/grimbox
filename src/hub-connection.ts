@@ -12,7 +12,7 @@ const NAME = 'grimbox';
 // endpoint `admin` with this connection attached.
 export function prepareHubConnection(): void {
   tx(() => {
-    let own = get<{ id: number }>('SELECT id FROM connections WHERE server_id IS NULL');
+    let own = get<{ id: number }>('SELECT id FROM connections WHERE server_id IS NULL AND agent_id IS NULL');
     const newHub = !own;
     own ??= { id: run('INSERT INTO connections (name, server_id, created_at) VALUES (?, NULL, ?)', NAME, Date.now()).id };
     const known = new Map(all<{ id: number; name: string }>('SELECT id, name FROM tools WHERE connection_id = ?', own.id).map((t) => [t.name, t.id]));

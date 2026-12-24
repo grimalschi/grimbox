@@ -25,11 +25,13 @@ ENV HOME=/home/agent \
     NPM_CONFIG_PREFIX=/home/agent/.local \
     LANG=C.UTF-8 \
     DISABLE_AUTOUPDATER=1
-# The browser is one for all chats. Its sign-ins are kept, those too that would end with the browser.
+# The browser is one for all chats. Its sign-ins are kept, those too that would end with the browser. They
+# are in the files within five seconds, for the copies in which the tools for others work.
 ENV AGENT_BROWSER_EXECUTABLE_PATH=/usr/local/bin/browser \
     AGENT_BROWSER_HEADED=1 \
     AGENT_BROWSER_PROFILE=/home/agent/.config/browser \
     AGENT_BROWSER_SESSION=main \
-    AGENT_BROWSER_RESTORE=main
+    AGENT_BROWSER_RESTORE=main \
+    AGENT_BROWSER_AUTOSAVE_INTERVAL_MS=5000
 WORKDIR /workspace
 CMD ["sh", "interface/start.sh"]

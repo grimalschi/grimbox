@@ -12,7 +12,7 @@ import * as docker from './docker.ts';
 import { Sleeper, Sleepers, ensureImage, startContainer, stopContainer, type ContainerSpec, type ImageSource, type Running, type SleepState } from './containers.ts';
 import { Terminal } from './terminal.ts';
 import { run, getConnection, getServer, getSettings, type Server, type Connection } from './db.ts';
-import { refreshTools } from './tools.ts';
+import { refreshTools, toDefinition } from './tools.ts';
 import { oauthProvider } from './oauth-client.ts';
 import { mask } from './mask.ts';
 
@@ -255,7 +255,7 @@ class Runner {
         tools.push(...page.tools);
         cursor = page.nextCursor;
       } while (cursor);
-      refreshTools(this.id, tools);
+      refreshTools(this.id, tools.map(toDefinition));
       run('UPDATE connections SET error = NULL WHERE id = ?', this.id);
       return session;
     } catch (e: any) {

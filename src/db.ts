@@ -220,6 +220,22 @@ CREATE TABLE agent_mailboxes (
   mailbox_id INTEGER NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,
   PRIMARY KEY (agent_id, mailbox_id)
 );
+`, `
+-- An agent that has tools for others is a connection too (HA-24).
+ALTER TABLE connections ADD COLUMN agent_id INTEGER REFERENCES agents(id) ON DELETE CASCADE;
+CREATE UNIQUE INDEX connections_agent ON connections (agent_id);
+-- What a step of a session was and how it ended, for a caller that did not hear it (HA-28).
+CREATE TABLE agent_sessions (
+  id TEXT PRIMARY KEY,
+  tool_id INTEGER NOT NULL REFERENCES tools(id) ON DELETE CASCADE,
+  owner TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  asked TEXT NOT NULL,
+  answer TEXT,
+  ended_at INTEGER
+);
+-- What whoever did a call for an agent did and printed.
+ALTER TABLE journal ADD COLUMN work TEXT;
 `];
 
 // How many steps the data has seen is kept in the file itself.
@@ -337,7 +353,8 @@ export type OAuthState = {
 export type Connection = {
   id: number;
   name: string;
-  server_id: number | null;   // null: the hub itself (AD-9)
+  server_id: number | null;
+  agent_id: number | null;    // with neither a server nor an agent it is the hub itself (AD-9)
   vals: Record<string, string>;
   error: string | null;
   oauth: OAuthState;
@@ -406,6 +423,8 @@ export type ToolDef = {
   inputSchema: any;
   outputSchema?: any;
   annotations?: any;
+  // What else a hosted agent declares of its tool (HA-25). Callers are not told.
+  agent?: { run?: string; state: 'none' | 'read' | 'write'; approval: boolean; session: boolean };
 };
 
 export type Tool = {

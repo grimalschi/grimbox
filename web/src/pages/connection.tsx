@@ -1,7 +1,7 @@
 // The page of one connection: what it is, its tools with their rules, and its values.
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { Cable, ChevronRight, CopyPlus, Ellipsis, Folder, Pencil, RotateCw, Server, ShieldCheck, SquareTerminal, Trash2, Waypoints } from 'lucide-react';
+import { Bot, Cable, ChevronRight, CopyPlus, Ellipsis, Folder, Pencil, RotateCw, Server, ShieldCheck, SquareTerminal, Trash2, Waypoints } from 'lucide-react';
 import { run, useOp } from '@/lib/api.ts';
 import { periodText } from '@/lib/format.ts';
 import { cn } from '@/lib/utils.ts';
@@ -28,10 +28,29 @@ export function ToolState({ t }: { t: any }) {
   return null;
 }
 
+// What a tool of a hosted agent has of the agent (HA-26). The words of its file would be mistaken here:
+// a tool that only reads the agent can still move money.
+export const STATE: Record<string, string> = {
+  none: 'It works in a container of its own that has nothing of the agent but its folder tools. Nothing stays.',
+  read: 'It works in a copy of the agent, with its files, memory and sign-ins. The copy is thrown away afterwards.',
+  write: 'It works in the agent itself, one call after the other. What it changes there stays.',
+};
+export function AgentToolTags({ t }: { t: any }) {
+  const { agent } = t.pending ?? t.definition;
+  if (!agent) return null;
+  return (
+    <>
+      {agent.session && <Tag color="blue" title="Every answer of the agent says which steps are possible next.">Session</Tag>}
+      {agent.state === 'none' && <Tag title={STATE.none}>Without the agent</Tag>}
+      {agent.state === 'write' && <Tag color="orange" title={STATE.write}>Changes the agent</Tag>}
+    </>
+  );
+}
+
 export function RuleTags({ t }: { t: any }) {
   return (
     <>
-      {t.approval && <Tag color="orange">Approval</Tag>}
+      {(t.approval || t.definition.agent?.approval) && <Tag color="orange">Approval</Tag>}
       {t.rate_count && <Tag>{t.rate_count} per {periodText(t.rate_period_s)}</Tag>}
       {t.rule_schema && <Tag color="purple">Schema</Tag>}
       {t.rule_code && <Tag color="purple">Code</Tag>}
@@ -75,6 +94,7 @@ function Tools({ c, open }: { c: any; open: (name: string) => void }) {
                 <td className="max-w-0 py-2.5 pr-3 align-middle">
                   <div className="flex items-center gap-2">
                     <span className="truncate font-mono text-[13px] font-medium">{t.name}</span>
+                    <AgentToolTags t={t} />
                     <ToolState t={t} />
                     <RuleTags t={t} />
                   </div>
@@ -239,7 +259,7 @@ export function ConnectionPage() {
       crumbs={crumbs}
       title={c.name}
       badge={<RunState state={c.state} error={c.error} signinNeeded={c.signin_needed} />}
-      actions={server && (
+      actions={c.agent ? <Button size="sm" variant="ghost" onClick={() => setNaming('rename')}><Pencil />Rename</Button> : server && (
         <>
           <Button size="sm" variant="ghost" onClick={restart} disabled={busy}><RotateCw className={cn(busy && 'animate-spin')} />{busy ? 'Starting…' : 'Restart and read tools'}</Button>
           <DropdownMenu>
@@ -264,8 +284,13 @@ export function ConnectionPage() {
       )}
 
       <Properties>
-        <Property icon={Server} label="Server">
-          {server ? (
+        <Property icon={c.agent ? Bot : Server} label={c.agent ? 'Agent' : 'Server'}>
+          {c.agent ? (
+            <>
+              <Link to={`/manage/agents/${c.agent.id}`} className="underline decoration-border underline-offset-4 hover:decoration-foreground/40">{c.agent.name}</Link>
+              <span className="text-muted-foreground">It declares its tools itself, in its folder <code>tools</code>.</span>
+            </>
+          ) : server ? (
             <>
               <Link to={`/servers/${server.id}`} className="underline decoration-border underline-offset-4 hover:decoration-foreground/40">{server.name}</Link>
               <KindTag kind={server.kind} />
@@ -297,7 +322,7 @@ export function ConnectionPage() {
           </span>
         </Property>
         {c.data_folder && <Property icon={Folder} label="Data folder"><Copyable text={c.data_folder} /></Property>}
-        {!server && <Property icon={Cable} label="Tools"><span className="text-muted-foreground">One per operation; they need no confirmation.</span></Property>}
+        {!server && !c.agent && <Property icon={Cable} label="Tools"><span className="text-muted-foreground">One per operation; they need no confirmation.</span></Property>}
       </Properties>
 
       {c.oauth && (c.oauth.needed || c.oauth.signed_in || c.oauth.client_id || c.error) && <RemoteSignIn c={c} />}

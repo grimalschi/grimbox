@@ -17,6 +17,10 @@ export type ApprovalRequest = {
   connection: string;
   tool: string;
   arguments: Record<string, unknown>;
+  // Of a step of a session (HA-28): the step, those before it, and what came of the last one.
+  step?: string;
+  before?: { step: string; arguments: object }[];
+  said?: unknown;
 };
 
 // How long a function may go on with a request that has ended before it is told of the end. It may

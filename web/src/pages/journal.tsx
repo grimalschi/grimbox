@@ -2,8 +2,8 @@
 import { useEffect, useState } from 'react';
 import { keepPreviousData, useInfiniteQuery } from '@tanstack/react-query';
 import { Clock, KeyRound, Search, ShieldCheck, Waypoints, Wrench } from 'lucide-react';
-import { op, useOp } from '@/lib/api.ts';
-import { duration, when } from '@/lib/format.ts';
+import { op, run, useOp } from '@/lib/api.ts';
+import { duration, plural, when } from '@/lib/format.ts';
 import { Button } from '@/components/ui/button.tsx';
 import { Input } from '@/components/ui/input.tsx';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet.tsx';
@@ -32,8 +32,21 @@ function Approval({ e }: { e: any }) {
   return <Tag color={APPROVAL[e.approval] ?? 'gray'}>{capital(e.approval)}</Tag>;
 }
 
+// What a hosted agent did and printed while it was called.
+function Work({ text }: { text: string | null }) {
+  if (!text) return null;
+  return (
+    <details className="mt-1.5" data-testid="work">
+      <summary className="cursor-pointer text-xs text-muted-foreground select-none hover:text-foreground">What it did</summary>
+      <pre className="mt-1.5 max-h-96 overflow-auto rounded-lg bg-muted p-3 text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</pre>
+    </details>
+  );
+}
+
 function Detail({ id }: { id: number }) {
-  const { data: d, error } = useOp<any>('journal_get', { id });
+  const [isOpen, setIsOpen] = useState(true);
+  const { data: d, error } = useOp<any>('journal_get', { id }, { every: isOpen ? 2000 : undefined });
+  useEffect(() => { if (d) setIsOpen(d.is_open); }, [d]);
   if (error) return <Note kind="bad">{error.message}</Note>;
   if (!d) return <Loading />;
   return (
@@ -44,9 +57,10 @@ function Detail({ id }: { id: number }) {
           <Outcome e={d} />
         </div>
         <SheetDescription className="mt-1 text-[13px]">{new Date(d.at).toLocaleString()}{d.duration_ms !== null && ` · took ${duration(d.duration_ms)}`}</SheetDescription>
+        {d.is_open && <Button size="sm" variant="outline" className="mt-3" onClick={() => run('session_end', { id }, 'Session ended')}>End the session</Button>}
       </div>
       <Properties>
-        <Property icon={Waypoints} label="Endpoint"><Tag mono>{d.endpoint}</Tag></Property>
+        {d.endpoint && <Property icon={Waypoints} label="Endpoint"><Tag mono>{d.endpoint}</Tag></Property>}
         <Property icon={KeyRound} label="Key">{d.key_label}</Property>
         {d.connection && <Property icon={Wrench} label="Connection">{d.connection}</Property>}
         {d.approval && <Property icon={ShieldCheck} label="Approval"><Approval e={d} /></Property>}
@@ -55,22 +69,24 @@ function Detail({ id }: { id: number }) {
       <div>
         <h3 className="mb-2 text-[13px] font-semibold">{d.code ? 'Code' : 'Arguments'}</h3>
         <pre className="max-h-96 overflow-auto rounded-lg bg-muted p-3 text-[12.5px] leading-relaxed whitespace-pre-wrap">{d.code ?? JSON.stringify(d.arguments, null, 2)}</pre>
+        <Work text={d.work} />
       </div>
       {d.children.length > 0 && (
         <div>
-          <h3 className="mb-2 text-[13px] font-semibold">Tool calls made by the code</h3>
+          <h3 className="mb-2 text-[13px] font-semibold">{d.code ? 'Tool calls made by the code' : 'Steps'}</h3>
           <div className="divide-y rounded-lg border">
             {d.children.map((c: any) => (
               <div key={c.id} className="px-3 py-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-[13px] font-medium">{c.tool}</span>
-                  <span className="text-xs text-muted-foreground">{c.connection}</span>
+                  {d.code && <span className="text-xs text-muted-foreground">{c.connection}</span>}
                   <Outcome e={c} />
                   {c.approval && <Approval e={c} />}
                   <span className="ml-auto text-xs text-muted-foreground tabular-nums">{duration(c.duration_ms)}</span>
                 </div>
                 <div className="mt-1 truncate font-mono text-xs text-muted-foreground" title={JSON.stringify(c.arguments)}>{JSON.stringify(c.arguments)}</div>
                 {c.reason && <div className="mt-1 text-xs text-muted-foreground">{c.reason}</div>}
+                <Work text={c.work} />
               </div>
             ))}
           </div>
@@ -135,11 +151,11 @@ export function JournalPage() {
               {rows.map((e) => (
                 <tr key={e.id} className={`${table.row} cursor-pointer`} onClick={() => setOpen(e.id)} data-testid="journal-row">
                   <td className={`${table.cell} whitespace-nowrap text-muted-foreground tabular-nums`}>{when(e.at)}</td>
-                  <td className={table.cell}><Tag mono>{e.endpoint}</Tag></td>
+                  <td className={table.cell}>{e.endpoint ? <Tag mono>{e.endpoint}</Tag> : <span className="text-faint">—</span>}</td>
                   <td className={`${table.cell} whitespace-nowrap`}>{e.key_label}</td>
                   <td className={table.cell}>
                     <span className="font-mono text-[13px] font-medium">{e.tool}</span>
-                    <div className="text-xs text-muted-foreground">{e.code ? `${e.calls} tool call${e.calls === 1 ? '' : 's'}` : e.connection}</div>
+                    <div className="text-xs text-muted-foreground">{e.code ? `${e.calls} tool call${e.calls === 1 ? '' : 's'}` : e.calls ? `${e.connection}, ${plural(e.calls, 'step')}` : e.connection}</div>
                   </td>
                   <td className={`${table.cell} max-w-[280px]`}><div className="truncate font-mono text-xs text-muted-foreground">{e.code ? e.code.split('\n')[0] : JSON.stringify(e.arguments)}</div></td>
                   <td className={table.cell}><Approval e={e} /></td>

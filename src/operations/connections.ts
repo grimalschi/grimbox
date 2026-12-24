@@ -1,9 +1,11 @@
 // Operations on connections and on their tools (sections 6, 7, 8 and 14).
 import { auth as oauthFlow } from '@modelcontextprotocol/sdk/client/auth.js';
-import { all, get, run, tx, getServer, getConnection, getFunction, isAvailable, type Connection, type Server, type Tool } from '../db.ts';
+import { all, get, run, tx, getAgent, getServer, getConnection, getFunction, isAvailable, type Connection, type Server, type Tool } from '../db.ts';
+import { agentRunners } from '../agents.ts';
+import { refreshAgentTools } from '../agent-tools.ts';
 import { runners, connectionData, fieldValues, substitute } from '../runtime.ts';
 import { dataFolder } from '../containers.ts';
-import { toolsOf, confirmTools, enableTools, reviewMark } from '../tools.ts';
+import { toolsOf, toReview, needsApproval, confirmTools, enableTools, reviewMark } from '../tools.ts';
 import { oauthProvider, setManualClient, redirectUrl } from '../oauth-client.ts';
 import { validatorOf } from '../schema.ts';
 import { serverSource } from './servers.ts';
@@ -24,24 +26,27 @@ export function existingConnection(connectionId: number): Connection {
   return c;
 }
 
-// Operations that need a server behind the connection refuse the hub's own connection (AD-9).
+// Operations that need a server behind the connection refuse the hub's own connection (AD-9) and
+// those of hosted agents (HA-24).
 function withServer(c: Connection): Server {
+  if (c.agent_id !== null) throw conflict(`The connection ${c.name} is a hosted agent: what belongs to a server is with the agent.`);
   if (c.server_id === null) throw conflict(`The connection ${c.name} is the hub itself: it has no server, no values and no data.`);
   return getServer(c.server_id)!;
 }
 
-const toReview = (t: Tool) => !t.missing && (!t.confirmed || !!t.pending);
-const hasRules = (t: Tool) => !!(t.rule_schema || t.rule_code || t.rate_count || t.approval);
+const hasRules = (t: Tool) => !!(t.rule_schema || t.rule_code || t.rate_count || needsApproval(t));
 
 function summary(c: Connection): Record<string, unknown> {
   const server = c.server_id === null ? null : getServer(c.server_id)!;
+  const agent = c.agent_id === null ? null : getAgent(c.agent_id)!;
   const tools = toolsOf(c.id);
   return {
     id: c.id,
     name: c.name,
-    // The hub's own connection has no server: its tools are the operations.
+    // The hub's own connection has neither a server nor an agent: its tools are the operations.
     server: server && { id: server.id, name: server.name, kind: server.kind, source: serverSource(server), signin: server.signin.length > 0 },
-    state: server ? runners.state(c.id) : 'running',
+    agent: agent && { id: agent.id, name: agent.name },
+    state: server ? runners.state(c.id) : agent ? agentRunners.state(agent.id) : 'running',
     error: c.error,
     signin_needed: !!c.oauth.needed,
     approval_function_id: c.approval_function_id,
@@ -55,6 +60,8 @@ function summary(c: Connection): Record<string, unknown> {
 
 function detail(c: Connection): Record<string, unknown> {
   const server = c.server_id === null ? null : getServer(c.server_id)!;
+  // The tools of an agent are what its files say now (HA-24).
+  if (c.agent_id !== null) refreshAgentTools(c.agent_id);
   const secret = new Set((server?.fields ?? []).filter((f) => f.secret).map((f) => f.name));
   return {
     ...summary(c),
@@ -98,7 +105,7 @@ const tryStart = (connectionId: number) => runners.of(connectionId).start().catc
 
 operation({
   name: 'connection_list',
-  description: 'Lists the connections: each is a server plus the values, data, enabled tools and rules of one use of it. The connection grimbox is the hub itself.',
+  description: 'Lists the connections: each is a server plus the values, data, enabled tools and rules of one use of it, or a hosted agent that has tools for others. The connection grimbox is the hub itself.',
   input: {},
   run: () => all<{ id: number }>('SELECT id FROM connections ORDER BY name COLLATE NOCASE').map((r) => summary(getConnection(r.id)!)),
 });
@@ -168,12 +175,12 @@ operation({
     if (approver !== null && !getFunction(approver)) throw invalid('There is no such function.');
     let name = c.name;
     let vals = c.vals;
-    if (b.name !== undefined || b.values !== undefined) {
-      const server = withServer(c);
-      if (b.name !== undefined) name = checkConnectionName(b.name.trim());
+    if (b.name !== undefined && b.name.trim() !== c.name) {
+      if (c.agent_id === null) withServer(c);
+      name = checkConnectionName(b.name.trim());
       if (get('SELECT 1 FROM connections WHERE name = ? AND id != ?', name, c.id)) throw conflict('Another connection has this name.');
-      vals = mergeValues(server, c.vals, b.values);
     }
+    if (b.values !== undefined) vals = mergeValues(withServer(c), c.vals, b.values);
     run('UPDATE connections SET name = ?, vals = ?, approval_function_id = ? WHERE id = ?', name, JSON.stringify(vals), approver, c.id);
     if (JSON.stringify(vals) !== JSON.stringify(c.vals)) await runners.of(c.id).stop();
   },

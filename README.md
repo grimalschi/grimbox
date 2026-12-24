@@ -243,6 +243,28 @@ A program that has to be installed as root is added to the Dockerfile in the set
 agent. A container of your own works too: name its image there after `FROM`. It has to serve an
 interface over HTTP on the port given in `PORT`.
 
+### Agents that work for other agents
+
+An agent can have tools that other agents call. Ask it in a chat for one, for example “make a tool
+that tells what was paid for an order”. It writes a file into its folder `tools`, and from then on the
+agent is a connection too, as a server is: there you look at the tool, try it and turn it on. *Tools
+for others* in the settings of the agent leads there. Attach the connection to an endpoint, and
+whoever has that endpoint has the tool, another agent of the hub or Claude on your computer.
+
+A tool can also be a *session*, which goes step by step: each answer of the agent says what can be done
+next, and the hub lets nothing else through. So an agent that reads messages of strangers can have a
+refund made by one that is signed in to the bank, and yet do no more there than the second one offers
+at the moment. Steps that the agent marks, or all of them, wait for your approval, which shows what was
+done before.
+
+By default a tool works in a copy of the agent that is thrown away afterwards: it knows what the agent
+knows, and nothing that a caller says can stay behind. The agent can also let it work in a container
+with nothing of its own, or in itself, so that everything stays. The list of its tools shows which it
+is.
+
+What Claude does behind a tool can still be influenced by what it reads there, such as a page of the
+bank. Let a program do what moves money, or require approval for every step.
+
 ## Tests
 
 ```sh

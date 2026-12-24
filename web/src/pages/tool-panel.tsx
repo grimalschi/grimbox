@@ -1,6 +1,6 @@
 // The panel of one tool: its definition as the admin reviews it, and the rules on it.
 import { useState, type FormEvent } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, Play } from 'lucide-react';
 import { run } from '@/lib/api.ts';
 import { periodText } from '@/lib/format.ts';
 import { Button } from '@/components/ui/button.tsx';
@@ -12,7 +12,8 @@ import { CodeEditor } from '@/components/code-editor.tsx';
 import { Choice } from '@/components/fields.tsx';
 import { Note } from '@/components/page.tsx';
 import { Tag } from '@/components/tag.tsx';
-import { ToolState } from '@/pages/connection.tsx';
+import { TryTool } from '@/components/try-tool.tsx';
+import { AgentToolTags, STATE, ToolState } from '@/pages/connection.tsx';
 
 function describe(p: any): string {
   if (!p || typeof p !== 'object') return '';
@@ -61,7 +62,7 @@ function Parameters({ t }: { t: any }) {
   );
 }
 
-const PARTS: Record<string, string> = { title: 'Title', description: 'Description', inputSchema: 'Input schema', outputSchema: 'Output schema', annotations: 'Annotations' };
+const PARTS: Record<string, string> = { title: 'Title', description: 'Description', inputSchema: 'Input schema', outputSchema: 'Output schema', annotations: 'Annotations', agent: 'How it works' };
 const shown = (v: unknown) => (v === undefined ? '(none)' : typeof v === 'string' ? v : JSON.stringify(v, null, 2));
 
 // The parts of a definition that differ, the confirmed one beside the reported one.
@@ -94,6 +95,8 @@ function Rules({ c, t }: { c: any; t: any }) {
   const [count, setCount] = useState<string>(t.rate_count === null ? '' : String(t.rate_count));
   const [period, setPeriod] = useState<number>(t.rate_period_s || 3600);
   const [approval, setApproval] = useState<boolean>(t.approval);
+  const isSession = !!t.definition.agent?.session;
+  const isDemanded = !!t.definition.agent?.approval;
   const periods = PERIODS.some(([s]) => s === period) ? PERIODS : [...PERIODS, [period, `per ${periodText(period)}`] as [number, string]];
   const save = async (e: FormEvent) => {
     e.preventDefault();
@@ -110,7 +113,7 @@ function Rules({ c, t }: { c: any; t: any }) {
     <form onSubmit={save} data-testid="rules-form" className="flex flex-col gap-6">
       <div>
         <Heading>Restriction by schema</Heading>
-        <Hint>A narrowed JSON Schema for the arguments. Agents see it instead of the original. A top-level property with <code className={inline}>const</code> is a fixed value: agents do not see it, and the hub adds it to every call.</Hint>
+        <Hint>{isSession ? 'A narrowed JSON Schema for what the first step, start, takes.' : 'A narrowed JSON Schema for the arguments.'} Agents see it instead of the original. A top-level property with <code className={inline}>const</code> is a fixed value: agents do not see it, and the hub adds it to every call.</Hint>
         <CodeEditor name="rule-schema" language="json" className="mt-2" value={schema} onChange={setSchema} placeholder="No restriction" />
         <div className="mt-2 flex gap-1.5">
           <Button type="button" size="xs" variant="outline" onClick={() => setSchema(JSON.stringify(t.definition.inputSchema, null, 2))}>Start from the original schema</Button>
@@ -119,9 +122,9 @@ function Rules({ c, t }: { c: any; t: any }) {
       </div>
       <div>
         <Heading>Restriction by code</Heading>
-        <Hint>Python that sees <code className={inline}>tool</code> and <code className={inline}>arguments</code>, fixed values included. To refuse a call, <code className={inline}>return</code> a text: the agent receives it. Returning nothing allows the call. Errors and limits (2 s, 32 MB) refuse.</Hint>
+        <Hint>Python that sees <code className={inline}>tool</code>{isSession && <>, <code className={inline}>step</code></>} and <code className={inline}>arguments</code>{isSession ? ' of every step' : ', fixed values included'}. To refuse a call, <code className={inline}>return</code> a text: the agent receives it. Returning nothing allows the call. Errors and limits (2 s, 32 MB) refuse.</Hint>
         <CodeEditor name="rule-code" language="python" className="mt-2" value={code} onChange={setCode}
-          placeholder={'if "@all" in arguments.get("text", ""):\n    return "@all is not allowed."'} />
+          placeholder={isSession ? 'if step == "refund" and arguments["amount"] > 1000:\n    return "Not more than 1000."' : 'if "@all" in arguments.get("text", ""):\n    return "@all is not allowed."'} />
       </div>
       <div>
         <Heading>Rate limit</Heading>
@@ -134,9 +137,11 @@ function Rules({ c, t }: { c: any; t: any }) {
       <div>
         <Heading>Approval</Heading>
         <label className="mt-2 flex items-center gap-2.5">
-          <Switch name="approval" checked={approval} onCheckedChange={setApproval} />
-          <span>Required for every call</span>
+          <Switch name="approval" checked={approval || isDemanded} disabled={isDemanded} onCheckedChange={setApproval} />
+          <span>Required for every {isSession ? 'step' : 'call'}</span>
         </label>
+        {isDemanded && <Hint>The agent demands it in the file of the tool.</Hint>}
+        {isSession && !approval && !isDemanded && <Hint>Until then you are asked only about the steps that the agent marks.</Hint>}
         <Hint>Who is asked is set for the whole connection, on its page.</Hint>
       </div>
       <div className="sticky bottom-0 -mx-6 -mb-6 flex justify-end border-t bg-popover/95 px-6 py-3 backdrop-blur-sm">
@@ -149,6 +154,8 @@ function Rules({ c, t }: { c: any; t: any }) {
 export function ToolPanel({ c, name, onClose }: { c: any; name: string | null; onClose: () => void }) {
   const t = c.tools.find((x: any) => x.name === name);
   const one = { connection_id: c.id, names: [name] };
+  const [trying, setTrying] = useState(false);
+  const isAgents = !!c.agent;
   const confirm = () => run('tool_confirm', { ...one, review: c.review }, `${name} confirmed`);
   return (
     <Sheet open={!!t} onOpenChange={(open) => { if (!open) onClose(); }}>
@@ -158,6 +165,7 @@ export function ToolPanel({ c, name, onClose }: { c: any; name: string | null; o
             <div>
               <div className="flex flex-wrap items-center gap-2 pr-10">
                 <SheetTitle className="font-mono text-lg font-semibold">{t.name}</SheetTitle>
+                {isAgents && <AgentToolTags t={t} />}
                 <ToolState t={t} />
                 {t.available && <Tag color="green">Available to agents</Tag>}
               </div>
@@ -165,6 +173,9 @@ export function ToolPanel({ c, name, onClose }: { c: any; name: string | null; o
                 {t.definition.title && <b className="font-semibold">{t.definition.title}. </b>}
                 {t.definition.description || <span className="text-muted-foreground">No description.</span>}
               </SheetDescription>
+              {isAgents && <p className="mt-1.5 text-[13px] text-muted-foreground">{STATE[(t.pending ?? t.definition).agent.state]}</p>}
+              {isAgents && !t.missing && <Button size="sm" variant="outline" className="mt-4" onClick={() => setTrying(true)}><Play />Try it</Button>}
+              {trying && <TryTool agent={c.agent} connection={c.name} tool={t} onClose={() => setTrying(false)} />}
               {t.confirmed && !t.missing && (
                 <label className="mt-4 flex items-center gap-2.5">
                   <Switch checked={t.enabled} onCheckedChange={(on) => run(on ? 'tool_enable' : 'tool_disable', one, on ? `${t.name} enabled` : `${t.name} disabled`)} />
@@ -173,14 +184,14 @@ export function ToolPanel({ c, name, onClose }: { c: any; name: string | null; o
               )}
             </div>
 
-            {t.missing && <Note kind="warn">The server no longer reports this tool. It cannot be called.</Note>}
+            {t.missing && <Note kind="warn">{isAgents ? 'The agent no longer declares this tool, or its file is not understood; then the settings of the agent say why.' : 'The server no longer reports this tool.'} It cannot be called.</Note>}
             {!t.confirmed && !t.missing && (
               <Note kind="info" action={<Button size="sm" onClick={confirm}>Confirm definition</Button>}>
-                The server reported this tool for the first time. Review its definition and confirm it; then enable it.
+                {isAgents ? 'The agent has made this tool.' : 'The server reported this tool for the first time.'} Review its definition and confirm it; then enable it.
               </Note>
             )}
             {t.pending && (
-              <Note kind="warn" title="The server now reports a different definition." action={<Button size="sm" onClick={confirm}>Confirm new definition</Button>}>
+              <Note kind="warn" title={isAgents ? 'The agent has changed how it declares this tool.' : 'The server now reports a different definition.'} action={<Button size="sm" onClick={confirm}>Confirm new definition</Button>}>
                 Agents cannot use this tool until you confirm the new one. Until then the confirmed one is kept.
                 <Difference before={t.definition} after={t.pending} />
               </Note>
@@ -193,7 +204,7 @@ export function ToolPanel({ c, name, onClose }: { c: any; name: string | null; o
             )}
 
             <div>
-              <Heading>Parameters</Heading>
+              <Heading>{t.definition.agent?.session ? 'What start takes' : 'Parameters'}</Heading>
               <Parameters t={t} />
               <Collapsible className="mt-2">
                 <CollapsibleTrigger className="group flex items-center gap-1 text-[12.5px] text-muted-foreground hover:text-foreground">

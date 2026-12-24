@@ -15,7 +15,7 @@ export function ConnectionsPage() {
     <Page
       crumbs={[{ label: 'Connections' }]}
       title="Connections"
-      description="A connection is a server plus everything of one use of it: values and secrets, its own data, which tools are enabled and the rules on them. Connections are attached to endpoints."
+      description="A connection is a server plus everything of one use of it: values and secrets, its own data, which tools are enabled and the rules on them. An agent that has tools for others is one too. Connections are attached to endpoints."
       actions={create}
     >
       {error && <Note kind="bad">{error.message}</Note>}
@@ -46,6 +46,8 @@ export function ConnectionsPage() {
                       <div className="flex items-center gap-1.5">{c.server.name}<KindTag kind={c.server.kind} /></div>
                       <div className="mt-0.5 max-w-[240px] truncate font-mono text-xs text-muted-foreground">{c.server.source}</div>
                     </>
+                  ) : c.agent ? (
+                    <div className="flex items-center gap-1.5">{c.agent.name}<KindTag kind="agent" /></div>
                   ) : (
                     <>
                       <KindTag kind="hub" />

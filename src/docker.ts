@@ -187,19 +187,20 @@ export async function connectNetwork(network: string, container: string): Promis
   await call('POST', `/networks/${encodeURIComponent(network)}/connect`, { Container: container });
 }
 
-export async function listContainers(label: string): Promise<{ Id: string; Names: string[] }[]> {
+export async function listContainers(label: string): Promise<{ Id: string; Names: string[]; State: string }[]> {
   const filters = encodeURIComponent(JSON.stringify({ label: [label] }));
   return call('GET', `/containers/json?all=1&filters=${filters}`);
 }
 
-// Attaches to a created container's output, and to its input when asked. Returns the raw two-way stream.
-export function attachContainer(id: string, stdin: boolean): Promise<Duplex> {
+// A request after which the connection is a raw two-way stream.
+function openStream(path: string, json?: unknown): Promise<Duplex> {
   return new Promise((resolve, reject) => {
+    const body = json === undefined ? '' : JSON.stringify(json);
     const req = http.request({
       socketPath: SOCKET,
       method: 'POST',
-      path: `${API}/containers/${id}/attach?stream=1&stdin=${stdin ? 1 : 0}&stdout=1&stderr=1`,
-      headers: { Connection: 'Upgrade', Upgrade: 'tcp' },
+      path: API + path,
+      headers: { Connection: 'Upgrade', Upgrade: 'tcp', ...(body && { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) }) },
     });
     req.on('upgrade', (_res, socket, head) => {
       if (head.length) socket.unshift(head);
@@ -207,8 +208,32 @@ export function attachContainer(id: string, stdin: boolean): Promise<Duplex> {
     });
     req.on('response', (res) => reject(new DockerError(res.statusCode ?? 500, 'Docker refused to attach to the container')));
     req.on('error', reject);
-    req.end();
+    req.end(body);
   });
+}
+
+// Attaches to a created container's output, and to its input when asked.
+export function attachContainer(id: string, stdin: boolean): Promise<Duplex> {
+  return openStream(`/containers/${id}/attach?stream=1&stdin=${stdin ? 1 : 0}&stdout=1&stderr=1`);
+}
+
+// Starts one more program in a running container and attaches to its output and its input.
+export async function execInContainer(id: string, command: string[], opts: { env?: string[]; workdir?: string } = {}): Promise<Duplex> {
+  const { Id } = await call('POST', `/containers/${id}/exec`, { AttachStdin: true, AttachStdout: true, AttachStderr: true, Cmd: command, Env: opts.env, WorkingDir: opts.workdir });
+  return openStream(`/exec/${Id}/start`, { Detach: false, Tty: false });
+}
+
+// Holds everything in a container still, and lets it go on.
+export async function pauseContainer(id: string): Promise<void> {
+  await call('POST', `/containers/${id}/pause`);
+}
+export async function unpauseContainer(id: string): Promise<void> {
+  await call('POST', `/containers/${id}/unpause`);
+}
+
+// Waits until a container has ended and returns its exit code.
+export async function waitContainer(id: string): Promise<number> {
+  return (await call('POST', `/containers/${id}/wait`, undefined, SLOW_MS)).StatusCode;
 }
 
 // Splits Docker's multiplexed stream (containers without a TTY) into stdout and stderr.

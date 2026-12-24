@@ -29,17 +29,24 @@ export function toolsOf(connectionId: number): Tool[] {
   return all('SELECT * FROM tools WHERE connection_id = ? ORDER BY name', connectionId).map(parseTool);
 }
 
+// Whether calls of a tool need approval: the admin has set it, or the agent that has the tool (HA-25).
+export const needsApproval = (t: Tool) => t.approval || !!t.definition.agent?.approval;
+
+// Whether the admin has to look at a tool: it is new or has changed.
+export const toReview = (t: Tool) => !t.missing && (!t.confirmed || !!t.pending);
+
 // Applies what a server reported at start (TL-1, TL-4, TL-5, TL-6).
-export function refreshTools(connectionId: number, reported: any[]): void {
+export function refreshTools(connectionId: number, reported: ToolDef[]): void {
   const existing = new Map(toolsOf(connectionId).map((t) => [t.name, t]));
   const seen = new Set<string>();
   tx(() => {
-    for (const r of reported) {
-      const def = toDefinition(r);
+    for (const def of reported) {
       seen.add(def.name);
       const t = existing.get(def.name);
       if (!t) {
         run('INSERT INTO tools (connection_id, name, definition) VALUES (?, ?, ?)', connectionId, def.name, JSON.stringify(def));
+      } else if (sameDefinition(t.definition, def) && !t.pending && !t.missing) {
+        // Nothing is new.
       } else if (!t.confirmed) {
         // Never reviewed: nothing to keep, simply take the latest definition.
         run('UPDATE tools SET definition = ?, pending = NULL, missing = 0 WHERE id = ?', JSON.stringify(def), t.id);
@@ -50,7 +57,10 @@ export function refreshTools(connectionId: number, reported: any[]): void {
       }
     }
     for (const t of existing.values()) {
-      if (!seen.has(t.name) && !t.missing) run('UPDATE tools SET missing = 1 WHERE id = ?', t.id);
+      if (seen.has(t.name) || t.missing) continue;
+      // What an agent took back before the admin accepted it leaves nothing behind.
+      if (t.definition.agent && !t.confirmed) run('DELETE FROM tools WHERE id = ?', t.id);
+      else run('UPDATE tools SET missing = 1 WHERE id = ?', t.id);
     }
   });
 }

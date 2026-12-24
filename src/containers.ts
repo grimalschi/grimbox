@@ -15,7 +15,7 @@ const LABEL = 'grimbox.hub';
 // ---------- where the hub itself runs (DEP-2, DEP-4) ----------
 
 // Set when the hub runs in a container: where its data is for the Docker daemon, and its network.
-let place: { volume?: { name: string; base: string }; hostDir?: string; network?: string } = {};
+let place: { volume?: { name: string; base: string }; hostDir?: string; onHost?: string; network?: string } = {};
 
 // Docker's default network. A container under gVisor has to be on it: on any other network Docker
 // answers what a container asks about names in a way that needs the kernel gVisor replaces.
@@ -37,6 +37,7 @@ export async function locateHub(): Promise<void> {
   if (!mount) throw new Error(`The data folder ${config.dataDir} must be a Docker volume or a folder of the host mounted into the hub's container.`);
   const inside = path.relative(mount.Destination, config.dataDir);
   place = mount.Type === 'volume' ? { volume: { name: mount.Name, base: inside } } : { hostDir: path.join(mount.Source, inside) };
+  place.onHost = path.join(mount.Source, inside);
   const networks = Object.keys(me.NetworkSettings?.Networks ?? {});
   // On the network of the machine itself the hub reaches every container without being on its network.
   if (networks.includes('host')) return;
@@ -74,6 +75,21 @@ function dataMount(sub: string, target: string, readOnly = false): unknown {
     return { Type: 'volume', Source: place.volume.name, Target: target, ReadOnly: readOnly, VolumeOptions: { Subpath: path.posix.join(place.volume.base, sub) } };
   }
   return { Type: 'bind', Source: place.hostDir ? path.join(place.hostDir, sub) : dir, Target: target, ReadOnly: readOnly };
+}
+
+// The mount of a sub-folder that the container may change without changing it: what it writes goes
+// to the sub-folder `changes`, and Docker lays the two on top of each other (overlayfs). The first
+// has to stay as it is as long as the container runs.
+export type Copy = { of: string; changes: string };
+function copyMount({ of, changes }: Copy, target: string): unknown {
+  for (const part of ['upper', 'work']) {
+    const dir = path.join(dataFolder(changes), part);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.chmodSync(dir, 0o777);
+  }
+  const at = (...parts: string[]) => path.join(place.onHost ?? config.dataDir, ...parts);
+  const o = `lowerdir=${at(of)},upperdir=${at(changes, 'upper')},workdir=${at(changes, 'work')}`;
+  return { Type: 'volume', Target: target, VolumeOptions: { DriverConfig: { Name: 'local', Options: { type: 'overlay', device: 'overlay', o } } } };
 }
 
 // ---------- images (SRV-3, FN-2, RUN-6, RUN-8) ----------
@@ -145,7 +161,9 @@ export type ContainerSpec = {
   env: string[];
   entrypoint?: string[];
   command?: string[];
+  workdir?: string;          // the one of the image when not given
   folders: Record<string, string>; // sub-folders of the hub's data, by where the container sees them
+  copies?: Record<string, Copy>;   // the same for those of which it gets a copy that is thrown away
   readOnly?: Record<string, string>; // the same for those it may only read, which are there already
   // How its owner talks to it: over standard input and output, through a terminal, or over HTTP on a port.
   io: 'stdio' | 'terminal' | { port: number };
@@ -190,12 +208,14 @@ export async function startContainer(spec: ContainerSpec): Promise<Running> {
       LogConfig: { Type: 'json-file', Config: { 'max-size': '10m', 'max-file': '1' } },
       Mounts: [
         ...Object.entries(spec.folders).map(([target, sub]) => dataMount(sub, target)),
+        ...Object.entries(spec.copies ?? {}).map(([target, copy]) => copyMount(copy, target)),
         ...Object.entries(spec.readOnly ?? {}).map(([target, sub]) => dataMount(sub, target, true)),
       ],
     },
   };
   if (spec.entrypoint) cfg.Entrypoint = spec.entrypoint;
   if (spec.command) cfg.Cmd = spec.command;
+  if (spec.workdir) cfg.WorkingDir = spec.workdir;
   if (spec.stopSignal) cfg.StopSignal = spec.stopSignal;
   if (spec.gvisor) cfg.HostConfig.Runtime = GVISOR;
   // The hub reaches a port over a network it shares with the container.
@@ -228,8 +248,29 @@ export async function stopContainer(id: string, stopSeconds: number): Promise<vo
 // At start the hub removes the containers an earlier run left behind.
 export async function removeLeftovers(): Promise<number> {
   const list = await docker.listContainers(`${LABEL}=${config.dockerPrefix}`);
-  for (const c of list) await docker.removeContainer(c.Id);
+  for (const c of list) {
+    // One that was being held still cannot be removed as it is.
+    if (c.State === 'paused') await docker.unpauseContainer(c.Id).catch(() => {});
+    await docker.removeContainer(c.Id);
+  }
   return list.length;
+}
+
+// Runs a command as root in a container of `image` that sees nothing but one sub-folder of the
+// hub's data, at /data: for files that belong to whoever a container runs as, or to the kernel, of
+// which a hub that is not root itself cannot dispose.
+export async function asRoot(image: string, sub: string, command: string[]): Promise<void> {
+  const id = await docker.createContainer(`${config.dockerPrefix}root-${crypto.randomUUID()}`, {
+    Image: image, User: '0', Entrypoint: command, Cmd: [], WorkingDir: '/data', Labels: { [LABEL]: config.dockerPrefix },
+    HostConfig: { NetworkMode: 'none', Runtime: GVISOR, Mounts: [dataMount(sub, '/data')] },
+  });
+  try {
+    await docker.startContainer(id);
+    const code = await docker.waitContainer(id);
+    if (code) throw new Error(`${command[0]} ended with ${code}.`);
+  } finally {
+    await docker.removeContainer(id);
+  }
 }
 
 // ---------- sleeping until used (RUN-1, RUN-2, RUN-5) ----------
@@ -297,6 +338,11 @@ export class Sleeper<R> {
       this.uses--;
       this.armIdle();
     }
+  }
+
+  // Runs `fn` with the resource, if it is open, while nothing opens or closes it.
+  undisturbed<T>(fn: (resource: R | undefined) => Promise<T>): Promise<T> {
+    return this.exclusive(() => fn(this.current));
   }
 
   // The resource if it is open, for a look at it that is no use of it.

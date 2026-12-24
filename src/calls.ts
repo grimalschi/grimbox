@@ -2,11 +2,12 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { callAgentTool } from './sessions.ts';
 import { get, run, parseTool, isAvailable, type Tool } from './db.ts';
 import { fixedValues } from './tools.ts';
 import { runners, scrub, StartError } from './runtime.ts';
 import { runCode, LIMITS } from './sandbox.ts';
-import { requestApproval } from './approvals.ts';
+import { requestApproval, type ApprovalRequest } from './approvals.ts';
 import { callHubTool, shownArguments } from './hub-connection.ts';
 import { validatorOf, describeErrors } from './schema.ts';
 import { cut } from './mask.ts';
@@ -14,6 +15,12 @@ import { cut } from './mask.ts';
 export type CallContext = {
   endpoint: string;
   keyLabel: string;
+  // What tells the calls of one caller from those of another.
+  credential: string;
+  // How many agents have called each other before this call (HA-28).
+  depth?: number;
+  // A tool of an agent is tried, by the admin or by the agent. It need not be on for that (HA-30).
+  isTrial?: boolean;
   parentId?: number;
   signal: AbortSignal;
 };
@@ -41,9 +48,11 @@ export function periodText(seconds: number): string {
   return `${seconds} seconds`;
 }
 
-// Checks 2 to 4 of R-1. Returns the arguments with fixed values added.
-async function check(tool: Tool, label: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
-  if (tool.rule_schema) {
+// Checks 2 to 4 of R-1. Returns the arguments with fixed values added. Of a session these are the
+// values of one step: the restriction by schema is about what `start` takes, and the one by code
+// sees which step it is (HA-28).
+export async function check(tool: Tool, label: string, args: Record<string, unknown>, step?: string): Promise<Record<string, unknown>> {
+  if (tool.rule_schema && (step ?? 'start') === 'start') {
     const fixed = fixedValues(tool.rule_schema);
     for (const [k, v] of Object.entries(fixed)) {
       if (k in args && JSON.stringify(args[k]) !== JSON.stringify(v)) {
@@ -57,7 +66,7 @@ async function check(tool: Tool, label: string, args: Record<string, unknown>): 
     }
   }
   if (tool.rule_code?.trim()) {
-    const r = await runCode('restriction', tool.rule_code, LIMITS.restriction, { tool: tool.name, arguments: args });
+    const r = await runCode('restriction', tool.rule_code, LIMITS.restriction, { tool: tool.name, arguments: args, ...(step !== undefined && { step }) });
     if (!r.ok) throw new CallFailure('refused', `Refused: the restriction code of ${label} failed (${r.error}).`);
     if (r.value === null || r.value === undefined || r.value === true) { /* allowed */ }
     else if (typeof r.value === 'string') throw new CallFailure('refused', r.value);
@@ -99,7 +108,16 @@ export function journalEnd(id: number, started: number, outcome: string, reason?
   );
 }
 
-const cancelled = () => new CallFailure('cancelled', 'Cancelled: the caller stopped waiting.');
+export const cancelled = () => new CallFailure('cancelled', 'Cancelled: the caller stopped waiting.');
+
+// Check 5 of R-1: fails unless the call is approved.
+export async function approved(label: string, request: ApprovalRequest, functionId: number | null, journalId: number, signal: AbortSignal): Promise<void> {
+  run('UPDATE journal SET arguments = ? WHERE id = ?', kept(request.arguments), journalId);
+  const how = await requestApproval(request, functionId, journalId, signal);
+  if (how === 'rejected') throw new CallFailure('rejected', `Rejected: the call of ${label} was not approved.`);
+  if (how === 'timed out') throw new CallFailure('timed out', `Timed out: nobody approved the call of ${label} in time.`);
+  if (how === 'cancelled') throw cancelled();
+}
 
 // Passes a call that went through the checks to the server of its connection.
 async function callServer(tool: Tool, label: string, args: Record<string, unknown>, signal: AbortSignal): Promise<CallToolResult> {
@@ -136,8 +154,9 @@ async function callServer(tool: Tool, label: string, args: Record<string, unknow
 export async function callTool(ctx: CallContext, toolId: number, label: string, given: Record<string, unknown>): Promise<CallToolResult> {
   const started = Date.now();
   const row = get(
-    `SELECT t.*, c.name AS connection_name, c.server_id, c.approval_function_id
+    `SELECT t.*, c.name AS connection_name, c.server_id, c.agent_id, c.approval_function_id
      FROM tools t JOIN connections c ON c.id = t.connection_id WHERE t.id = ?`, toolId);
+  if (row.agent_id !== null) return callAgentTool(ctx, { toolId, agentId: row.agent_id, connection: row.connection_name, approver: row.approval_function_id }, label, given);
   const tool = parseTool(row);
   // A tool of the hub itself is an operation (AD-9). The journal and an approval request show its
   // arguments with secret values masked (CON-2).
@@ -148,15 +167,7 @@ export async function callTool(ctx: CallContext, toolId: number, label: string, 
   try {
     if (!isAvailable(tool)) throw new CallFailure('refused', `Refused: ${label} is not available.`);
     args = await check(tool, label, given);
-    if (tool.approval) {
-      run('UPDATE journal SET arguments = ? WHERE id = ?', kept(shown(args)), jid);
-      const how = await requestApproval(
-        { endpoint: ctx.endpoint, key: ctx.keyLabel, connection: row.connection_name, tool: tool.name, arguments: shown(args) },
-        row.approval_function_id, jid, ctx.signal);
-      if (how === 'rejected') throw new CallFailure('rejected', `Rejected: the call of ${label} was not approved.`);
-      if (how === 'timed out') throw new CallFailure('timed out', `Timed out: nobody approved the call of ${label} in time.`);
-      if (how === 'cancelled') throw cancelled();
-    }
+    if (tool.approval) await approved(label, { endpoint: ctx.endpoint, key: ctx.keyLabel, connection: row.connection_name, tool: tool.name, arguments: shown(args) }, row.approval_function_id, jid, ctx.signal);
     if (ctx.signal.aborted) throw cancelled();
     const result = own ? await callHubTool(tool.name, args) : await callServer(tool, label, args, ctx.signal);
     const text = result.isError ? (result.content ?? []).map((c: any) => (c.type === 'text' ? c.text : '')).join('\n').slice(0, 2000) : undefined;

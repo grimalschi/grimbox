@@ -1,10 +1,11 @@
 // Operations on the journal (section 18), the settings (AD-5) and the summary the sidebar shows.
 import { all, get, getSettings, saveSettings } from '../db.ts';
-import { operation, missing, id, text, LONGEST_S } from './registry.ts';
+import { endSession, isOpen } from '../sessions.ts';
+import { operation, missing, conflict, id, text, LONGEST_S } from './registry.ts';
 
 operation({
   name: 'journal_read',
-  description: 'Reads the journal, newest first: every call of a tool with its endpoint, key, connection, arguments, outcome and duration. A run of eval_code is one entry; journal_get returns the calls it made.',
+  description: 'Reads the journal, newest first: every call of a tool with its endpoint, key, connection, arguments, outcome and duration. A run of eval_code and a session with a hosted agent are one entry each; journal_get returns the calls and the steps in them.',
   input: {
     q: text('Only entries that contain this text'),
     endpoint: text('Only entries of this endpoint'),
@@ -28,20 +29,31 @@ operation({
     if (b.before) { where.push('j.id < ?'); args.push(b.before); }
     const rows = all(`SELECT j.*, (SELECT COUNT(*) FROM journal c WHERE c.parent_id = j.id) AS calls FROM journal j
       WHERE ${where.join(' AND ')} ORDER BY j.id DESC LIMIT ?`, ...args, b.limit ?? 50);
-    return rows.map((r) => ({ ...r, arguments: JSON.parse(r.arguments) }));
+    return rows.map(({ work, ...r }) => ({ ...r, arguments: JSON.parse(r.arguments) }));
   },
 });
 
 operation({
   name: 'journal_get',
-  description: 'Returns one entry of the journal; for a run of eval_code also its source and the calls it made.',
+  description: 'Returns one entry of the journal; for a run of eval_code also its source and the calls it made, for a session its steps. `work` is what a hosted agent did and printed on the way.',
   input: { id },
   required: ['id'],
   run: (b) => {
     const row = get('SELECT * FROM journal WHERE id = ?', b.id);
     if (!row) throw missing('There is no such entry.');
     const children = all('SELECT * FROM journal WHERE parent_id = ? ORDER BY id', row.id).map((r) => ({ ...r, arguments: JSON.parse(r.arguments) }));
-    return { ...row, arguments: JSON.parse(row.arguments), children };
+    return { ...row, arguments: JSON.parse(row.arguments), children, is_open: isOpen(row.id) };
+  },
+});
+
+operation({
+  name: 'session_end',
+  description: 'Ends a session with a hosted agent that still goes on, by its entry in the journal. If a step is being taken at this moment, it is not known afterwards whether it was done.',
+  input: { id },
+  required: ['id'],
+  run: (b) => {
+    if (!isOpen(b.id)) throw conflict('This session has ended already.');
+    endSession(b.id, 'The admin ended it.');
   },
 });
 

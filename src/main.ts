@@ -13,7 +13,7 @@ import { handleApi } from './api.ts';
 import { isAdmin } from './auth.ts';
 import { handleEndpoint } from './endpoint.ts';
 import { handleFunctionRequest, functionRunners } from './functions.ts';
-import { handleAgentRequest, handleAgentUpgrade, handleFromAgent, agentAddress, agentNamed, agentsReachTheHubAt, agentRunners, startWaking, stopWaking, wakeWhoIsDue } from './agents.ts';
+import { handleAgentRequest, handleAgentUpgrade, handleFromAgent, removeOldRuns, agentAddress, agentNamed, agentsReachTheHubAt, agentRunners, startWaking, stopWaking, wakeWhoIsDue } from './agents.ts';
 import * as oauthServer from './oauth-server.ts';
 import { oauthProvider, connectionForState, CALLBACK_PATH } from './oauth-client.ts';
 import { approvalForToken, cancelLeftovers, decide, stopTelling } from './approvals.ts';
@@ -23,6 +23,8 @@ import { addressForAgents, locateHub, removeLeftovers } from './containers.ts';
 import { prepareHubConnection } from './hub-connection.ts';
 import { removeEmailsBefore, startMail, stopMail } from './mail.ts';
 import { closeSandbox } from './sandbox.ts';
+import { closeOldSessions, endSessions, forgetOldSessions } from './sessions.ts';
+import { endAllRuns } from './agent-runs.ts';
 import { esc, page } from './html.ts';
 import { HttpError, accepted, readJson, readForm, sendJson as json, sendHtml as html, SMALL_BODY } from './http.ts';
 
@@ -73,7 +75,10 @@ function approvalPage(token: string, justDecided = false): string | undefined {
   const verb = a.approves ? 'Approve' : 'Reject';
   const details = `<dl class="facts">
 <dt>Tool</dt><dd><code>${esc(r.tool)}</code> of <b>${esc(r.connection)}</b></dd>
-<dt>Endpoint</dt><dd><code>${esc(r.endpoint)}</code>, key ${esc(r.key)}</dd>
+${r.step ? `<dt>Step</dt><dd><code>${esc(r.step)}</code></dd>` : ''}
+${r.before?.length ? `<dt>Before it</dt><dd>${r.before.map((b: any) => `<code>${esc(b.step)}</code> ${esc(JSON.stringify(b.arguments))}`).join('<br>')}</dd>` : ''}
+${r.said !== undefined ? `<dt>It said</dt><dd>${esc(typeof r.said === 'string' ? r.said : JSON.stringify(r.said))}</dd>` : ''}
+<dt>${r.endpoint ? 'Endpoint' : 'Key'}</dt><dd>${r.endpoint ? `<code>${esc(r.endpoint)}</code>, key ` : ''}${esc(r.key)}</dd>
 <dt>Requested</dt><dd>${esc(new Date(a.created_at).toISOString().replace('T', ' ').slice(0, 19))} UTC</dd>
 </dl><div class="label">Arguments</div><pre class="code">${esc(JSON.stringify(r.arguments, null, 2))}</pre>`;
   if (a.status !== 'waiting') {
@@ -197,12 +202,15 @@ function pruneJournal(): void {
     run(`DELETE FROM journal WHERE at < ? AND outcome != 'running'`, cutoff);
   });
   removeEmailsBefore(cutoff);
+  forgetOldSessions();
 }
 
 // Start: find out where the hub runs (DEP-2), then clean up what an earlier run left behind (RUN-7, AP-10).
 await locateHub();
 const removed = await removeLeftovers();
+await removeOldRuns();
 cancelLeftovers();
+closeOldSessions();
 run(`UPDATE journal SET outcome = 'cancelled', reason = 'The hub stopped while the call was in progress.' WHERE outcome = 'running'`);
 pruneJournal();
 setInterval(pruneJournal, 3600_000).unref();
@@ -239,6 +247,7 @@ async function shutdown(): Promise<void> {
   if (stopping) process.exit(1);
   stopping = true;
   console.log('grimbox stopping: stopping containers');
+  endSessions('The hub was stopped.');
   stopTelling();
   stopWaking();
   stopMail();
@@ -246,6 +255,7 @@ async function shutdown(): Promise<void> {
     s.close();
     s.closeAllConnections();
   }
+  await endAllRuns();
   await Promise.all([runners.stopAll(), functionRunners.stopAll(), agentRunners.stopAll()]);
   await closeSandbox();
   process.exit(0);

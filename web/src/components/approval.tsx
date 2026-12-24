@@ -25,6 +25,35 @@ export function FunctionSays({ a }: { a: any }) {
   );
 }
 
+// A text in quotes, and what is no text as JSON.
+const textOf = (value: unknown) => (typeof value === 'string' ? `“${value}”` : JSON.stringify(value));
+
+// Of a step of a session: every step before it, since the first may matter most, and what the agent
+// said last.
+export function Before({ request }: { request: any }) {
+  if (!request.step) return null;
+  const { before, said } = request;
+  return (
+    <div className="border-l-2 border-border pl-2.5 text-[13px] leading-snug wrap-anywhere" data-testid="before">
+      {before.length > 5 && <div className="mb-0.5 font-medium">After {before.length} steps:</div>}
+      <div className="max-h-44 overflow-y-auto">
+        {before.map(({ step, arguments: args }: any, i: number) => {
+          // A text stands in quotes, so that it cannot pass for one more value.
+          const values = Object.entries(args).map(([name, value]) => `${name} ${JSON.stringify(value)}`).join(', ');
+          return (
+            // A long value does not push the other steps out of sight.
+            <div key={i} className="line-clamp-2" title={values}>
+              {before.length > 1 && <span className="mr-1.5 text-xs text-muted-foreground tabular-nums">{i + 1}</span>}
+              <span className="font-mono text-xs">{step}</span> <span className="text-muted-foreground">{values}</span>
+            </div>
+          );
+        })}
+      </div>
+      {said !== undefined && <div className="mt-0.5 line-clamp-4 text-muted-foreground" title={textOf(said)}>{textOf(said)}</div>}
+    </div>
+  );
+}
+
 // A press on a button that leaves the keyboard where it is, with an agent for example.
 const keepFocus = { onMouseDown: (e: MouseEvent) => e.preventDefault() };
 
@@ -44,11 +73,12 @@ export function WaitingApproval({ waiting }: { waiting: any[] }) {
           <div className="flex items-start gap-2 pl-0.5">
             <div className="min-w-0 flex-1 leading-snug wrap-anywhere">
               <span className="font-semibold">{a.request.key.replace(/^Agent: /, '')}</span> wants to call
-              <div className="font-mono text-[13px] font-semibold">{a.request.tool}</div>
-              <div className="mt-0.5 text-xs text-muted-foreground">of {a.request.connection}{a.function && `, sent to the function ${a.function}`}</div>
+              <div className="font-mono text-[13px] font-semibold">{a.request.step ?? a.request.tool}</div>
+              <div className="mt-0.5 text-xs text-muted-foreground">of {a.request.step && `${a.request.tool} of `}{a.request.connection}{a.function && `, sent to the function ${a.function}`}</div>
             </div>
             <Button size="icon-xs" variant="ghost" aria-label="Later" title="Later" {...keepFocus} onClick={() => setLater([...later, a.id])}><X /></Button>
           </div>
+          <Before request={a.request} />
           <pre className="max-h-[45vh] overflow-auto rounded-lg bg-muted px-2.5 py-2 text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere">{JSON.stringify(a.request.arguments, null, 2)}</pre>
           <FunctionSays a={a} />
           {a.function_error && <div className="line-clamp-2 text-xs text-destructive" title={a.function_error}>The approval function failed: {a.function_error}</div>}

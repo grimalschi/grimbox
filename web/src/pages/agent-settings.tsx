@@ -15,6 +15,7 @@ import { Field } from '@/components/fields.tsx';
 import { Loading, Note, Page, Section } from '@/components/page.tsx';
 import { Lifetime, Output, Variables } from '@/components/service-form.tsx';
 import { RunState } from '@/components/tag.tsx';
+import { AgentTools } from '@/components/agent-tools.tsx';
 import { Triggers } from '@/components/triggers.tsx';
 import { ContainerTerminal } from '@/components/terminal.tsx';
 import type { Mail } from '@/pages/mailboxes.tsx';
@@ -143,6 +144,7 @@ export function AgentSettingsPage() {
         </div>
       </form>
 
+      <div className="mt-11"><AgentTools agent={data} /></div>
       <div className="mt-11"><Triggers agentId={id} triggers={data.triggers} /></div>
 
       <Output text={data.output} testid="agent-output" />

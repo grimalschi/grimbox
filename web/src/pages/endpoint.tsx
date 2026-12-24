@@ -49,7 +49,7 @@ function Attach({ endpoint, open, onClose }: { endpoint: any; open: boolean; onC
             <>
               <Field label="Connection">
                 <Choice name="connection" value={connectionId} onChange={(v) => { setConnectionId(v); setPrefix(null); }}
-                  options={[{ value: '', label: 'Choose a connection…' }, ...options.map((c) => ({ value: String(c.id), label: `${c.name} (${c.server ? c.server.name : 'the hub itself'})` }))]} />
+                  options={[{ value: '', label: 'Choose a connection…' }, ...options.map((c) => ({ value: String(c.id), label: `${c.name} (${c.server ? c.server.name : c.agent ? `the agent ${c.agent.name}` : 'the hub itself'})` }))]} />
               </Field>
               <PrefixField value={effective} onChange={setPrefix} />
             </>

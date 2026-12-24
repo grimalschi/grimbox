@@ -2,7 +2,7 @@
 import crypto from 'node:crypto';
 import { config } from '../config.ts';
 import { all, get, run, getConnection, isAvailable } from '../db.ts';
-import { toolsOf } from '../tools.ts';
+import { toolsOf, needsApproval } from '../tools.ts';
 import { allEndpointTools, endpointTools, nameOwners } from '../endpoint.ts';
 import { operation, invalid, missing, conflict, checkName, MASK, id, text, flag } from './registry.ts';
 
@@ -67,8 +67,8 @@ operation({
   run: (b) => {
     const e = existing(b.id);
     const attachments = all<{ connection_id: number; prefix: string; name: string; server_name: string | null; server_kind: string | null }>(
-      `SELECT a.connection_id, a.prefix, c.name, s.name AS server_name, s.kind AS server_kind
-       FROM attachments a JOIN connections c ON c.id = a.connection_id LEFT JOIN servers s ON s.id = c.server_id
+      `SELECT a.connection_id, a.prefix, c.name, COALESCE(s.name, g.name) AS server_name, CASE WHEN g.id IS NULL THEN s.kind ELSE 'agent' END AS server_kind
+       FROM attachments a JOIN connections c ON c.id = a.connection_id LEFT JOIN servers s ON s.id = c.server_id LEFT JOIN agents g ON g.id = c.agent_id
        WHERE a.endpoint_id = ? ORDER BY a.position`, e.id).map((a) => {
       const tools = toolsOf(a.connection_id);
       const available = tools.filter(isAvailable);
@@ -76,8 +76,8 @@ operation({
         ...a,
         tools_total: tools.filter((t) => !t.missing).length,
         tools_available: available.length,
-        rules: available.filter((t) => t.approval || t.rule_schema || t.rule_code || t.rate_count).map((t) => ({
-          tool: a.prefix + t.name, approval: t.approval, schema: !!t.rule_schema, code: !!t.rule_code, rate_count: t.rate_count, rate_period_s: t.rate_period_s,
+        rules: available.filter((t) => needsApproval(t) || t.rule_schema || t.rule_code || t.rate_count).map((t) => ({
+          tool: a.prefix + t.name, approval: needsApproval(t), schema: !!t.rule_schema, code: !!t.rule_code, rate_count: t.rate_count, rate_period_s: t.rate_period_s,
         })),
       };
     });

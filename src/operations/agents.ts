@@ -1,6 +1,9 @@
 // Operations on hosted agents (section 16).
 import { all, get, run, tx, getAgent, parseAgent, type Agent } from '../db.ts';
 import { agentRunners, agentData, fillFolders, newAgentFiles, TEMPLATES } from '../agents.ts';
+import { connectionOfAgent, refreshAgentTools, toolsToTry } from '../agent-tools.ts';
+import { callTool, CallFailure } from '../calls.ts';
+import { toReview, toolsOf } from '../tools.ts';
 import { parseTrigger } from '../triggers.ts';
 import { removeBuiltImage } from '../containers.ts';
 import { operation, invalid, missing, conflict, files, id, text } from './registry.ts';
@@ -55,6 +58,14 @@ export function existingAgent(agentId: number): Agent {
 
 const summary = (agent: Agent) => ({ id: agent.id, name: agent.name, state: agentRunners.state(agent.id), error: agent.error, unread: agent.unread, schedule: agent.schedule });
 
+// The connection that an agent with tools for others is too (HA-24).
+function asConnection(agentId: number): Record<string, unknown> | null {
+  const connection = connectionOfAgent(agentId);
+  if (!connection) return null;
+  const tools = toolsOf(connection.id);
+  return { ...connection, tools_total: tools.filter((t) => !t.missing).length, tools_to_review: tools.filter(toReview).length };
+}
+
 // HA-5: building the image can take minutes, so nobody waits here for the start. How it went is
 // what agent_get returns.
 function start(agentId: number): void {
@@ -76,13 +87,14 @@ operation({
 
 operation({
   name: 'agent_get',
-  description: 'Returns one hosted agent with everything that defines its container (secret values masked), its state, why it could not be started if it could not, and what its container printed last.',
+  description: 'Returns one hosted agent with everything that defines its container (secret values masked), its state, why it could not be started if it could not, and what its container printed last. An agent that has tools for others is a connection too: connection_get returns them, and tool_enable, tool_rules_set and endpoint_attach work with them as with any other tools. `misunderstood` are files of its folder `tools` that are no tool, with the reason.',
   input: { id },
   required: ['id'],
   run: (b) => {
     const agent = existingAgent(b.id);
     const { files, env, idle_s, stop_s } = agent;
-    return { ...summary(agent), files, env: maskEnv(env), idle_s, stop_s, endpoint_ids: chosen('endpoint', agent.id), mailbox_ids: chosen('mailbox', agent.id), triggers: all('SELECT * FROM triggers WHERE agent_id = ? ORDER BY name COLLATE NOCASE', agent.id).map(parseTrigger).map(({ key, agent_id, ...trigger }) => trigger), output: agentRunners.of(agent.id).output() };
+    const { misunderstood } = refreshAgentTools(agent.id);
+    return { ...summary(agent), connection: asConnection(agent.id), misunderstood, files, env: maskEnv(env), idle_s, stop_s, endpoint_ids: chosen('endpoint', agent.id), mailbox_ids: chosen('mailbox', agent.id), triggers: all('SELECT * FROM triggers WHERE agent_id = ? ORDER BY name COLLATE NOCASE', agent.id).map(parseTrigger).map(({ key, agent_id, ...trigger }) => trigger), output: agentRunners.of(agent.id).output() };
   },
 });
 
@@ -164,3 +176,22 @@ operation({
 });
 
 const removeImage = ({ id, files }: Agent) => removeBuiltImage(`agent-${id}`, files);
+
+operation({
+  name: 'agent_tool_call',
+  description: 'Calls a tool that a hosted agent has for others, to try it: it need not be confirmed or enabled for that, but its rules hold. A session is a tool that is called again and again, each time with a step: `{"step": "start"}` begins it, and each answer says how it can go on.',
+  input: { agent_id: id, tool: text('The name of the tool'), arguments: { type: 'object', description: 'What it is called with' } },
+  required: ['agent_id', 'tool'],
+  run: async (b) => {
+    const agent = existingAgent(b.agent_id);
+    const tool = toolsToTry(agent.id).find((t) => t.name === b.tool);
+    if (!tool) throw missing(`The agent has no tool named ${b.tool}.`);
+    try {
+      const r = await callTool({ endpoint: '', keyLabel: 'Admin', credential: 'admin', isTrial: true, signal: new AbortController().signal }, tool.id, b.tool, b.arguments ?? {});
+      return { is_error: !!r.isError, answer: r.structuredContent ?? (r.content ?? []).map((c: any) => c.text ?? '').join('\n') };
+    } catch (e) {
+      if (e instanceof CallFailure) return { is_error: true, answer: e.message };
+      throw e;
+    }
+  },
+});

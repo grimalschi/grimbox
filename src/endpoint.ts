@@ -6,6 +6,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema, isInitializeRequest, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { config } from './config.ts';
 import { all, get, run, parseTool, isAvailable, type Tool } from './db.ts';
+import { sessionTool } from './sessions.ts';
 import { agentSchema } from './tools.ts';
 import { callTool, CallFailure, journalStart, journalEnd, type CallContext } from './calls.ts';
 import { runCode, LIMITS, toJson, pythonError, kwargsOf } from './sandbox.ts';
@@ -47,7 +48,8 @@ function pythonName(name: string): string {
 const EVAL_CALLS = 50;
 
 function evalCodeDefinition(tools: Exposed[]): any {
-  const list = tools.map((t) => `${pythonName(t.name)}(${Object.keys(agentSchema(t.tool)?.properties ?? {}).map((p) => `${p}=...`).join(', ')})`);
+  const takes = ({ tool }: Exposed) => (tool.definition.agent?.session ? sessionTool('', {}).inputSchema : agentSchema(tool));
+  const list = tools.map((t) => `${pythonName(t.name)}(${Object.keys(takes(t)?.properties ?? {}).map((p) => `${p}=...`).join(', ')})`);
   return {
     name: 'eval_code',
     description:
@@ -118,8 +120,9 @@ async function runEval(ctx: CallContext, endpointId: number, code: string, jid: 
 
 // ---------- authentication (EP-4, EP-5) ----------
 
-// Who calls: the label the journal shows, and what tells this caller's requests from another's.
-export type Caller = { label: string; credential: string };
+// Who calls: the label the journal shows, what tells this caller's requests from another's, and how
+// many agents have called each other before it (HA-28).
+export type Caller = { label: string; credential: string; depth?: number };
 
 // What the caller proves itself with.
 export const bearer = (req: http.IncomingMessage) => /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
@@ -170,9 +173,13 @@ function mcpServer(endpoint: Endpoint, who: Caller, caller: string, gone: AbortS
       const t: any = { name: e.name, inputSchema: agentSchema(e.tool) };
       if (d.title !== undefined) t.title = d.title;
       if (d.description !== undefined) t.description = d.description;
-      if (d.outputSchema !== undefined) t.outputSchema = d.outputSchema;
+      // MCP takes only objects here. What else a tool of an agent gives is text to callers.
+      if (d.outputSchema?.type === 'object') t.outputSchema = d.outputSchema;
       if (d.annotations !== undefined) t.annotations = d.annotations;
-      return t;
+      if (!d.agent?.session) return t;
+      // What a session returns at its end is not what each of its answers is.
+      delete t.outputSchema;
+      return { ...t, ...sessionTool(d.description ?? '', t.inputSchema) };
     });
     if (evalOn()) tools.push(evalCodeDefinition(offered));
     return { tools };
@@ -188,7 +195,7 @@ function mcpServer(endpoint: Endpoint, who: Caller, caller: string, gone: AbortS
       extra.sendNotification({ method: 'notifications/progress', params: { progressToken, progress: ++ticks, message: 'The call is in progress.' } }).catch(() => {});
     }, PROGRESS_MS);
     try {
-      const ctx: CallContext = { endpoint: endpoint.name, keyLabel: who.label, signal: AbortSignal.any([extra.signal, gone, cancel.signal]) };
+      const ctx: CallContext = { endpoint: endpoint.name, keyLabel: who.label, credential: who.credential, depth: who.depth, signal: AbortSignal.any([extra.signal, gone, cancel.signal]) };
       const args = (request.params.arguments ?? {}) as Record<string, unknown>;
       // J-1: a call the hub refuses before it reaches a tool is recorded too.
       const refuse = (message: string): CallToolResult => {
@@ -236,6 +243,29 @@ export async function handleOwnEndpoint(req: http.IncomingMessage, res: http.Ser
   const endpoint = get<Endpoint>('SELECT * FROM endpoints WHERE id = ?', endpointId);
   if (!endpoint || !who) return jsonError(res, 403, 'This agent has no such endpoint.');
   return serveEndpoint(req, res, endpoint, who);
+}
+
+// A call of a program in a container of an agent, by the command `hub` (HA-29): the name of a tool of
+// one of these endpoints, or of one of its `own`, and its arguments as JSON. The answer is text for
+// the program.
+export async function callFromAgent(res: http.ServerResponse, endpointIds: number[], own: Tool[] | undefined, who: Caller, name: string, text: string): Promise<{ ok: boolean; answer: string }> {
+  const offered = endpointIds.map((id) => ({ endpoint: get<Endpoint>('SELECT * FROM endpoints WHERE id = ?', id)!, tool: endpointTools(id).find((e) => e.name === name)?.tool }))
+    .find(({ endpoint, tool }) => endpoint.enabled && tool);
+  const tool = offered?.tool ?? own?.find((t) => t.name === name);
+  if (!tool) return { ok: false, answer: `Refused: there is no tool named ${name || '(none)'} on the endpoints of this agent${own ? ' or in its folder tools' : ''}.` };
+  let args: unknown;
+  try { args = JSON.parse(text); } catch { /* told below */ }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return { ok: false, answer: 'Refused: the arguments have to be a JSON object.' };
+  const gone = new AbortController();
+  res.on('close', () => { if (!res.writableFinished) gone.abort(); });
+  try {
+    const ctx: CallContext = { endpoint: offered?.endpoint.name ?? '', keyLabel: who.label, credential: who.credential, depth: who.depth, isTrial: !offered, signal: gone.signal };
+    const r = await callTool(ctx, tool.id, name, args as Record<string, unknown>);
+    return { ok: !r.isError, answer: r.structuredContent ? JSON.stringify(r.structuredContent) : textOf(r) };
+  } catch (e) {
+    if (e instanceof CallFailure) return { ok: false, answer: e.message };
+    throw e;
+  }
 }
 
 async function serveEndpoint(req: http.IncomingMessage, res: http.ServerResponse, endpoint: Endpoint, who: Caller): Promise<void> {

@@ -59,8 +59,9 @@ something from the admin or to make the admin's own work harder.
 | Hub | The grimbox process. |
 | Agent | An MCP client that connects to the hub: Claude Code, Codex, ChatGPT and so on. |
 | Server | A way to reach an MCP server: a container image, a set of files from which an image is built, or the address of a remote server. A server is only the way; it holds nothing that belongs to one account. |
-| Connection | A server plus everything that belongs to one use of it: the values of its fields, its secrets, its own data, the tools that are enabled and the rules on those tools. |
-| Tool | An MCP tool reported by the server of a connection. |
+| Connection | A server plus everything that belongs to one use of it: the values of its fields, its secrets, its own data, the tools that are enabled and the rules on those tools. A hosted agent that has tools for others is a connection too. |
+| Tool | An MCP tool reported by the server of a connection, or declared by a hosted agent. |
+| Session | A tool of a hosted agent that works step by step: each answer of the agent says what can be done next. |
 | Endpoint | An MCP server published by the hub at its own address. It offers the tools of the connections attached to it. |
 | Key | What an agent presents to use one endpoint. |
 | Hosted agent | A folder with everything that makes an agent, its interface included, and a container with Claude Code that works in it. The web interface calls it just an agent. |
@@ -81,7 +82,7 @@ grimbox consists of:
 - rules on tools: restriction of input by schema and by code, rate limit, approval;
 - endpoints with keys and with OAuth;
 - functions;
-- hosted agents, each with an interface of its own;
+- hosted agents, each with an interface of its own and, if it likes, tools for other agents;
 - approvals, decided through addresses and through a function chosen for the connection;
 - the `eval_code` tool;
 - mailboxes, whose emails hosted agents can read;
@@ -305,8 +306,9 @@ Rules are set per tool of a connection.
 There is one mechanism.
 
 - **AP-1 What is approved.** An approval concerns one call: the tool and the arguments the
-  server will receive, which are what the agent sent plus the fixed values. The hub does
-  not know and does not show what the server will do inside.
+  server will receive, which are what the agent sent plus the fixed values. Of a session
+  it is one step, which is shown with those before it (HA-28). The hub does not know and
+  does not show what the server will do inside.
 - **AP-2 Request and two addresses.** A call to a tool that requires approval creates an
   approval request. The request has two addresses on the hub's public address: one
   approves it and one rejects it. An address cannot be guessed. Whoever has it can decide.
@@ -415,9 +417,10 @@ a function or an agent. What else is use of an agent is said in HA-8.
   folders (HA-4). Saving everything that matters there is the job of the server, the
   function or the agent.
 - **RUN-5 One container each.** A connection, a function or an agent never has more than
-  one container at a time. A new start waits until the previous stop has finished. When a
-  function or an agent is stopped while it still starts, the start is given up, the build
-  of its image included.
+  one container at a time, but for those in which the tools of an agent work beside it
+  (HA-26). A new start waits until the previous stop has finished. When a function or an
+  agent is stopped while it still starts, the start is given up, the build of its image
+  included.
 - **RUN-6 Missing image.** If the image is gone when the container has to start, the hub
   pulls or builds it again.
 - **RUN-7 Start and stop of the hub.** When the hub starts it removes containers left over
@@ -764,6 +767,120 @@ a function or an agent. What else is use of an agent is said in HA-8.
   sleeps, also where the site means it to end with the browser: the browser is closed
   before the container is stopped. A browser that was killed with its container opens again
   as well, without such sign-ins.
+- **HA-24 Tools for others.** A hosted agent can have tools of its own, which other agents
+  call. Each of them is a file `<name>.md` in its folder `tools`, which it writes itself. The
+  hub reads these files, so that no program of the agent has a say in what it is told: when
+  the admin looks at the agent, from time to time while the agent runs, and before every
+  call. An agent has up to 20 tools, in files of up to 16 KB. A file that is no tool is
+  shown to the admin with the reason; a link is none.
+
+  An agent with a tool is a connection as well (section 6), without a server. Its tools are
+  reviewed, enabled, given rules and put into endpoints like those of any connection, and
+  calls of them are recorded in the journal. The settings of the agent say how many tools it
+  has and lead to its connection. The connection is named after the agent. It comes with the
+  first tool and goes with the agent. A tool that the admin has not confirmed goes with its
+  file.
+- **HA-25 What is declared.** The file begins with a header in YAML with these fields and no
+  others:
+  - `description`;
+  - `input`, what the tool takes, and `output`, what its result is;
+  - `run`, the command that does the work. Without it Claude Code does the work and is told
+    the text below the header;
+  - `state`, what the tool has of the agent (HA-26);
+  - `approval`: with `true` every call needs approval, whatever the admin has set (R-6);
+  - `session`: with `true` the tool can go on after its first answer (HA-27).
+
+  `input` and `output` are written in a small part of JSON Schema, in which an object can be
+  written as its fields alone. All fields are always there: a caller can leave out only what
+  has a `default`, which the hub fills in, and can give nothing else. An unknown word makes
+  the file no tool, and so does the name of a field that the API of Claude would refuse. A
+  text in `input` needs a limit: an `enum`, a `pattern`, a `format` or a `maxLength`.
+  Values that do not fit are refused before anything of the agent is started. Neither a file
+  nor a value can keep the hub busy, however it is written. Callers are shown the full JSON
+  Schema.
+
+  A changed header is a changed definition (TL-5). A changed program or text is not noticed,
+  just as with a server.
+- **HA-26 What a tool has of the agent.** The state of an agent is its two folders, with its
+  files, its memory and its sign-ins. `state` is one of these:
+  1. `read`, when nothing is said: the tool works in a container of its own with a copy of
+     the folders as they are at the moment of the call. An agent that is awake is held still
+     while they are copied, about a second for each gigabyte. What a program of it has only
+     in memory is not in the copy: the browser, for example, writes a new sign-in down
+     within five seconds. The agent is not woken for a call.
+  2. `none`: it works in a container of its own that has nothing of the agent but its folder
+     `tools`: no other files, no variables but those with which Claude Code signs in, and no
+     tools of endpoints.
+  3. `write`: it works in the container of the agent, beside its interface. The agent is
+     woken for it and stays awake as long as it lasts.
+
+  In the first two everything that was written is thrown away with the container after the
+  call or the session, so that no call can leave something behind for the next one. In the
+  third everything stays. These containers are like that of the agent (HA-3, RUN-9). In them
+  the sign-in to Claude that all agents share (HA-14) can only be read, so that a call cannot
+  put another in its place; the hub has it renewed before it ends. Up to four of them run for
+  an agent at a time. In the agent itself one call or session takes place after the other,
+  because it has one folder and one browser. Who has to wait waits for up to a minute, and a
+  session whose caller has taken no step for half a minute gives way. While the terminal of
+  an agent is open its tools do not work.
+- **HA-27 What is said.** The hub starts what does the work and writes a line of JSON to its
+  standard input, `{"step": "start", "arguments": …}`. It answers with a line that has
+  `result` or `error`. In a session `steps` can stand beside `result`: what can come next,
+  each with `name`, `description`, `input` and `approval`, as in a header. The step that the
+  caller chooses is the next line, and an answer without `steps` is the last. The steps can
+  be others in every answer; what they are is up to whatever answers. `output` is about the
+  last result.
+
+  An answer that is not of this form, or that nobody has asked for, ends the call or the
+  session. The end of whatever else is printed is kept for the admin. An answer has up to
+  1 MB. A program that prints a longer line, or more than 256 MB on the way to one answer, is
+  ended.
+
+  Claude Code is told in words what was called or chosen, with the values as data, and is
+  made to answer in the same form. An answer that the hub does not accept it can correct
+  twice.
+- **HA-28 Sessions.** To callers a session is one tool that always has the same form: `step`,
+  `session` and `arguments`. Its description says how it is used, and what `start` takes.
+  Each answer names the steps that are possible next and a new value for `session`; one
+  without steps was the last.
+  1. **Only what was offered.** The hub remembers the last answer and lets through only a
+     step that is in it, with values that fit. A refusal says what is possible instead. What
+     is refused does not reach the agent and changes nothing.
+  2. **One step for one answer.** The value of `session` is good for one step. The same step
+     with the same values sent again gets the same answer, and nothing is done again: at the
+     same moment, later, and for five minutes after the end. Another step with it is refused.
+  3. **One caller.** Only whoever began a session can go on with it: the same key, the same
+     access through OAuth, the same agent. What runs beside an agent (HA-26) is not taken for
+     the agent. When it ends, so do the sessions that it began.
+  4. **Rules.** Every step is a call that passes the checks of R-1. The restriction by schema
+     is about what `start` takes. The restriction by code sees the step as `step` and its
+     values as `arguments`. A step needs approval when the tool does or when the agent marked
+     it. The request shows every step before it, where a long value is cut and that is said,
+     and the last result.
+  5. **Not done, or not known.** Until the line of a step is written nothing has been done,
+     whatever goes wrong. After that, when no answer comes that can be accepted, the caller is
+     told that it is not known whether the step was done. The hub repeats no step. A caller
+     that stops waiting before that has not taken the step; after that the step is finished,
+     and its answer waits.
+  6. **The end.** A session ends with an answer without steps, with the step `end`, five
+     minutes after the last step, after an hour or a hundred steps, after three rejected
+     steps, when its tool is turned off or changes, when the agent is changed or removed, when
+     the hub stops, and when the admin ends it. A step may take ten minutes. The time a step
+     waits for approval does not count. After a new start the hub still knows for five minutes
+     how the last step of each session ended.
+
+  Agents that call each other do so at most three deep. What works in an agent itself counts as
+  that agent, with which the count begins anew; there it is the turn-taking that ends a circle.
+- **HA-29 The command `hub`.** The part of the hub (HA-16) has notes for the agent on how to
+  make a tool, `tools.md`, and a command for its programs, `hub`. `hub check` says how each
+  file in `tools` was understood, and whether the tool is on. `hub call` calls a tool of the
+  endpoints of the agent, as Claude Code would, or one of its own, to try it (HA-30). So an
+  agent made by an earlier version of the hub can have tools too.
+- **HA-30 Trying a tool.** A tool of an agent can be tried before it is confirmed or enabled:
+  by the agent itself, and by the admin in the web interface, where what it takes is a form
+  and the steps of a session are buttons. Its rules hold, and the call is recorded. What
+  works beside the agent (HA-26) cannot try its tools, because one of them could change the
+  agent.
 
 ## 17. Mail
 
@@ -825,19 +942,24 @@ a function or an agent. What else is use of an agent is said in HA-8.
 - **J-1 Every call.** The journal records every call of a tool that reaches the hub, the
   hub's own tools included (AD-9): time, endpoint, key, connection, tool, arguments,
   outcome and duration. A refused call is recorded with the reason. The result of a call
-  is not stored. The arguments are the ones the server receives, which are what the agent
-  sent plus the fixed values; for a call refused before that, they are what the agent
-  sent. A call of a tool the endpoint does not offer is recorded as refused. A request
-  without a valid key is not recorded. Arguments, source code or a reason longer than
-  20,000 characters are recorded cut.
-- **J-2 Code.** A run of `eval_code` is recorded with its source and with the tool calls
-  it made.
+  is not stored, but for the last answer of a session, which is kept for as long as it can
+  be asked for again (HA-28). The arguments are the ones the server receives, which are
+  what the agent sent plus the fixed values; for a call refused before that, they are what
+  the agent sent. A call of a tool the endpoint does not offer is recorded as refused. A
+  request without a valid key is not recorded. Arguments, source code or a reason longer
+  than 20,000 characters are recorded cut.
+- **J-2 Code and sessions.** A run of `eval_code` is recorded with its source and with the
+  tool calls it made. A session with a hosted agent is one entry with its steps in it, and
+  the admin can end it there while it goes on. With a call of a tool of an agent the journal
+  keeps what did the work printed on the way, or what Claude Code said and did, with the
+  secret values of the agent masked.
 - **J-3 Approvals.** The journal shows how each approval request ended.
 - **J-4 Reading.** The admin can read the journal.
 - **J-5 Retention.** How long entries are kept, and emails with them (ML-8), is a setting of
   the hub. The default is 90 days.
 - **J-6 Not recorded.** What the admin does in the web interface is not recorded.
-  Requests to functions and what hosted agents do in their containers are not recorded.
+  Requests to functions and what hosted agents do in their containers are not recorded, but
+  for what they do for others (J-2).
 
 ## 19. Administration
 
@@ -852,12 +974,13 @@ a function or an agent. What else is use of an agent is said in HA-8.
   function and of an agent; restart a function or an agent; choose the endpoints of an
   agent (HA-15) and its mailboxes (ML-6), see its address and open its terminal (HA-13);
   add, list and remove mailboxes and read the emails in them (ML-9); make the hub read the
-  tools of a connection again; review, enable and disable tools; set rules on tools;
-  choose the approval function of a connection; attach and detach connections and set
-  prefixes; issue, see and revoke keys; list and revoke access obtained through OAuth;
-  list approval requests and decide the waiting ones; see what a function or an agent
-  printed; sign in to the service behind a connection (SI-2); start the OAuth sign-in to a
-  remote server; read the journal; read and change the settings.
+  tools of a connection again; review, enable and disable tools; set rules on tools; try
+  the tools of an agent and end a session with it (HA-30, J-2); choose the approval
+  function of a connection; attach and detach connections and set prefixes; issue, see and
+  revoke keys; list and revoke access obtained through OAuth; list approval requests and
+  decide the waiting ones; see what a function or an agent printed; sign in to the service
+  behind a connection (SI-2); start the OAuth sign-in to a remote server; read the
+  journal; read and change the settings.
 - **AD-3 Password.** The admin's password is a deployment parameter (DEP-6). The hub does
   not start without one. Changing the password means changing the parameter and starting
   the hub again. The sessions of the web interface end whenever the hub stops. The same
@@ -1071,3 +1194,25 @@ scenario may depend on a service on the internet.
   the hub was stopped meanwhile. Emails go when their time is over. In a real browser the
   admin adds a mailbox, follows the link in an email, saves an attached file and chooses the
   mailbox for an agent. The messenger does the task in a new chat.
+- **A-25 Tools of agents.** What an agent declares in its folder is off until the admin
+  confirms and enables it, and a file that is wrong, too long or a link is shown with the
+  reason. The agent tries its tool before that. A tool with one answer gives it, what was left
+  out is filled in, and what does not fit is refused without a start. A tool with no state has
+  nothing of the agent, one that reads it has everything and leaves nothing behind, and what
+  one that writes it does stays. In a session only the steps of the last answer are possible,
+  a step that is sent twice is done once, a step the agent marked waits for approval and shows
+  what was before it, and a step that broke off is reported as not known, also after the hub
+  was killed. Another caller cannot go on with it, and one that was left gives way to the next.
+  One agent uses a tool of another. In a real browser the admin goes from the settings of an
+  agent to its tools, turns one on, tries a session and finds it in the journal.
+- **A-26 Claude Code behind a tool.** Claude Code answers in the form of the tool, corrects an
+  answer that is not accepted, goes through a session in one process and leaves nothing in
+  the memory of the agent. A program in the container uses the command `hub`.
+- **A-27 Sessions in a browser.** An agent is signed in to a bank in its browser. While it
+  sleeps, others work in that bank through its tool, step by step: they look up a payment and
+  return an amount that the admin approves, once. What was not offered does not get to the
+  bank. Three sessions at a time have a browser each, and the browser of the agent is as it
+  was. Claude Code does such a session as well, in a browser that stays open between the
+  steps. A bank that gives a new sign-in with every page works when the tool writes the state
+  of the agent, and loses the sign-in when it only reads it. The browser of a session ends
+  with it, and that of the agent does not.

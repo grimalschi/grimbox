@@ -1,7 +1,7 @@
 // Approvals: every request. The waiting ones can be decided here; the ended ones show how they ended.
 import { run, useOp } from '@/lib/api.ts';
 import { ago, when } from '@/lib/format.ts';
-import { decide, FunctionSays } from '@/components/approval.tsx';
+import { Before, decide, FunctionSays } from '@/components/approval.tsx';
 import { Button } from '@/components/ui/button.tsx';
 import { CopyButton } from '@/components/fields.tsx';
 import { Empty, Loading, Note, Page, Section, table } from '@/components/page.tsx';
@@ -32,11 +32,11 @@ export function ApprovalsPage() {
                     <div className="flex items-start justify-between gap-4">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-[15px] font-semibold">{a.request.tool}</span>
+                          <span className="font-mono text-[15px] font-semibold">{a.request.step ?? a.request.tool}</span>
                           <Status color="orange" pulse>Waiting</Status>
                         </div>
                         <div className="mt-1 text-[13px] text-muted-foreground">
-                          of {a.request.connection} · endpoint <code className="text-foreground">{a.request.endpoint}</code> · key {a.request.key} · {ago(a.created_at)} · {a.function ? <>sent to the function <code className="text-foreground">{a.function}</code></> : 'waits for a person'}
+                          of {a.request.step && `${a.request.tool} of `}{a.request.connection}{a.request.endpoint && <> · endpoint <code className="text-foreground">{a.request.endpoint}</code></>} · key {a.request.key} · {ago(a.created_at)} · {a.function ? <>sent to the function <code className="text-foreground">{a.function}</code></> : 'waits for a person'}
                         </div>
                       </div>
                       <div className="flex shrink-0 gap-1.5">
@@ -44,6 +44,7 @@ export function ApprovalsPage() {
                         <Button onClick={() => decide(a.id, 'approve')}>Approve</Button>
                       </div>
                     </div>
+                    <div className="mt-3 empty:hidden"><Before request={a.request} /></div>
                     <pre className="mt-3 max-h-72 overflow-auto rounded-lg bg-muted p-3 text-[12.5px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{JSON.stringify(a.request.arguments, null, 2)}</pre>
                     <div className="mt-3 empty:hidden"><FunctionSays a={a} /></div>
                     {a.function_error && (
@@ -79,8 +80,8 @@ export function ApprovalsPage() {
                   {data.ended.map((a) => (
                     <tr key={a.id} className={table.row}>
                       <td className={`${table.cell} whitespace-nowrap text-muted-foreground tabular-nums`}>{when(a.ended_at)}</td>
-                      <td className={table.cell}><span className="font-mono text-[13px]">{a.request.tool}</span><div className="text-xs text-muted-foreground">{a.request.connection}</div></td>
-                      <td className={table.cell}><Tag mono>{a.request.endpoint}</Tag></td>
+                      <td className={table.cell}><span className="font-mono text-[13px]">{a.request.step ?? a.request.tool}</span><div className="text-xs text-muted-foreground">{a.request.step && `${a.request.tool} of `}{a.request.connection}</div></td>
+                      <td className={table.cell}>{a.request.endpoint ? <Tag mono>{a.request.endpoint}</Tag> : <span className="text-faint">—</span>}</td>
                       <td className={`${table.cell} whitespace-nowrap`}>{a.request.key}</td>
                       <td className={`${table.cell} max-w-[260px]`}><div className="truncate font-mono text-xs text-muted-foreground" title={JSON.stringify(a.request.arguments)}>{JSON.stringify(a.request.arguments)}</div></td>
                       <td className={table.cell}>{a.function ? <Tag mono>{a.function}</Tag> : <span className="text-muted-foreground">A person</span>}

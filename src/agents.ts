@@ -1,6 +1,7 @@
 // Hosted agents (section 16): a folder with everything that makes an agent, its interface included,
 // and a container with Claude Code that works in it, under gVisor. The hub publishes what the
 // container serves over HTTP at an address nobody can guess and keeps it apart from its own pages.
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type http from 'node:http';
@@ -8,12 +9,15 @@ import type net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import { config } from './config.ts';
-import { Sleepers, dataFolder, type ContainerSpec } from './containers.ts';
+import * as docker from './docker.ts';
+import { Sleepers, asRoot, builtImageName, dataFolder, ensureImage, type ContainerSpec, type Running } from './containers.ts';
 import { all, getAgent, getSettings, run, type Agent, type FileEntry, type Planned } from './db.ts';
-import { bearer, handleOwnEndpoint } from './endpoint.ts';
+import { bearer, callFromAgent, handleOwnEndpoint, type Caller } from './endpoint.ts';
+import { checkTools, refreshAgentTools, toolsToTry } from './agent-tools.ts';
 import { esc, page } from './html.ts';
-import { sendHtml } from './http.ts';
+import { HttpError, LARGE_BODY, readText, sendHtml } from './http.ts';
 import { addressOf, hasNewEmail, mailboxData, mailboxesOf, makeFolder } from './mail.ts';
 import { ServiceRunner, ask, connect, pipe, requestHeaders } from './service.ts';
 import { Terminal } from './terminal.ts';
@@ -22,7 +26,7 @@ import { Terminal } from './terminal.ts';
 
 // What a new agent is given: the files for its container, the content of its two folders, and the
 // interface of the template it is made from.
-const newAgent = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'agent');
+export const newAgent = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'agent');
 export const newAgentFiles: FileEntry[] = [{ path: 'Dockerfile', content: fs.readFileSync(path.join(newAgent, 'Dockerfile'), 'utf8') }];
 export const TEMPLATES = ['messenger', 'minimal'] as const;
 
@@ -31,7 +35,14 @@ export const TEMPLATES = ['messenger', 'minimal'] as const;
 export function agentData(agentId: number): string {
   return `agents/${agentId}`;
 }
-const FOLDERS = { files: '/workspace', home: '/home/agent' };
+export const FOLDERS = { files: '/workspace', home: '/home/agent' };
+
+// Whatever user a container has must be able to change what is in its folders.
+export function openFolder(folder: string): void {
+  for (const entry of fs.readdirSync(folder, { recursive: true, withFileTypes: true })) {
+    if (!entry.isSymbolicLink()) fs.chmodSync(path.join(entry.parentPath, entry.name), entry.isDirectory() ? 0o777 : 0o666);
+  }
+}
 
 // Puts there what a new agent begins with. From then on it belongs to the agent.
 export function fillFolders(agentId: number, template: (typeof TEMPLATES)[number]): void {
@@ -40,10 +51,7 @@ export function fillFolders(agentId: number, template: (typeof TEMPLATES)[number
   try {
     for (const name of Object.keys(FOLDERS)) fs.cpSync(path.join(newAgent, name), path.join(data, name), { recursive: true, verbatimSymlinks: true });
     fs.cpSync(path.join(newAgent, 'templates', template), path.join(data, 'files'), { recursive: true, verbatimSymlinks: true });
-    // Whatever user the container has must be able to change it.
-    for (const entry of fs.readdirSync(data, { recursive: true, withFileTypes: true })) {
-      if (!entry.isSymbolicLink()) fs.chmodSync(path.join(entry.parentPath, entry.name), entry.isDirectory() ? 0o777 : 0o666);
-    }
+    openFolder(data);
   } catch (e) {
     fs.rmSync(data, { recursive: true, force: true });
     throw e;
@@ -64,11 +72,11 @@ const fromHub = (agentId: number) => ({ 'x-grimbox-secret': madeUp('secret', age
 // ---------- what comes from the hub (HA-16) ----------
 
 // Where Claude Code looks for instructions and settings that are not the user's own.
-const SYSTEM = '/etc/claude-code';
+export const SYSTEM = '/etc/claude-code';
 
 // Where an agent finds the emails of its mailboxes, each mailbox a folder that it can only read (ML-6).
 const MAIL = '/mail';
-function mailFolders(agentId: number): Record<string, string> {
+export function mailFolders(agentId: number): Record<string, string> {
   return Object.fromEntries(mailboxesOf(agentId).map(({ id, name }) => {
     makeFolder(id);
     return [`${MAIL}/${name}`, mailboxData(id)];
@@ -85,62 +93,97 @@ export function agentsReachTheHubAt(address: string): void {
 const endpointsOf = (agentId: number) => all<{ id: number; name: string }>(
   'SELECT e.id, e.name FROM agent_endpoints a JOIN endpoints e ON e.id = a.endpoint_id WHERE a.agent_id = ? ORDER BY e.name', agentId);
 
-// Writes the part of an agent that is the hub's, anew for every start, and returns its folder.
-function fillSystem(agent: Agent): string {
-  const sub = `${agentData(agent.id)}/system`;
+// Writes the part of an agent that is the hub's, anew for every start, and returns its folder. What
+// runs beside the agent has a folder and a `token` of its own, and is `bare` when it is to have
+// nothing of the agent (HA-26).
+export function fillSystem(agent: Agent, sub = `${agentData(agent.id)}/system`, token = madeUp('token', agent.id), bare = false): string {
   const folder = dataFolder(sub);
   fs.rmSync(folder, { recursive: true, force: true });
   fs.cpSync(path.join(newAgent, 'system'), folder, { recursive: true });
   const notes = path.join(folder, 'CLAUDE.md');
   fs.writeFileSync(notes, fs.readFileSync(notes, 'utf8').replace('{name}', () => agent.name));
-  const mailboxes = mailboxesOf(agent.id);
+  const command = path.join(folder, 'hub');
+  fs.writeFileSync(command, fs.readFileSync(command, 'utf8').replace('{token}', () => token).replace('{address}', () => forAgents ?? ''));
+  const mailboxes = bare ? [] : mailboxesOf(agent.id);
   if (mailboxes.length) {
     const named = mailboxes.map((m) => `- \`${MAIL}/${m.name}/\`: ${addressOf(m)}`).join('\n');
     fs.appendFileSync(notes, fs.readFileSync(path.join(newAgent, 'mail.md'), 'utf8').replace('{mailboxes}', () => named).replace('{days}', String(getSettings().journal_days)));
   }
-  const endpoints = endpointsOf(agent.id);
+  const endpoints = bare ? [] : endpointsOf(agent.id);
   if (endpoints.length && !forAgents) throw new Error('The hub is not reachable for agents, so this one cannot have the tools of its endpoints. The log of the hub says why.');
   // With this file Claude Code uses the servers in it and no others.
   if (endpoints.length) {
-    const headers = { Authorization: `Bearer ${madeUp('token', agent.id)}` };
+    const headers = { Authorization: `Bearer ${token}` };
     const mcpServers = Object.fromEntries(endpoints.map((e) => [e.name, { type: 'http', url: `${forAgents}/${e.id}`, headers }]));
     fs.writeFileSync(path.join(folder, 'managed-mcp.json'), JSON.stringify({ mcpServers }, null, 2));
   }
   // Whatever user the container has must be able to read it.
   fs.chmodSync(folder, 0o755);
-  for (const name of fs.readdirSync(folder)) fs.chmodSync(path.join(folder, name), 0o644);
+  for (const name of fs.readdirSync(folder)) fs.chmodSync(path.join(folder, name), name === 'hub' ? 0o755 : 0o644);
   return sub;
 }
 
-// A request of an agent to one of its endpoints, at the address only containers reach. The agent
+// What runs for an agent in a container of its own, by what it proves itself with (HA-26). It is not
+// taken for the agent: what is open for the one is not open for the other.
+export type Apart = { agentId: number; credential: string; label: string; hasTools: boolean; depth: number };
+const apart = new Map<string, Apart>();
+export function admit(run: Apart): { token: string; dismiss: () => void } {
+  const token = crypto.randomBytes(32).toString('base64url');
+  apart.set(token, run);
+  return { token, dismiss: () => { apart.delete(token); } };
+}
+
+const same = (given: string, right: string) => {
+  const [a, b] = [given, right].map((text) => crypto.createHash('sha256').update(text).digest());
+  return crypto.timingSafeEqual(a, b);
+};
+
+// Which agent, or what runs for one, sent a request to the address only containers reach. It
 // proves itself with what the hub wrote into its part.
+function whoAsks(req: http.IncomingMessage): { agentId: number; hasTools: boolean; caller: Caller } | undefined {
+  const given = bearer(req) ?? '';
+  const run = apart.get(given);
+  if (run) return { agentId: run.agentId, hasTools: run.hasTools, caller: { label: run.label, credential: run.credential, depth: run.depth } };
+  const agent = all<{ id: number; name: string }>('SELECT id, name FROM agents').find(({ id }) => same(given, madeUp('token', id)));
+  return agent && { agentId: agent.id, hasTools: true, caller: { label: `Agent: ${agent.name}`, credential: `agent:${agent.id}`, depth: 0 } };
+}
+
+// A request of an agent: to one of its endpoints, or of the command `hub` (HA-29).
 export async function handleFromAgent(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-  const endpointId = Number(/^\/(\d+)$/.exec(req.url ?? '')?.[1]);
-  const given = Buffer.from(bearer(req) ?? '');
-  const agent = all<{ id: number; name: string }>('SELECT a.id, a.name FROM agent_endpoints e JOIN agents a ON a.id = e.agent_id WHERE e.endpoint_id = ?', endpointId || 0)
-    .find(({ id }) => { const right = Buffer.from(madeUp('token', id)); return given.length === right.length && crypto.timingSafeEqual(given, right); });
-  return handleOwnEndpoint(req, res, endpointId || 0, agent && { label: `Agent: ${agent.name}`, credential: `agent:${agent.id}` });
+  const [, endpoint, command, tool] = /^\/(?:(\d+)|(check|call)(?:\/([\w-]+))?)$/.exec(req.url ?? '') ?? [];
+  const who = whoAsks(req);
+  const its = who?.hasTools ? endpointsOf(who.agentId) : [];
+  if (!command) return handleOwnEndpoint(req, res, Number(endpoint ?? 0), its.some(({ id }) => id === Number(endpoint)) ? who!.caller : undefined);
+  if (!who) throw new HttpError(403, 'The hub does not know this agent.');
+  const text = await readText(req, LARGE_BODY);
+  const say = (status: number, answer: string) => { res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' }).end(answer); };
+  if (command === 'check') return say(200, checkTools(who.agentId));
+  // Its own tools the agent can try, but not what runs beside it: one of them could change the agent.
+  const own = apart.has(bearer(req) ?? '') ? undefined : toolsToTry(who.agentId);
+  const { ok, answer } = await callFromAgent(res, its.map(({ id }) => id), own, who.caller, tool ?? '', text);
+  return say(ok ? 200 : 422, answer);
 }
 
 // ---------- signing in to Claude (HA-14) ----------
 
 // In this variable Claude Code looks for a token to sign in with.
-const CLAUDE_TOKEN = 'CLAUDE_CODE_OAUTH_TOKEN';
+export const CLAUDE_TOKEN = 'CLAUDE_CODE_OAUTH_TOKEN';
 // The folder in which Claude Code keeps its sign-in. All agents have the same one, so whoever signs
 // in in one of them has signed in for all. Copies would not do: what renews a sign-in works once,
 // and only within one folder does Claude Code see to it that nobody else is renewing it.
 const SIGN_IN = '/var/sign-in';
+export const SIGN_IN_DATA = 'agents/sign-in';
 // The variables that name this folder. The first is for a plan of Claude, the second for an account
 // of the Console. The first is not documented: https://github.com/anthropics/claude-code/issues/79223
 const SIGN_IN_VARIABLES = ['CLAUDE_SECURESTORAGE_CONFIG_DIR', 'ANTHROPIC_CONFIG_DIR'];
 
 // What the container of an agent is given for it. An agent with a token of its own has no part in
 // the sign-in of the others.
-function signIn({ env }: Agent): Pick<ContainerSpec, 'env' | 'folders'> {
+export function signIn({ env }: Agent): Pick<ContainerSpec, 'env' | 'folders'> {
   if (env.some((e) => e.name === CLAUDE_TOKEN)) return { env: [], folders: {} };
   return {
     env: SIGN_IN_VARIABLES.map((name) => `${name}=${SIGN_IN}`),
-    folders: { [SIGN_IN]: 'agents/sign-in' },
+    folders: { [SIGN_IN]: SIGN_IN_DATA },
   };
 }
 
@@ -190,11 +233,39 @@ command -v bash >/dev/null && PROMPT_COMMAND="unset PROMPT_COMMAND; $claude" exe
 $claude
 exec sh`;
 
+// What the hub has of an agent for as long as something runs for it beside it (HA-26).
+export const runsOf = (agentId: number) => `${agentData(agentId)}/runs`;
+let made = 0;
+export const nextRun = () => ++made;
+
+// Deletes a folder of a run. Some of it belongs to the kernel, or to whoever the container ran as.
+export async function discard(agentId: number, sub: string, image?: string): Promise<void> {
+  const failed = await fs.promises.rm(dataFolder(sub), { recursive: true, force: true }).then(() => undefined, (e) => e);
+  const agent = getAgent(agentId);
+  if (!failed || !(image ?? agent)) return;
+  await asRoot(image ?? builtImageName(`agent-${agentId}`, agent!.files), path.posix.dirname(sub), ['rm', '-rf', path.posix.basename(sub)])
+    .catch((e) => console.error(`The folder ${dataFolder(sub)} has to be deleted by hand: ${e.message}`));
+}
+
+// At start the hub deletes what the runs of an earlier one have left.
+export async function removeOldRuns(): Promise<void> {
+  for (const { id } of all<{ id: number }>('SELECT id FROM agents')) if (fs.existsSync(dataFolder(runsOf(id)))) await discard(id, runsOf(id));
+}
+
 class AgentRunner extends ServiceRunner<Agent> {
   // Runs in place of the interface, so that an agent whose interface is broken can be repaired (HA-13).
   readonly terminal: Terminal;
+  // What runs for the agent at this moment (HA-26).
+  readonly runs = new Set<{ end: () => void; gone: Promise<void> }>();
   // How many times in a row the interface has not said whether the agent is at work.
   private silent = 0;
+  // A copy of the folders of the agent that is right for as long as it sleeps, and how many use each copy.
+  private copied: string | undefined;
+  private copying: Promise<string> | undefined;
+  private wanting = 0;
+  private readonly users = new Map<string, number>();
+  // Nothing more is started for an agent that is being removed.
+  isLeaving = false;
 
   constructor(agentId: number) {
     super({
@@ -249,6 +320,75 @@ class AgentRunner extends ServiceRunner<Agent> {
     });
   }
 
+  // The agent may change its folders from now on.
+  protected override container(stopped: AbortSignal): ReturnType<ServiceRunner<Agent>['container']> {
+    const old = this.copied;
+    this.copied = undefined;
+    if (old && !this.wanting && !this.users.get(old)) void discard(this.id, old);
+    return super.container(stopped);
+  }
+
+  // Runs `work` with a copy of the folders of the agent as they are at this moment, which nobody
+  // changes (HA-26). An agent that sleeps is copied once. One that is awake is held still
+  // meanwhile, so that no file is caught half written and no link is put in the place of a folder.
+  async withCopy<T>(work: (copy: string) => Promise<T>): Promise<T> {
+    let copy: string;
+    this.wanting++;
+    try {
+      this.copying ??= this.sleeper.undisturbed((running) => this.copy(running)).finally(() => { this.copying = undefined; });
+      copy = await this.copying;
+      this.users.set(copy, (this.users.get(copy) ?? 0) + 1);
+    } finally {
+      this.wanting--;
+    }
+    try {
+      return await work(copy);
+    } finally {
+      const left = this.users.get(copy)! - 1;
+      if (left) this.users.set(copy, left);
+      else {
+        this.users.delete(copy);
+        if (copy !== this.copied) void discard(this.id, copy);
+      }
+    }
+  }
+
+  private async copy(running: Running | undefined): Promise<string> {
+    if (this.copied) return this.copied;
+    const copy = `${runsOf(this.id)}/copy-${nextRun()}`;
+    fs.mkdirSync(dataFolder(copy), { recursive: true });
+    try {
+      await this.held(running, () => copyFolders(this.id, Object.keys(FOLDERS), copy));
+    } catch (e) {
+      await discard(this.id, copy);
+      throw e;
+    }
+    if (!running) this.copied = copy;
+    return copy;
+  }
+
+  // Copies only the folder with the tools of the agent into the sub-folder `to` of the hub's data.
+  copyTools(to: string): Promise<void> {
+    return this.sleeper.undisturbed((running) => this.held(running, () => copyFolders(this.id, ['files/tools'], to)));
+  }
+
+  private async held<T>(running: Running | undefined, work: () => Promise<T>): Promise<T> {
+    if (!running) return work();
+    await docker.pauseContainer(running.id);
+    try { return await work(); } finally { await docker.unpauseContainer(running.id); }
+  }
+
+  // Runs `work` with the container of the agent, which stays awake for as long as that takes.
+  withContainer<T>(work: (id: string) => Promise<T>): Promise<T> {
+    return this.sleeper.use((running) => work(running.id));
+  }
+
+  // Ends what runs for the agent and waits until nothing is left of it.
+  private async endRuns(): Promise<void> {
+    for (const { end } of this.runs) end();
+    await Promise.all([...this.runs].map(({ gone }) => gone));
+  }
+
   // HA-5: a start that failed is not repeated by whoever happens to have the interface open.
   override use<T>(fn: (address: string) => Promise<T>): Promise<T> {
     if (this.state === 'asleep' && getAgent(this.id)?.error) return Promise.reject(new Error('It could not be started. The settings of the agent say why.'));
@@ -262,7 +402,10 @@ class AgentRunner extends ServiceRunner<Agent> {
   // Reads what the interface tells at this moment. For the agent this is no use.
   async look(): Promise<void> {
     const running = this.sleeper.current;
-    if (running) await ping(this.id, running.address!, LOOK_MS);
+    if (!running) return;
+    // What the agent has made for others since then is shown to the admin (HA-24).
+    refreshAgentTools(this.id);
+    await ping(this.id, running.address!, LOOK_MS);
   }
 
   override stop(): Promise<void> {
@@ -270,15 +413,35 @@ class AgentRunner extends ServiceRunner<Agent> {
     return super.stop();
   }
 
-  override change(fn: () => void): Promise<void> {
+  override async change(fn: () => void): Promise<void> {
     this.terminal.end();
+    await this.endRuns();
     return super.change(fn);
   }
 
-  override remove(): Promise<void> {
+  override async remove(): Promise<void> {
+    this.isLeaving = true;
     this.terminal.end();
+    await this.endRuns();
     return super.remove();
   }
+}
+
+// Copies some of the folders of an agent into the sub-folder `to` of the hub's data, with everything
+// in them as it is, links as links.
+async function copyFolders(agentId: number, folders: string[], to: string): Promise<void> {
+  const data = agentData(agentId);
+  const cwd = dataFolder(data);
+  const there = folders.filter((folder) => fs.existsSync(path.join(cwd, folder)));
+  if (!there.length) return;
+  const what = [...there, path.posix.relative(data, to)];
+  const run = promisify(execFile);
+  // A hub that is not root can neither read all that belongs to others nor make a copy that is theirs.
+  const uid = process.getuid!();
+  if (uid && (await run('find', [...there, '!', '-uid', String(uid), '-print', '-quit'], { cwd })).stdout) {
+    const image = await ensureImage({ files: getAgent(agentId)!.files, owner: `agent-${agentId}` });
+    await asRoot(image, data, ['cp', '-a', ...what]);
+  } else await run('cp', ['-a', '--reflink=auto', ...what], { cwd });
 }
 
 // The runner of each agent.

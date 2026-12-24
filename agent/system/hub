@@ -1,0 +1,21 @@
+#!/bin/sh
+# What the hub offers to programs in this container.
+case "$1 $#" in
+'check 1') set -- check ;;
+'call 2' | 'call 3') body=$3; set -- "call/$2" ;;
+*)
+  cat >&2 <<'HELP'
+hub check                      says how the files in /workspace/tools were understood
+hub call <tool> ['<JSON>']     calls a tool of your endpoints, named without mcp__<endpoint>__, or tries one of
+                               your own, and prints what it answers. When it cannot be called or reports an
+                               error, that is printed as an error and the command fails.
+HELP
+  exit 2 ;;
+esac
+answer=$(curl --silent --show-error --write-out '\n%{http_code}' --header 'Authorization: Bearer {token}' --data-binary "${body:-{\}}" "{address}/$1") || exit
+[ "${answer##*
+}" = 200 ] || exec >&2
+printf '%s\n' "${answer%
+*}"
+[ "${answer##*
+}" = 200 ]

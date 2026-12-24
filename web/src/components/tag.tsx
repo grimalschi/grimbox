@@ -62,7 +62,7 @@ export function RunDot({ state, error }: { state: string; error?: string | null 
   return <span role="img" aria-label={label} title={label} className={cn('size-[7px] shrink-0 rounded-full', DOTS[color], pulse && 'animate-pulse')} />;
 }
 
-const KIND: Record<string, string> = { image: 'Image', files: 'Files', remote: 'Remote', hub: 'The hub itself' };
+const KIND: Record<string, string> = { image: 'Image', files: 'Files', remote: 'Remote', hub: 'The hub itself', agent: 'Agent' };
 
 export function KindTag({ kind }: { kind: string }) {
   return <Tag>{KIND[kind] ?? kind}</Tag>;
