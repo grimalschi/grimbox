@@ -234,6 +234,11 @@ place, and the chat goes on meanwhile. The folder is a git repository, so a chan
 back. If the interface breaks all the same, *Terminal* in the settings of the agent runs Claude
 Code without it.
 
+A new agent has a browser, Chrome, which Claude Code uses with `agent-browser`. An agent from before
+gets one when the lines about the browser in [`agent/Dockerfile`](agent/Dockerfile) are put into the
+Dockerfile in its settings. Tell it in a chat that it has `agent-browser` now, and ask it to take
+`interface/start.sh` from [`agent/files`](agent/files), with which more sign-ins outlast its sleep.
+
 A program that has to be installed as root is added to the Dockerfile in the settings of the
 agent. A container of your own works too: name its image there after `FROM`. It has to serve an
 interface over HTTP on the port given in `PORT`.

@@ -3,9 +3,11 @@
 // answers in place of the model.
 import { test, after, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { chromium, type Browser, type Page } from 'playwright';
 import { startHub, keepPackages, setupNotes, buildInterface, docker, dockerHostAddress, exampleFiles, port, waitFor, ROOT, PASSWORD } from './helpers.ts';
 import { startModel } from './doubles.ts';
@@ -202,6 +204,25 @@ test('A-21: the admin works with an agent through its list of chats', async (t) 
     assert.deepEqual([asks(), asks('-H', 'Origin: http://localhost:8080'), asks('-H', 'Origin: https://example.com'), asks('-H', 'Origin: null')], ['200', '200', '403', '403']);
   });
 
+  // A site that signs its visitor in until the browser is closed: the cookie has no end of its own.
+  const site = http.createServer(({ url, headers }, res) => {
+    const isIn = url === '/in' || headers.cookie === 'who=clerk';
+    res.writeHead(200, { 'Content-Type': 'text/html', ...(isIn && { 'Set-Cookie': 'who=clerk' }) });
+    res.end(`<title>${isIn ? 'Welcome back' : 'Please sign in'}</title>`);
+  });
+  const sitePort = port();
+  // Not waited for in silence: the site has to answer meanwhile.
+  const inBrowser = async (...args: string[]) => (await promisify(execFile)('docker', ['exec', `${hub.prefix}agent-${id}`, 'agent-browser', ...args])).stdout.trim();
+
+  await step('Claude Code uses a browser with a window', async () => {
+    await new Promise<void>((resolve) => site.listen(sitePort, dockerHostAddress(), resolve));
+    await say(`run: agent-browser open http://${dockerHostAddress()}:${sitePort}/in`);
+    await waitFor('the page to be open', async () => (await inBrowser('get', 'title')) === 'Welcome back');
+    assert.doesNotMatch(await inBrowser('eval', 'navigator.userAgent'), /Headless/);
+    // Its sandbox keeps what breaks out of a page from the files of the agent.
+    assert.doesNotMatch(docker('exec', `${hub.prefix}agent-${id}`, 'ps', '-eo', 'args'), /--no-sandbox/);
+  });
+
   const notice = () => frame().getByRole('status');
   const asleep = () => notice().filter({ hasText: 'The agent is asleep. Press any key to wake it up.' });
   const wake = async () => {
@@ -228,6 +249,20 @@ test('A-21: the admin works with an agent through its list of chats', async (t) 
     assert.deepEqual(await chats(), ['About slowly 3 and with care', 'About hello there']);
   });
 
+  await step('what was signed in to in its browser still is', async () => {
+    await change({ idle_s: 300 });
+    const isSignedIn = async () => {
+      await inBrowser('open', `http://${dockerHostAddress()}:${sitePort}/`);
+      assert.equal(await inBrowser('get', 'title'), 'Welcome back');
+      await inBrowser('close');
+    };
+    await isSignedIn();
+    // A browser that was killed has left its lock, which names the container it ran in.
+    docker('exec', `${hub.prefix}agent-${id}`, 'sh', '-c', 'ln -sfn elsewhere-30 "$AGENT_BROWSER_PROFILE/SingletonLock"');
+    await isSignedIn();
+    site.close();
+  });
+
   // What the agent is told by a command that puts its changed interface in place.
   const restarts = async (changed: string) => {
     fs.rmSync(folder('told'), { force: true });
@@ -238,7 +273,6 @@ test('A-21: the admin works with an agent through its list of chats', async (t) 
   };
 
   await step('the agent changes its interface in the middle of a chat, which goes on', async () => {
-    await change({ idle_s: 300 });
     // The numbers of the processes in which the chats run.
     const consoles = () => docker('exec', `${hub.prefix}agent-${id}`, 'sh', '-c', 'cat /tmp/consoles-8080/*.pid | xargs ps -o pid= -p');
     const before = consoles();

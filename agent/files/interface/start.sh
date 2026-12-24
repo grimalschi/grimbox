@@ -9,7 +9,9 @@ bun install --silent || exit
   (cd .. && rm -f .git/*.lock && git init --quiet && git add --all && git commit --quiet --message 'The agent as it was created')
 
 trap 'again=1; kill -HUP $server' HUP      # restart.ts
-trap 'asleep=1; kill -TERM $server' TERM   # the hub puts the agent to sleep
+# The hub puts the agent to sleep. The interface is told first, so that it begins nothing any more. A
+# browser that is closed keeps its sign-ins.
+trap 'asleep=1; kill -TERM $server; timeout 5 agent-browser close >/dev/null 2>&1' TERM
 until [ "$asleep" ]; do
   again=
   bun server.ts & server=$!

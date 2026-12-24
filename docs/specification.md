@@ -756,6 +756,14 @@ a function or an agent. What else is use of an agent is said in HA-8.
   Several calls are thought about at the same time, each in a chat of its own, which the
   messenger shows in its search only. The settings show when a trigger was called last and
   why that failed, and there it can be tried.
+- **HA-22 Browser.** The container of a new agent has a browser, Google Chrome, and the
+  command `agent-browser`, with which Claude Code uses it. The browser has a window, on a
+  screen that nobody sees, because some sites turn away one without. Its own sandbox is on,
+  so that what breaks out of a page does not get at the files of the agent. All chats of
+  the agent share the browser. What is signed in to there stays signed in while the agent
+  sleeps, also where the site means it to end with the browser: the browser is closed
+  before the container is stopped. A browser that was killed with its container opens again
+  as well, without such sign-ins.
 
 ## 17. Mail
 
@@ -1036,8 +1044,9 @@ scenario may depend on a service on the internet.
   of the agent, opens a second chat, goes back to the first while the second goes on, and
   finds both in the list by their titles, the second marked because its answer came while
   nobody looked. Claude Code uses a tool of an endpoint chosen in the settings, and finds
-  the sign-in to Claude made in another agent. The agent sleeps under the open page; a key
-  wakes it and the conversation goes on. In a chat the agent changes its interface: the
+  the sign-in to Claude made in another agent. It opens a site in its browser, where it is
+  still signed in after a sleep. The agent sleeps under the open page; a key wakes it and
+  the conversation goes on. In a chat the agent changes its interface: the
   page shows the change by itself and the chat goes on; a change that does not work is not
   put in place. An agent whose interface no longer starts is repaired by Claude Code in
   the terminal. The list of agents tells how many chats of another agent hold something
