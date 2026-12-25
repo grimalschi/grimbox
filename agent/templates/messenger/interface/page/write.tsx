@@ -32,6 +32,7 @@ export function Write() {
   const isWorking = useKnown((known) => !!known.chat && known.chat.state !== 'idle');
   const notice = useKnown((known) => known.notice);
   const isReady = useKnown((known) => known.isReady);
+  const isLeft = useKnown((known) => known.isLeft);
   const commands = useKnown((known) => known.offers.commands);
   const field = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -42,7 +43,8 @@ export function Write() {
     field.current!.style.height = 'auto';
     field.current!.style.height = `${field.current!.scrollHeight}px`;
   }, [text, isReady]);
-  useLayoutEffect(() => { if (hasKeys) field.current!.focus(); }, [id]);
+  // Whoever opens a chat, or comes back to the page, writes at once.
+  useLayoutEffect(() => { if (hasKeys && !isLeft) field.current!.focus(); }, [id, isLeft]);
 
   // The commands that begin with what is written.
   const begun = isClosed ? undefined : /^\/(\S*)$/.exec(text)?.[1].toLowerCase();

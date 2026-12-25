@@ -21,6 +21,8 @@ const known = {
   tasks: [] as Planned[],
   // The tasks are shown in place of a chat.
   isTasks: false,
+  // People have gone to another page of the hub, which keeps this one for a while.
+  isLeft: false,
   // What stands above the place to write: what is wrong with the connection for example.
   notice: undefined as { text: string; action?: string; act?: () => void } | undefined,
   // What is written in the chats and not sent, by their identifiers; '' is the new one.
@@ -91,7 +93,7 @@ export function connect(): void {
   const opened = async () => {
     failures = 0;
     become({ notice: undefined });
-    if (document.hidden) send({ isHidden: true });
+    if (isHidden()) send({ isHidden: true });
     // Times are meant as they are where people are.
     send({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone });
     // What has come already is not asked for again.
@@ -133,10 +135,21 @@ function check(): void {
   }, SILENCE_MS);
 }
 addEventListener('online', check);
-document.addEventListener('visibilitychange', () => {
-  // What comes while nobody looks counts as not seen.
-  if (socket) send({ isHidden: document.hidden });
-  if (!document.hidden) check();
+
+const isHidden = () => document.hidden || now.isLeft;
+// What comes while nobody looks counts as not seen. A new connection begins with this.
+function turned(): void {
+  if (socket?.readyState === WebSocket.OPEN) send({ isHidden: isHidden() });
+  if (!isHidden()) check();
+}
+document.addEventListener('visibilitychange', turned);
+// The hub tells the page when it hides it and when it shows it again, and keeps one that answers.
+addEventListener('message', ({ source, data }) => {
+  if (source !== parent || typeof data?.hidden !== 'boolean') return;
+  parent.postMessage({ understood: true }, '*');
+  if (data.hidden === now.isLeft) return;
+  become({ isLeft: data.hidden });
+  turned();
 });
 
 const asItem = ({ id, text, files }: { id: string; text: string; files: string[] }): Item => ({ id, kind: 'user', text, files, waits: true });

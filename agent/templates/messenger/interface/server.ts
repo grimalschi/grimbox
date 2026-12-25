@@ -81,7 +81,7 @@ const offers = () => ({ model: memory.model ?? '', effort: memory.effort ?? '', 
 
 // `chat` is the one that a page shows. `turn` is a number that the page gives each time it turns to
 // another chat: by it the page knows whether it still asks for a chat when that arrives. A page is
-// hidden while another tab of the browser is in front of it.
+// hidden while another tab of the browser is in front of it, or another page of the hub in its place.
 type PageData = { chat?: string; turn?: number; isHidden?: boolean };
 type Page = ServerWebSocket<PageData>;
 const pages = new Set<Page>();

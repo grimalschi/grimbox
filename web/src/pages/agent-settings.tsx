@@ -1,7 +1,7 @@
 // The settings of a hosted agent: its container, and what it printed. Its browser and its terminal have
 // pages of their own.
 import { useEffect, useState, type FormEvent } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
+import { Link, useNavigate, useOutletContext, useParams } from 'react-router';
 import { Ellipsis, Globe, SquareTerminal, Trash2 } from 'lucide-react';
 import { run, useOp } from '@/lib/api.ts';
 import { plural } from '@/lib/format.ts';
@@ -51,6 +51,7 @@ export function AgentSettingsPage() {
   const { data: mail } = useOp<Mail>('mailbox_list');
   const [a, setA] = useState<any>(null);
   const [busy, setBusy] = useState(false);
+  const closeInterface = useOutletContext<(id: number) => void>();
   const confirm = useConfirm();
   const navigate = useNavigate();
   // The form is filled once; what the hub reports later (state, output) is read from `data`.
@@ -63,7 +64,9 @@ export function AgentSettingsPage() {
   const save = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
-    await run('agent_update', { id, name: a.name, files: a.files, env: a.env, idle_s: a.idle_s, stop_s: a.stop_s, sites: a.sites, sites_approval: a.sites_approval, approval_function_id: a.approval_function_id, endpoint_ids: a.endpoint_ids, mailbox_ids: a.mailbox_ids }, 'Agent saved');
+    const saved = await run<{ restarted: boolean }>('agent_update', { id, name: a.name, files: a.files, env: a.env, idle_s: a.idle_s, stop_s: a.stop_s, sites: a.sites, sites_approval: a.sites_approval, approval_function_id: a.approval_function_id, endpoint_ids: a.endpoint_ids, mailbox_ids: a.mailbox_ids }, 'Agent saved');
+    // The admin may have gone to it already.
+    if (saved?.restarted) closeInterface(id);
     setBusy(false);
   };
   const openTerminal = async () => {

@@ -1,5 +1,6 @@
 // Dragging things of a list with the pointer.
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from 'react';
+import { takeKeyboard } from '@/lib/keyboard.ts';
 
 export type Point = { x: number; y: number };
 
@@ -60,7 +61,7 @@ export function useDrag<T, P>(list: RefObject<HTMLElement | null>, { placeAt, dr
     };
     const pickUp = () => {
       wasHeld = isHeld.current = true;
-      agent?.blur();
+      if (agent) takeKeyboard(agent);
       document.documentElement.toggleAttribute('data-dragging', true);
       setHeld(() => what);
       frame = requestAnimationFrame(follow);

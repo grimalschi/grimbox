@@ -120,9 +120,10 @@ let stopped = false;    // nothing runs behind the console until somebody asks f
 let failures = 0;
 let retry;
 let version;            // of the interface when this page was loaded
+let hidden = false;     // people have gone to another page of the hub, which keeps this one for a while
 
 function send(message) {
-  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
 }
 
 // The console has the size of the page used last. A page shows it in the size of another one
@@ -154,6 +155,7 @@ function connect() {
   socket.onopen = () => {
     // Times of tasks are meant as they are where people are.
     send({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+    send({ hidden });
     show(chat);
   };
   socket.onmessage = ({ data }) => {
@@ -172,7 +174,7 @@ function connect() {
       notice();
       term.reset();
       term.write(message.screen);
-      if (consoleShown()) term.focus();
+      if (consoleShown() && !hidden) term.focus();
     }
     if (message.moved) chat = message.moved;
     if (message.ended) stop('Claude Code has ended. Press any key to open the chat again.');
@@ -198,6 +200,16 @@ function show(id) {
   fit.fit();
   send({ show: id, ...size() });
 }
+
+// The hub tells the page when it hides it and when it shows it again, and keeps one that answers.
+addEventListener('message', ({ source, data }) => {
+  if (source !== parent || typeof data?.hidden !== 'boolean') return;
+  parent.postMessage({ understood: true }, '*');
+  if (data.hidden === hidden) return;
+  hidden = data.hidden;
+  send({ hidden });
+  if (!hidden && consoleShown()) term.focus();
+});
 
 // Any key or a click brings back a console that has stopped.
 for (const event of ['keydown', 'mousedown']) {

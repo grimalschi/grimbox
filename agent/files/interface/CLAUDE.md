@@ -32,6 +32,11 @@ says whether the interface works.
 - Other containers on the machine can reach it. It answers only the hub, which sends the value of
   `GRIMBOX_SECRET` in the header `X-Grimbox-Secret`, and what asks from inside the container, but
   not a page from elsewhere, whose requests name another `Origin`.
+- When people go to another page of the hub, yours stays open for half a minute, hidden. The hub tells it
+  with `postMessage`: `{hidden: true}`, and `{hidden: false}` when it has been loaded and when they are
+  back. A page that answers `{understood: true}` to `parent` counts what comes meanwhile as not seen,
+  leaves the keyboard alone, and puts the caret back when it is shown again: in some browsers it is lost.
+  One that does not answer is closed at once while you are at work.
 - Its address is the key to you. Nothing from a stranger, a web page for example, may run at it.
 - The hub asks for `/ping`. `{"status": "HealthyBusy"}` keeps you awake; an open page does not.
   `{"status": "Healthy", "unread": 2}` shows a 2 beside your name: that many chats hold something

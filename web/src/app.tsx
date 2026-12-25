@@ -49,7 +49,7 @@ export function App() {
         {/* An agent has two pages: its interface, and its settings among everything that is managed. From
             these its browser and its terminal open. */}
         <Route path="agents" element={<LastAgent />} />
-        <Route path="agents/:id" element={<ById page={AgentPage} />} />
+        <Route path="agents/:id" element={<AgentPage />} />
         <Route path="manage/agents" element={<AgentsPage />} />
         <Route path="manage/agents/:id" element={<ById page={AgentSettingsPage} />} />
         <Route path="manage/agents/:id/browser" element={<ById page={AgentBrowserPage} />} />

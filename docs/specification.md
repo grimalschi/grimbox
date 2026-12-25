@@ -725,8 +725,8 @@ a function or an agent. What else is use of an agent is said in HA-8.
      that waits for an answer does not keep the agent awake; after the sleep it shows
      that its question was not answered.
   4. A chat in which Claude ended its work, or asked something, while nobody had the chat
-     open is marked in the list until somebody opens it. The number of these chats is
-     what the hub is told (HA-8).
+     open is marked in the list until somebody opens it. In a page that the hub has hidden
+     (HA-33) it is not open. The number of these chats is what the hub is told (HA-8).
 - **HA-12 Changing the interface.** The agent changes the files of its interface, and the
   change takes effect when it restarts the interface. The command for this starts the
   changed interface beside the running one first, and looks whether the page and
@@ -1028,6 +1028,20 @@ a function or an agent. What else is use of an agent is said in HA-8.
   depends on the folder it is in. The hub keeps the folders and the order, so they are the same in
   every browser. Which folders are closed each browser keeps for itself; the ones around an agent
   open with its page.
+
+- **HA-33 Left and back.** An interface stays open for half a minute after the admin has gone to
+  another agent or another page of the hub. Whoever is back by then finds it as it was: what was
+  written and not sent, what was opened, how far it was scrolled. What was just said to an agent
+  that sleeps still reaches it. Meanwhile the interface is hidden, and the hub takes the keyboard
+  from it. An interface that was not there yet when it was left is closed at once. After the admin
+  has restarted the agent, changed it or opened its terminal, its interface is opened anew.
+
+  The hub tells the page in the frame when it hides it and when it shows it again, with
+  `postMessage`: `{"hidden": true}` or `{"hidden": false}`. It tells it as well each time it has been
+  loaded. A page that knows this answers with `{"understood": true}`. Both interfaces of a new agent
+  do: to them a hidden page is one that nobody has open (HA-11), it leaves the keyboard alone, and
+  whoever is back writes on at once. A page that does not answer would take what the agent says for
+  seen, so it is closed at once while its agent is at work.
 
 ## 17. Mail
 
@@ -1428,3 +1442,13 @@ scenario may depend on a service on the internet.
   when it moves at once. The menus move, rename and remove as well. What is moved stands in its place
   before the hub has answered, and goes back when the hub refuses. Another browser shows the same
   folders, and has none of them closed.
+- **A-31 Left and back.** In a real browser the admin writes to an agent in the messenger, goes to
+  another one before it is sent, uses that one, and is back: the words are there, the files that were
+  open are, and they write on without a click. The same holds for the consoles of the minimal
+  interface, and after a look at another page of the hub. What the agent says meanwhile is counted
+  until the admin is back. What is written to an agent that sleeps reaches it, although the admin has
+  gone to another one before it was awake. No key reaches an interface that is hidden. One that does
+  not know that it is hidden is closed while its agent is at work, and stays otherwise, as often as it
+  is left. A page that stands in for an interface is not kept. After a restart, and after a change in
+  the settings, also one that takes its time, the interface is opened anew. Half a minute after it was
+  left an interface is closed, and not before.

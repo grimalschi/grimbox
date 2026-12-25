@@ -55,7 +55,7 @@ function useGlide(list: RefObject<HTMLElement | null>, landed?: Entry) {
 // Nothing but the folders changes, so nothing else is read again.
 const change = <T,>(name: string, input: object) => run<T>(name, input, undefined, 'folder_list');
 
-export function AgentList() {
+export function AgentList({ onRestart }: { onRestart: (id: number) => void }) {
   const agents = useOp<any[]>('agent_list', undefined, { every: 4000 }).data ?? [];
   const { data: stored } = useOp<Entry[]>('folder_list', undefined, { every: 4000 });
   // What is moved stands in its new place before the hub has answered.
@@ -158,7 +158,7 @@ export function AgentList() {
             {unread > 99 ? '99+' : unread}
           </span>
         )}
-        <Menu row={row} folders={folders} isHidden={isRenamed} onMove={move} onNewFolder={() => createFolder(row)} onRename={() => setRenamed(id)} onRemove={() => removeFolder(entry)} />
+        <Menu row={row} folders={folders} isHidden={isRenamed} onRestart={onRestart} onMove={move} onNewFolder={() => createFolder(row)} onRename={() => setRenamed(id)} onRemove={() => removeFolder(entry)} />
         {place?.row === key && <Mark {...place} />}
       </div>
     );
@@ -194,16 +194,15 @@ function Mark({ edge, depth }: Place) {
 
 // The menu of an agent or a folder. Its button takes the place of the number under the pointer; where there is
 // none, the agent that is open has it all the time, and so has an open folder.
-function Menu({ row, folders, isHidden, onMove, onNewFolder, onRename, onRemove }: {
-  row: Row; folders: Row[]; isHidden: boolean; onMove: (move: Move) => void; onNewFolder: () => void; onRename: () => void; onRemove: () => void;
+function Menu({ row, folders, isHidden, onRestart, onMove, onNewFolder, onRename, onRemove }: {
+  row: Row; folders: Row[]; isHidden: boolean; onRestart: (id: number) => void; onMove: (move: Move) => void; onNewFolder: () => void; onRename: () => void; onRemove: () => void;
 }) {
   const entry = row.entry!;
   const { id, name, holds } = entry;
   const navigate = useNavigate();
   const restart = async () => {
     await run('agent_restart', { id });
-    // Its page opens the interface anew.
-    if (location.pathname === `/agents/${id}`) navigate(location.pathname, { replace: true, state: { restarted: Date.now() } });
+    onRestart(id);
   };
   return (
     <DropdownMenu>

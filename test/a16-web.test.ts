@@ -252,7 +252,7 @@ test('A-16: the admin works through the web interface', async (t) => {
       await cell.click({ position: { x: width - 6, y: height / 2 } });
       await button(what).first().waitFor();
     }
-    assert.deepEqual(await page.evaluate(() => [document.documentElement.scrollHeight, document.querySelector('main')!.scrollHeight > 400]), [400, true]);
+    assert.deepEqual(await page.evaluate(() => [document.documentElement.scrollHeight, document.querySelector('main > div')!.scrollHeight > 400]), [400, true]);
     await page.setViewportSize({ width: 1280, height: 900 });
   });
 

@@ -80,13 +80,13 @@ function start(agentId: number): void {
 
 operation({
   name: 'agent_list',
-  description: 'Lists the hosted agents, each with its state, whether it can do nothing until somebody signs the hub in to Claude, and the number of its chats that hold something nobody has seen and what it will do later, if its interface tells that. A hosted agent is a folder with everything that makes the agent, its interface included, and a container with Claude Code that works in it and sleeps until it is used.',
+  description: 'Lists the hosted agents, each with its state, whether it can do nothing until somebody signs the hub in to Claude, and if its interface tells that, whether it is at work, the number of its chats that hold something nobody has seen and what it will do later. A hosted agent is a folder with everything that makes the agent, its interface included, and a container with Claude Code that works in it and sleeps until it is used.',
   input: {},
   run: async () => {
     // What is new in an agent only its interface knows.
     const running = all<{ id: number }>('SELECT id FROM agents').filter(({ id }) => agentRunners.state(id) === 'running');
     await Promise.all(running.map(({ id }) => agentRunners.of(id).look()));
-    return all('SELECT * FROM agents ORDER BY name COLLATE NOCASE').map((r) => summary(parseAgent(r)));
+    return all('SELECT * FROM agents ORDER BY name COLLATE NOCASE').map((r) => ({ ...summary(parseAgent(r)), at_work: agentRunners.of(r.id).isAtWork }));
   },
 });
 
@@ -136,7 +136,7 @@ operation({
 
 operation({
   name: 'agent_update',
-  description: 'Changes the name of a hosted agent, its container, the endpoints whose tools it has, the mailboxes it can read, or the sites it reaches. What is not given stays as it is. The container is stopped and started again, without waiting for the start, unless nothing but its list of sites and who is asked for approval changes.',
+  description: 'Changes the name of a hosted agent, its container, the endpoints whose tools it has, the mailboxes it can read, or the sites it reaches. What is not given stays as it is. The container is stopped and started again, without waiting for the start, unless nothing but its list of sites and who is asked for approval changes; `restarted` says which it was.',
   input: { id, ...agentInput },
   required: ['id'],
   redact: redactEnv,
@@ -152,12 +152,14 @@ operation({
     });
     if (goesOn(old, a) && isChosen('endpoint', old.id, changes.endpoint_ids) && isChosen('mailbox', old.id, changes.mailbox_ids)) {
       change();
-      return listChanged('agent', old.id);
+      listChanged('agent', old.id);
+      return { restarted: false };
     }
     await agentRunners.of(old.id).change(change);
     listChanged('agent', old.id);
     if (JSON.stringify(old.files) !== JSON.stringify(a.files)) await removeImage(old);
     start(old.id);
+    return { restarted: true };
   },
 });
 

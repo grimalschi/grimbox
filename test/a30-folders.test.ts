@@ -271,7 +271,7 @@ test('A-30: the admin arranges the agents by dragging them', async (t) => {
 
   await step('names one folder after another while the page of an agent is loaded again', async () => {
     // As that of an agent that is starting is, every other second.
-    const loadAgain = () => page.locator('iframe').evaluate((frame) => new Promise<void>((resolve) => {
+    const loadAgain = () => page.locator('iframe:visible').evaluate((frame) => new Promise<void>((resolve) => {
       frame.addEventListener('load', () => resolve(), { once: true });
       (frame as HTMLIFrameElement).src += '';
     }));

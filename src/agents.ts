@@ -315,6 +315,8 @@ class AgentRunner extends ServiceRunner<Agent> {
   readonly runs = new Set<{ end: () => void; gone: Promise<void> }>();
   // How many times in a row the interface has not said whether the agent is at work.
   private silent = 0;
+  // What it said when somebody looked at the list last.
+  private said: { status?: unknown } | undefined;
   // A copy of the folders of the agent that is right for as long as it sleeps, and how many use each copy.
   private copied: string | undefined;
   private copying: Promise<string> | undefined;
@@ -463,7 +465,11 @@ class AgentRunner extends ServiceRunner<Agent> {
     if (!running) return;
     // What the agent has made for others since then is shown to the admin (HA-24).
     refreshAgentTools(this.id);
-    await ping(this.id, running.address!, LOOK_MS);
+    this.said = await ping(this.id, running.address!, LOOK_MS) ?? this.said;
+  }
+
+  get isAtWork(): boolean {
+    return this.state === 'running' && this.said?.status === 'HealthyBusy';
   }
 
   override stop(): Promise<void> {
@@ -614,6 +620,10 @@ function headersFor(req: http.IncomingMessage, agentId: number, key: string): ht
   return { ...headers, ...fromHub(agentId) };
 }
 
+// A page that the hub shows while there is no interface says so to the web interface around it, which has
+// nothing to keep then (HA-33).
+const STAND_IN = `<script>addEventListener('message', ({ source, data }) => { if (source === parent && typeof data?.hidden === 'boolean') parent.postMessage({ standIn: true }, '*'); });</script>`;
+
 // How long a page waits for the container to start before the hub shows that it is starting. The
 // first start builds the image, for which neither a person nor a proxy waits in silence.
 const PATIENCE_MS = 3000;
@@ -645,7 +655,7 @@ export async function handleAgentRequest(req: http.IncomingMessage, res: http.Se
   // What a person sees while there is no interface. All but a failure passes, so it is looked at again.
   const say = (status: number, title: string, more: string, passes = true) => {
     if (passes) res.setHeader('Refresh', '2');
-    sendHtml(res, status, page('Agent', `<h1>${title}</h1>${more}`), {});
+    sendHtml(res, status, page('Agent', `<h1>${title}</h1>${more}${STAND_IN}`), {});
   };
   const forPerson = /^(GET|HEAD)$/.test(req.method!) && req.headers.accept?.includes('text/html');
   if (forPerson) {

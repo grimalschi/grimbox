@@ -5,6 +5,7 @@ import { Link, NavLink, Outlet, useLocation } from 'react-router';
 import { Bot, Cable, CalendarClock, LogOut, Mail, ScrollText, Server, Settings, ShieldCheck, SlidersHorizontal, SquareFunction, Waypoints } from 'lucide-react';
 import { signOut, useOp } from '@/lib/api.ts';
 import { plural } from '@/lib/format.ts';
+import { AgentFrames, useOpenAgents } from '@/components/agent-frames.tsx';
 import { AgentList, LIST, ROW } from '@/components/agent-list.tsx';
 import { WaitingApproval } from '@/components/approval.tsx';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip.tsx';
@@ -81,6 +82,7 @@ export function Shell() {
   const [managed, setManaged] = useState('/manage/agents');
   const here = pathname.replace(/\/(browser|terminal)$/, '');
   if (!withAgents && managed !== here) setManaged(here);
+  const agents = useOpenAgents();
   return (
     <div className="flex h-screen overflow-hidden">
       <aside className="flex w-60 shrink-0 flex-col border-r bg-sidebar">
@@ -92,7 +94,7 @@ export function Shell() {
             <Side to={managed} icon={SlidersHorizontal} label="Manage" open={!withAgents} />
           </div>
         </div>
-        {withAgents ? <AgentList /> : <Sections />}
+        {withAgents ? <AgentList onRestart={agents.close} /> : <Sections />}
         <div className="relative">
           {/* The page that lists them all needs no other to show one. */}
           <WaitingApproval waiting={pathname === '/approvals' ? [] : waiting} />
@@ -114,9 +116,12 @@ export function Shell() {
           </nav>
         </div>
       </aside>
-      {/* `relative`: the hidden fields of checkboxes would make the whole page longer otherwise. */}
-      <main className="relative min-w-0 flex-1 overflow-y-auto" id="main">
-        <Outlet />
+      <main className="relative min-w-0 flex-1" id="main">
+        {/* `relative`: the hidden fields of checkboxes would make the whole page longer otherwise. */}
+        <div className="relative size-full overflow-y-auto">
+          <Outlet context={agents.close} />
+        </div>
+        {agents.open.length > 0 && <AgentFrames {...agents} />}
       </main>
     </div>
   );

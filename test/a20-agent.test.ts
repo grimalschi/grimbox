@@ -139,7 +139,8 @@ test('A-20: an agent sleeps when nobody uses it, and wakes with its folder', asy
 
   // What the interface tells of chats that hold something new is known of the agent also while it
   // sleeps. Anything but a number of them is none.
-  const unread = async () => (await hub.op('agent_list')).find((a: any) => a.id === id).unread;
+  const listed = async () => (await hub.op('agent_list')).find((a: any) => a.id === id);
+  const unread = async () => (await listed()).unread;
   assert.equal(await unread(), 0);
   for (const [told, known] of [['"2"', 0], ['-1', 0], ['1.5', 0], ['3', 3]] as const) {
     await fetch(`${base}unread/${encodeURIComponent(told)}`);
@@ -163,7 +164,9 @@ test('A-20: an agent sleeps when nobody uses it, and wakes with its folder', asy
   await fetch(`${base}busy`);
   await sleep(5000);
   assert.equal(await state(id), 'running', 'it works although nobody uses it');
+  assert.equal((await listed()).at_work, true);
   await fetch(`${base}free`);
+  assert.equal((await listed()).at_work, false);
   await asleep(id);
 
   // Who leaves before there is an answer does not keep it awake.

@@ -40,7 +40,9 @@ process.on('unhandledRejection', failed);
 
 // ---------- chats ----------
 
-type Page = ServerWebSocket<{ chat?: Chat }>;
+// The hub hides a page while another one is open there in its place.
+type PageData = { chat?: Chat; isHidden?: boolean };
+type Page = ServerWebSocket<PageData>;
 type State = 'idle' | 'working' | 'blocked' | 'done' | 'error';
 
 const pages = new Set<Page>();
@@ -155,7 +157,7 @@ class Chat {
   // A report with an identifier is about one of the things the program does, not about the program.
   report({ state, id }: { state?: string; id?: string }): void {
     if (id) return;
-    if (this.state === 'working' && state !== 'working' && !this.viewers.size) markSeen(this.id, false);
+    if (this.state === 'working' && state !== 'working' && [...this.viewers].every((page) => page.data.isHidden)) markSeen(this.id, false);
     this.state = state === 'clear' ? 'idle' : state as State;
     if (state === 'working') this.fresh = false;
     this.keep();
@@ -182,7 +184,7 @@ class Chat {
     page.data.chat?.hide(page);
     page.data.chat = this;
     latest = this.id;
-    markSeen(this.id, true);
+    if (!page.data.isHidden) markSeen(this.id, true);
     this.resize(cols, rows);
     this.screen.write('', () => {
       if (page.data.chat !== this) return;
@@ -300,7 +302,7 @@ setInterval(() => {
 // The packages the page loads files from, by the beginning of their addresses.
 const PACKAGES: Record<string, string> = { xterm: '@xterm', font: '@fontsource-variable' };
 
-const server = Bun.serve<{ chat?: Chat }>({
+const server = Bun.serve<PageData>({
   port: PORT,
   async fetch(req, server) {
     const { pathname } = new URL(req.url);
@@ -357,9 +359,14 @@ const server = Bun.serve<{ chat?: Chat }>({
       page.send(await list());
     },
     async message(page, text) {
-      const { show, type, cols, rows, zone } = JSON.parse(String(text));
+      const { show, type, cols, rows, zone, hidden } = JSON.parse(String(text));
       if (zone) useZone(zone);
-      else if (show) {
+      else if (hidden !== undefined) {
+        page.data.isHidden = hidden;
+        if (hidden || !page.data.chat) return;
+        markSeen(page.data.chat.id, true);
+        refresh(100);
+      } else if (show) {
         // The chat with this identifier, the last one, or a new one. One in which nothing has been
         // said yet is as good as a new one, unless somebody else is about to say something in it.
         const id = show === 'new' ? [...running].find((chat) => chat.fresh && !chat.isShown(page))?.id : show === 'last' ? latest ?? (await savedChats())[0]?.sessionId : show;
