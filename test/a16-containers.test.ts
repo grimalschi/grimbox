@@ -4,11 +4,11 @@ import { test, after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { startHub, SMALL, askingModel, call, clientOf, connect, docker, dockerHostAddress, inBox, isUp, makeBox, openChat, port, slotOf, waitFor } from './helpers.ts';
+import { startHub, SMALL, askingModel, call, clientOf, connect, docker, dockerHostAddress, inBox, isUp, keepImage, makeBox, openChat, port, slotOf, waitFor } from './helpers.ts';
 import { startModel } from './doubles.ts';
 
 const hub = await startHub('a16');
-const model = await startModel(dockerHostAddress(), port());
+const model = await startModel(dockerHostAddress(), await port());
 before(() => hub.signIn());
 after(async () => { model.close(); await hub.cleanup(); });
 
@@ -25,6 +25,7 @@ const create = async (name: string, more: object = {}): Promise<number> => (awai
 const ran = (items: { kind: string; result?: string }[]) => items.find(({ kind }) => kind === 'tool')?.result ?? JSON.stringify(items);
 
 test('A-16: Claude works in a standard container, in one with a browser, and in one that is made from any image', async () => {
+  await keepImage('browser');
   const [standard, browser, alpine, bare] = await Promise.all([
     create('Standard'), create('Browser', { container: 'browser' }), create('Alpine', { container: 'own', files: SMALL }),
     // There is not even a shell in it.
@@ -75,6 +76,17 @@ test('A-16: Claude works in a standard container, in one with a browser, and in 
   await hub.op('box_remove', { id: bare });
 });
 
+test('BX-4: a container of the admin lies on a standard one, and takes only the room of what it adds', async () => {
+  const id = await create('Adds', { container: 'own', files: [{ path: 'Dockerfile', content: 'FROM standard\nUSER root\nRUN echo hello > /etc/greeting\nUSER agent\n' }] });
+  await isUp(hub, id);
+  assert.match((await inBox(hub, id, ['sh', '-c', 'cat /etc/greeting; id -un; command -v uv'])).out, /^hello\nagent\n\S+\/uv$/);
+  assert.doesNotMatch((await inBox(hub, id, ['cat', '/etc/claude-code/CLAUDE.md'])).out, /starts with this command/);
+  const layersOf = (owner: string): string[] => JSON.parse(docker('image', 'inspect', docker('images', '-q', `${hub.prefix}box-${owner}`), '--format', '{{json .RootFS.Layers}}'));
+  const [its, shared] = [layersOf(String(id)), layersOf('standard')];
+  assert.deepEqual([its.slice(0, shared.length), its.length], [shared, shared.length + 1]);
+  await hub.op('box_remove', { id });
+});
+
 test('A-16: an image that is being built is waited for, and one that cannot start says why until it is corrected', async () => {
   const slow = await create('Slow', { container: 'own', files: dockerfile(`RUN sleep 4 # ${Date.now()}`) });
   assert.equal(await state(slow), 'starting', 'nobody waits for it');
@@ -117,7 +129,7 @@ test('A-16: an image that is being built is waited for, and one that cannot star
 
 test('A-16: a box sleeps when nothing goes on in it, and wakes with everything that was in it', async () => {
   const id = await makeBox(hub, 'Sleeper', {
-    env, files: { 'programs/echo.mjs': 'process.stdin.once("data", (d) => console.log(JSON.stringify({ result: JSON.parse(d).arguments.question })));' },
+    env, files: { 'programs/echo.mjs': 'process.stdin.once("data", (d) => console.log(JSON.parse(d).question));' },
     offers: { slots: { echo: { title: 'Echo', run: 'node programs/echo.mjs' } } }, idle_s: 3,
   });
   const chat = await openChat(hub, id);

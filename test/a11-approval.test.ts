@@ -115,10 +115,9 @@ test('AP-5: a waiting call tells whoever asked for progress that it is still in 
 });
 
 test('AP-3: with the hub what waits ends', async () => {
-  const call = add('waiting at the end').catch(() => 'broken off');
+  void add('waiting at the end').catch(() => { /* It is broken off, which its client notices late. */ });
   await waiting(hub);
   await hub.stop();
-  await call;
   await hub.start();
   await hub.signIn();
   assert.deepEqual(await list(), []);

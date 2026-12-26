@@ -12,7 +12,7 @@ import { startModel } from './doubles.ts';
 buildInterface();
 
 const hub = await startHub('a14');
-const model = await startModel(dockerHostAddress(), port());
+const model = await startModel(dockerHostAddress(), await port());
 let browser: Browser;
 let page: Page;
 let id = 0;

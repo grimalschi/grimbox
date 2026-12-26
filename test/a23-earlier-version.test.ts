@@ -81,7 +81,7 @@ function makeEarlier(): void {
 }
 
 makeEarlier();
-const mailPort = port();
+const mailPort = await port();
 // Somebody finds that the first start takes long, and breaks it off.
 const hub = await startHub('a23', { dataDir, brokenOffAt: 'the agent Clerk is a box now', env: { GRIMBOX_MAIL_DOMAIN: 'in.example.test', GRIMBOX_MAIL_PORT: String(mailPort) } });
 after(() => hub.cleanup());
@@ -101,6 +101,10 @@ test('A-23: the hub starts on data of an earlier version, and has everything in 
   assert.deepEqual(clerk.tasks.map((it: any) => [it.name, it.title, it.when, it.isPaused, it.problem]).sort(), [['orders', 'Orders', 'When an email comes to orders', false, null], ['report', 'The weekly report', 'At 18:00, only on Friday', true, null]]);
   assert.deepEqual(clerk.webhooks.map((it: any) => [it.name, it.title, it.answers]), [['new-order', 'New order', 'claude']]);
   assert.match(hub.output(), /the trigger New order of Clerk is a webhook now, with another address/);
+  // What it did not have to be given may still be missing. Without a sign-in Claude cannot answer then.
+  const { value: address } = await hub.op('secret_show', { kind: 'webhook_address', id: clerk.webhooks[0].id });
+  const order = async (body: string) => (await fetch(address, { method: 'POST', body })).status;
+  assert.deepEqual([await order('{"note": "x"}'), await order('{"order": 5}')], [400, 502]);
 
   // What it had over its endpoint is a connection to the server, which is a box, with the same restrictions or more.
   const { connections: [own, ofHub] } = await get('Clerk').then((it) => ({ connections: it.connections.sort((a: any) => (a.name === 'notes' ? -1 : 1)) }));

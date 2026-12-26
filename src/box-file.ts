@@ -1,7 +1,8 @@
 // What a box has and what it offers, as it says it in one file (OF-1): `box.yaml` in its folder. Here the file
 // is read and understood. What does not fit is explained in plain words, for the box to correct.
-import { load } from 'js-yaml';
+import { CORE_SCHEMA, load, mergeTag } from 'js-yaml';
 import { PATTERNS_MAX, readNarrower, readSchema, type Left, type Schema } from './values.ts';
+import { readWhen } from './when.ts';
 
 export const BOX_FILE = 'box.yaml';
 export const FILE_MAX = 256 * 1024;
@@ -118,13 +119,13 @@ function restrictionOf(rule: unknown, tool: string, left: Left): Restriction {
 
 function needsOf(given: unknown): Needs {
   if (given === undefined) return {};
-  if (!isMap(given)) return wrong('needs names values, each with its kind: text, secret, or host:<port> for an address');
+  if (!isMap(given)) return wrong('needs names values, each with its kind: text, secret, or address:<port> for an address');
   return Object.fromEntries(Object.entries(given).map(([name, need]) => {
     if (!VARIABLE.test(name)) wrong(`needs: ${name} is no name of a variable`);
     const { kind, description = '', ...more } = isMap(need) ? need : { kind: need };
     only(more, [], `needs: ${name}: `);
-    const [, port] = /^host:([1-9]\d{0,4})$/.exec(String(kind)) ?? [];
-    if (kind !== 'text' && kind !== 'secret' && !(Number(port) < 65_536)) wrong(`needs: ${name} is text, secret or an address with its port, such as host:3306`);
+    const [, port] = /^address:([1-9]\d{0,4})$/.exec(String(kind)) ?? [];
+    if (kind !== 'text' && kind !== 'secret' && !(Number(port) < 65_536)) wrong(`needs: ${name} is text, secret or an address with its usual port, such as address:3306. What the address is the admin enters`);
     if (typeof description !== 'string' || description.length > 500) wrong(`needs: the description of ${name} is a text of up to 500 characters`);
     return [name, port ? { kind: 'address', port: Number(port), description } : { kind, description }];
   }));
@@ -217,10 +218,10 @@ function taskOf(about: About, fields: Fields): Task {
   const time = doneBy(fields, ['when', 'mail'], 'it does not say when: when with a time or a cron expression, or mail with a mailbox');
   const mail = [fields.mail ?? []].flat();
   if (mail.some((name) => typeof name !== 'string')) wrong('mail is the name of a mailbox, or a list of such names');
-  return {
-    ...about, ...(time === 'when' ? { when: textOf(fields.when, 'when', 200) } : { mail }), ...(fields.zone !== undefined && { zone: textOf(fields.zone, 'zone', 100) }),
-    ...(fields.chat !== undefined && { chat: textOf(fields.chat, 'chat', 100) }), ...doerOf(fields),
-  };
+  const zone = fields.zone === undefined ? undefined : textOf(fields.zone, 'zone', 100);
+  const when = time === 'when' ? textOf(fields.when, 'when', 200) : undefined;
+  if (when) readWhen(when, zone ?? 'UTC');
+  return { ...about, ...(when ? { when } : { mail }), ...(zone && { zone }), ...(fields.chat !== undefined && { chat: textOf(fields.chat, 'chat', 100) }), ...doerOf(fields) };
 }
 
 const READ: { [S in Section]: (about: About, fields: Fields, left: Left) => Says[S] } = { slots: slotOf, webhooks: webhookOf, tasks: taskOf };
@@ -240,11 +241,20 @@ type Misread = { entry: string; reason: string };
 // Its entries, each as it was written.
 export type BoxFile = { [S in Section]: Record<string, unknown> } & { wrong: Misread[] };
 
+// With `&db` and `<<: *db` a part can be said once for several entries. Then a small file could stand for one without end.
+const YAML = { schema: CORE_SCHEMA.withTags([mergeTag]), maxAliases: 100 };
+const WEIGHT_MAX = 2_000_000;
+function weigh(value: unknown, left = { weight: WEIGHT_MAX }): void {
+  if ((left.weight -= typeof value === 'string' ? value.length : 1) < 0) throw new Error();
+  if (value && typeof value === 'object') for (const part of Object.values(value)) weigh(part, left);
+}
+
 const nothing = (...misread: Misread[]): BoxFile => ({ slots: {}, webhooks: {}, tasks: {}, wrong: misread });
 
 export function understandFile(text: string): BoxFile {
   let file: unknown;
-  try { file = load(text, { maxAliases: 0 }); } catch (e: any) { return nothing({ entry: BOX_FILE, reason: `it is not YAML: ${String(e.message).split('\n')[0]}` }); }
+  try { file = load(text, YAML); } catch (e: any) { return nothing({ entry: BOX_FILE, reason: `it is not YAML: ${String(e.message).split('\n')[0]}` }); }
+  try { weigh(file); } catch { return nothing({ entry: BOX_FILE, reason: 'it says too much, once all that it repeats is written out' }); }
   if (file === undefined || file === null) return nothing();
   if (!isMap(file)) return nothing({ entry: BOX_FILE, reason: 'it has no sections' });
   const read = nothing(...Object.keys(file).filter((section) => !SECTIONS.includes(section as Section)).map((section) => ({ entry: section, reason: `this section is not known; known are ${SECTIONS.join(', ')}` })));

@@ -104,6 +104,36 @@ const filesIn = (boxId: number, folder: string): [string, string][] => {
 function headerOf(text: string): Record<string, any> {
   try { return (load(HEADER.exec(text)?.[1] ?? '') as Record<string, any>) ?? {}; } catch { return {}; }
 }
+// Programs that answered a call were spoken with in another way: they got a step as a line of JSON, and printed a line with
+// its result or an error. This one does it for them.
+const AS_BEFORE = 'as-before.mjs';
+const BRIDGE = `// Asks a program in the way of an earlier version of the hub: node programs/${AS_BEFORE} '<command>'
+import { spawn } from 'node:child_process';
+import readline from 'node:readline';
+
+let given = '';
+for await (const part of process.stdin) given += part;
+const program = spawn('sh', ['-c', process.argv[2]], { stdio: ['pipe', 'pipe', 'inherit'] });
+program.stdin.write(JSON.stringify({ step: 'start', arguments: JSON.parse(given) }) + '\\n');
+for await (const line of readline.createInterface({ input: program.stdout })) {
+  let said;
+  try { said = JSON.parse(line); } catch { /* It is no answer. */ }
+  if (said?.result === undefined && said?.error === undefined) { console.error(line); continue; }
+  console.log(said.error ?? JSON.stringify(said.result));
+  program.kill();
+  process.exit(said.error === undefined ? 0 : 1);
+}
+process.exit(2);
+`;
+function asBefore(boxId: number, line: string): string {
+  const folder = path.join(dataFolder(boxData(boxId)), 'files', 'programs');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, AS_BEFORE), BRIDGE);
+  fs.chmodSync(folder, 0o777);
+  fs.chmodSync(path.join(folder, AS_BEFORE), 0o666);
+  return `node programs/${AS_BEFORE} '${line.replaceAll("'", `'\\''`)}'`;
+}
+
 const firstLine = (text: string, or: string) => text.trim().split('\n')[0].slice(0, 100).trim() || or;
 
 async function convertAgent({ id, files }: { id: number; files: string }): Promise<void> {
@@ -127,7 +157,7 @@ async function convertAgent({ id, files }: { id: number; files: string }): Promi
     const { description = name, input, output, run: line, state = 'read', approval, session } = headerOf(text);
     const about = text.replace(HEADER, '').trim();
     file.slots[nameFor(name, file.slots)] = {
-      title: firstLine(String(description), name), description: String(description), ...(line ? { run: `cd tools && ${line}` } : { claude: about || String(description) }),
+      title: firstLine(String(description), name), description: String(description), ...(line ? { run: session ? `cd tools && ${line}` : asBefore(id, `cd tools && ${line}`) } : { claude: about || String(description) }),
       ...(state === 'write' ? {} : { ephemeral: true }), ...(session && { session: true }), ...(input && { input }), ...(output && { output }), ...(approval && { approval: true }),
     };
   }
@@ -175,8 +205,9 @@ function limited(what: 'input' | 'output', schema: any): object {
     return what === 'input' && its.type === 'string' && !its.enum && !its.pattern && !its.format && its.maxLength === undefined ? { ...its, maxLength: 20_000 } : its;
   };
   const fields = bound(schema)?.properties;
+  const its = { type: 'object', properties: fields, required: (schema?.required ?? []).filter((name: string) => Object.hasOwn(fields ?? {}, name)) };
   try {
-    if (fields && Object.keys(fields).length && readSchema(fields, what, { patterns: PATTERNS_MAX }, what === 'input')) return { [what]: fields };
+    if (fields && Object.keys(fields).length && readSchema(its, what, { patterns: PATTERNS_MAX }, what === 'input')) return { [what]: its };
   } catch { /* told below */ }
   return what === 'output' ? { output: { answer: { type: 'string' } } } : {};
 }

@@ -4,7 +4,8 @@ import { test, after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { readNarrower, fit } from '../src/values.ts';
+import { understandFile } from '../src/box-file.ts';
+import { readNarrower, readSchema, fit } from '../src/values.ts';
 import { startHub, awake, clientOf, connect, decide, docker, inBox, makeBox, publish, setupNotes, textOf, waitFor } from './helpers.ts';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 
@@ -110,6 +111,23 @@ test('SL-2: what cannot be a restriction is said when it is published', async ()
   for (const [name, [, reason]] of Object.entries(wrong)) assert.match(said.split('\n').find((line) => line.startsWith(`slots.${name}: `))!, reason);
   assert.match(said, /^slots\.none: tools names what others can use/m);
   assert.ok(!(await call('list_notes')).isError);
+});
+
+test('OF-8, OF-9: a part of the file can be said once for several entries, and a value can be left out', () => {
+  const { slots, wrong } = understandFile(`slots:
+  look: &db { title: Look, mcp: node programs/db.mjs, needs: { DB: address:3306 }, tools: { list: } }
+  change: { <<: *db, title: Change, tools: { set: { approval: true } } }
+`);
+  assert.deepEqual([wrong, slots.change], [[], { title: 'Change', mcp: 'node programs/db.mjs', needs: { DB: 'address:3306' }, tools: { set: { approval: true } } }]);
+  // What a small file repeats can be without end.
+  const letters = [...'abcdefghijklmnopqrstuvwxyz'];
+  const bomb = letters.map((letter, i) => `${letter}: &${letter} [${i ? `*${letters[i - 1]}, *${letters[i - 1]}` : 'x, x'}]`).join('\n');
+  for (const text of [bomb, 'slots: &a\n  x: *a\n']) assert.deepEqual(understandFile(text).wrong, [{ entry: 'box.yaml', reason: 'it says too much, once all that it repeats is written out' }]);
+
+  const order = readSchema({ type: 'object', properties: { order: { type: 'integer' }, note: { type: 'boolean' }, page: { type: 'integer', default: 1 } }, required: ['order'] }, 'it');
+  assert.deepEqual([fit(order, { order: 5 }), fit(order, { order: 5, note: true })], [{ order: 5, page: 1 }, { order: 5, note: true, page: 1 }]);
+  assert.throws(() => fit(order, { note: true }), /order is missing/);
+  assert.throws(() => readSchema({ type: 'object', properties: { order: { type: 'integer' } }, required: ['ordre'] }, 'it'), /it says in required what is none of its fields/);
 });
 
 test('OF-7: a restriction made to hold up the hub does not', async () => {

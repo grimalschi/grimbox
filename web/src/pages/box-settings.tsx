@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { Globe, Plus, RotateCw, SquareTerminal, Trash2, X } from 'lucide-react';
-import { op, run, useOp } from '@/lib/api.ts';
+import { run, useOp } from '@/lib/api.ts';
 import { ago, plural } from '@/lib/format.ts';
 import { cn } from '@/lib/utils.ts';
 import { useConfirm } from '@/components/confirm.tsx';
@@ -18,8 +18,14 @@ export type Kind = 'standard' | 'browser' | 'own';
 const CONTAINERS: { value: Kind; title: string; about: string }[] = [
   { value: 'standard', title: 'Standard', about: 'Debian with Node.js, Bun, Python, git and the usual commands.' },
   { value: 'browser', title: 'With a browser', about: 'The same with Google Chrome, which Claude can use and in which you sign in to sites for it.' },
-  { value: 'own', title: 'Of your own', about: 'Built from a Dockerfile, with any Linux image as its base. Claude Code is brought into it.' },
+  { value: 'own', title: 'Of your own', about: 'Built from a Dockerfile. With FROM standard or FROM browser it adds to one of these, and takes only the room of what it adds.' },
 ];
+const OWN = `# FROM browser is the standard container with a browser. Any other Linux image will do as well.
+FROM standard
+USER root
+# RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+USER agent
+`;
 
 export function ContainerChoice({ value, onChange }: { value: Kind; onChange: (value: Kind) => void }) {
   return (
@@ -142,16 +148,12 @@ export function BoxSettingsPage() {
   const navigate = useNavigate();
   const { state } = useLocation();
   const set = (patch: Partial<Box>) => setForm((now) => ({ ...now!, ...patch }));
-  // One of your own begins as the one of the hub that the box has.
-  const choose = async (container: Kind) => {
-    set({ container });
-    if (container === 'own' && !(form ?? data)!.files.length) set({ files: (await op<{ files: Box['files'] }>('box_container_files')).files });
-  };
+  const choose = (container: Kind) => set({ container, ...(container === 'own' && !(form ?? data)!.files.length && { files: [{ path: 'Dockerfile', content: OWN }] }) });
   // The form is filled once; what the hub reports later is read from `data`.
   useEffect(() => {
     if (!data || form) return;
     setForm(data);
-    if (state?.isOwn) void choose('own');
+    if (state?.isOwn) choose('own');
   }, [data]);
   if (!data || !form) return null;
   const { id } = data;

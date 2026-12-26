@@ -5,19 +5,20 @@ import crypto from 'node:crypto';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { limitBefore } from './allowances.ts';
 import type { Answering } from './box-file.ts';
-import { NotNow, asCommand, startAnswering, type Run } from './runs.ts';
-import { Broken, Talk, claudeCommand, type Answer, type Step } from './talk.ts';
+import { NotNow, asCommand, askOnce, startAnswering, type Run } from './runs.ts';
+import { Broken, Talk, claudeCommand, readOutcome, type Answer, type Step } from './talk.ts';
 import { CallFailure, approved, cancelled, mayGo, staysWithin, type CallContext } from './checks.ts';
 import { getBox, type Connection } from './db.ts';
 import type { Entry } from './entries.ts';
 import { journalEnd, journalStart, keepWork, wentThrough } from './journal.ts';
-import { maskAll, secretsOf } from './mask.ts';
+import { LARGE_BODY } from './http.ts';
+import { mask, maskAll, secretsOf } from './mask.ts';
 import { calledOf, shownBy, type Shown } from './slots.ts';
 import { fit, type Schema } from './values.ts';
 
 // How long one step may take, how long a session waits for the next one, and how long and how many
 // steps it may last in all. What the admin takes to decide does not count.
-export const STEP_MS = 10 * 60_000;
+const STEP_MS = 10 * 60_000;
 const IDLE_MIN = 5;
 // How soon a session that nobody goes on with gives way when another call waits for a place.
 const LEFT_MS = 30_000;
@@ -55,43 +56,76 @@ const masked = <T>(boxId: number, value: T): T => maskAll(value, secretsOf(getBo
 
 // ---------- what does it ----------
 
-// Whoever answers, from the start to the end.
-type Worker = { run: Run; talk: Talk };
+// What is to answer, who asks, in a sentence for Claude, and when nobody waits for it any more.
+type Asking = { boxId: number; asks: Answering; who: string; label: string; depth: number; signal: AbortSignal };
+const askingFor = ({ slot }: Called, asks: Answering, ctx: CallContext, signal: AbortSignal): Asking => ({
+  boxId: slot.box_id, asks, who: `You are asked through your slot “${slot.says!.title}”.`, label: `${getBox(slot.box_id)!.name} (${slot.name})`, depth: ctx.caller.depth + 1, signal,
+});
 
-// Starts Claude or the program that `asks` says, who is told that `who` asks. `over` is told when it can do nothing
-// more, although nobody ended it.
-export async function hire(it: { boxId: number; asks: Answering; who: string; label: string; depth: number; signal: AbortSignal }, over: (why: string) => void): Promise<Worker> {
-  const { boxId, asks, who, label, depth, signal } = it;
+// Starts Claude or the program that is to answer.
+async function engage({ boxId, asks, label, depth, signal }: Asking): Promise<Run> {
   if (depth > DEPTH_MAX) throw refused(`boxes have called each other ${DEPTH_MAX} times already.`);
   const run = await startAnswering({
     boxId, ephemeral: asks.ephemeral, isPublished: !!asks.run, isClaude: !asks.run, label, depth, signal, makeRoom: () => makeRoom(boxId, asks.ephemeral),
     command: asks.run ? asCommand(asks.run) : claudeCommand(asks, crypto.randomUUID()),
   });
-  void run.gone.then(() => {
-    endSessionsOf(run.credential);
-    over('Whoever answered has ended without being asked to.');
-  });
-  return { run, talk: new Talk(asks, who, run, secretsOf(getBox(boxId)), over) };
+  void run.gone.then(() => endSessionsOf(run.credential));
+  return run;
 }
 
-const hireFor = ({ slot }: Called, asks: Answering, ctx: CallContext, signal: AbortSignal, over: (why: string) => void) => hire({
-  boxId: slot.box_id, asks, who: `You are asked through your slot “${slot.says!.title}”.`, label: `${getBox(slot.box_id)!.name} (${slot.name})`, depth: ctx.caller.depth + 1, signal,
-}, over);
+// Whoever can be spoken with, from the start to the end: Claude, or a program that leads a session. `over` is told when it
+// can do nothing more, although nobody ended it.
+type Worker = { run: Run; talk: Talk };
+async function hire(it: Asking, over: (why: string) => void = () => {}): Promise<Worker> {
+  const run = await engage(it);
+  void run.gone.then(() => over('Whoever answered has ended without being asked to.'));
+  return { run, talk: new Talk(it.asks, it.who, run, secretsOf(getBox(it.boxId)), over) };
+}
+const keepWorkOf = (journalId: number, { talk }: Worker) => keepWork(journalId, talk.takeWork());
 
-// Asks and waits for the answer, but no longer than a step may take.
-export async function answerOf({ run, talk }: Worker, ...said: Parameters<Talk['ask']>): Promise<Answer> {
-  let late = false;
-  const limit = setTimeout(() => { late = true; run.end(); }, STEP_MS);
+// It has taken longer than a step may.
+export class Late extends Broken {
+  constructor() { super(`It did not answer within ${STEP_MS / 60_000} minutes.`); }
+}
+
+// Waits for what a run says, but no longer than a step may take, and ends it when one of these signals does.
+async function inTime<T>(run: Run, work: () => Promise<T>, ...signals: AbortSignal[]): Promise<T> {
+  const limit = AbortSignal.timeout(STEP_MS);
+  const all = [limit, ...signals];
+  for (const signal of all) signal.addEventListener('abort', run.end);
   try {
-    return await talk.ask(...said);
-  } catch (e) {
-    throw late ? new Broken(`It did not answer within ${STEP_MS / 60_000} minutes.`) : e;
-  } finally {
-    clearTimeout(limit);
+    const it = await work();
+    for (const signal of all) signal.throwIfAborted();
+    return it;
+  } catch (e) { throw limit.aborted ? new Late() : e; } finally {
+    for (const signal of all) signal.removeEventListener('abort', run.end);
   }
 }
 
-export const keepWorkOf = (journalId: number, { talk }: Worker) => keepWork(journalId, talk.takeWork());
+// Has Claude or a program answer once, and keeps what it did on the way. `onStart` is told when it has begun: from then on it
+// may have been done, whatever happens.
+export async function answerOnce(it: Asking, given: object, journalId: number, onStart = () => {}): Promise<Answer> {
+  const { boxId, asks, signal } = it;
+  const worker = asks.run ? undefined : await hire(it);
+  const run = worker?.run ?? await engage(it);
+  try {
+    signal.throwIfAborted();
+    onStart();
+    if (worker) return await inTime(run, () => worker.talk.ask('start', given), signal);
+    return await inTime(run, async () => {
+      const its = await askOnce(run, given, LARGE_BODY, run.end);
+      let said = its.log;
+      try { return readOutcome(asks, its); } catch (e) {
+        // What it has printed is no answer, so it is for the admin too.
+        said += `\n${its.printed}`;
+        throw e;
+      } finally { keepWork(journalId, mask(said.trim(), secretsOf(getBox(boxId)))); }
+    }, signal);
+  } finally {
+    if (worker) keepWorkOf(journalId, worker);
+    run.end();
+  }
+}
 
 // Whatever goes wrong while a box works is told to the admin; the caller learns what follows for it.
 function failure(e: any, begun: boolean, label: string): CallFailure {
@@ -116,34 +150,23 @@ const GONE = (label: string) => refused(`${label} is not available any more.`);
 async function callOnce(ctx: CallContext, called: Called, tool: Shown | undefined, its: Answering | undefined, label: string, given: Values): Promise<CallToolResult> {
   const { caller, signal } = ctx;
   const started = Date.now();
-  const name = its?.name ?? label;
-  const jid = journalStart(caller, calledOf(called.connection), name, given);
+  const jid = journalStart(caller, calledOf(called.connection), its?.name ?? label, given);
   let args = given;
-  let worker: Worker | undefined;
   let begun = false;
-  const stop = () => worker?.run.end();
   try {
     if (!its || !tool) throw GONE(label);
     args = accepted(its.input, given);
     await mayGo({ ctx, connection: called.connection, tool, label, journalId: jid }, given, args);
-    worker = await hireFor(called, its, ctx, signal, () => {});
-    // Whoever asked has gone: nobody could be told any more.
-    signal.addEventListener('abort', stop);
-    if (signal.aborted) throw cancelled();
-    begun = true;
-    const { error, result: out } = masked(called.slot.box_id, await answerOf(worker, 'start', args));
+    const { error, result: out } = masked(called.slot.box_id, await answerOnce(askingFor(called, its, ctx, signal), args, jid, () => { begun = true; }));
     journalEnd(jid, started, error ? 'tool error' : 'ok', error, args);
     if (error) return { content: [{ type: 'text', text: error }], isError: true };
     const isStructured = !!out && typeof out === 'object' && !Array.isArray(out);
     return { content: [{ type: 'text', text: typeof out === 'string' ? out : JSON.stringify(out) }], ...(isStructured && { structuredContent: out as Values }) };
   } catch (e) {
+    // Nobody could be told any more.
     const failed = signal.aborted ? cancelled() : failure(e, begun, label);
     journalEnd(jid, started, failed.kind, failed.detail ?? failed.message, args);
     throw failed;
-  } finally {
-    signal.removeEventListener('abort', stop);
-    if (worker) keepWorkOf(jid, worker);
-    stop();
   }
 }
 
@@ -236,7 +259,7 @@ function endSessionsOf(owner: string): void {
 }
 
 // Callers often leave a session without ending it. The one that was left first makes room.
-export function makeRoom(boxId: number, isBeside: boolean): boolean {
+function makeRoom(boxId: number, isBeside: boolean): boolean {
   const left = [...sessions.values()].filter((s) => s.called.slot.box_id === boxId && s.tool.ephemeral === isBeside && s.ended === undefined && !s.doing && Date.now() - s.since > LEFT_MS);
   left.sort((a, b) => a.since - b.since)[0]?.end('ok', 'It made room for another call, because nobody took a step.');
   return left.length > 0;
@@ -362,13 +385,14 @@ async function pass(ctx: CallContext, s: Session, tool: Shown, label: string, st
       await approved(`${step.name} of ${label}`, request, jid, { boxId: caller.boxId, signal, ...(isStart && { beyond: () => limitBefore(connection, tool.name) }) }).finally(goOn);
       if (isStart) wentThrough(s.journalId);
     } else if (isStart) await staysWithin({ ctx: { caller, signal }, connection, tool, label, journalId: s.journalId }).finally(goOn);
-    s.worker ??= await hireFor(called, s.tool, ctx, signal, (why) => s.end('failed', why));
+    s.worker ??= await hire(askingFor(called, s.tool, ctx, signal), (why) => s.end('failed', why));
+    const { run, talk } = s.worker;
     signal.throwIfAborted();
     // From here on it may have been done, whatever happens. The caller is no longer waited for.
     begun = true;
     const { n } = s;
     s.before.push({ step: step.name, arguments: brief(args) });
-    const { result: out, error, steps } = masked(called.slot.box_id, await answerOf(s.worker, step.name, args, needsApproval));
+    const { result: out, error, steps } = masked(called.slot.box_id, await inTime(run, () => talk.ask(step.name, args, needsApproval)));
     s.n++;
     s.result = out;
     s.steps = steps ?? [];

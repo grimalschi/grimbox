@@ -7,7 +7,7 @@ import path from 'node:path';
 import { startHub, askingModel, dockerHostAddress, makeBox, port, publish, waitFor } from './helpers.ts';
 import { startModel } from './doubles.ts';
 
-const model = await startModel(dockerHostAddress(), port(), (said) => (/Judge what is said/.test(said) ? [[{ type: 'tool_use', name: 'StructuredOutput', input: { result: /terrible/.test(said) ? { mood: 'bad' } : /How odd/.test(said) ? { mood: 5 } : { mood: 'good' } } }]]
+const model = await startModel(dockerHostAddress(), await port(), (said) => (/Judge what is said/.test(said) ? [[{ type: 'tool_use', name: 'StructuredOutput', input: { result: /terrible/.test(said) ? { mood: 'bad' } : /How odd/.test(said) ? { mood: 5 } : { mood: 'good' } } }]]
   : /Write it down/.test(said) ? [[{ type: 'tool_use', name: 'Bash', input: { command: 'sleep 1; echo noted >> /workspace/notes.txt', description: 'Note it' } }], [{ type: 'tool_use', name: 'StructuredOutput', input: { result: 'Done.' } }]] : undefined));
 const hub = await startHub('a12');
 let box = 0;
@@ -16,13 +16,17 @@ after(async () => { model.close(); await hub.cleanup(); });
 const HOOK = `import fs from 'node:fs';
 process.stdin.once('data', (d) => {
   const { method, path, query, headers, body } = JSON.parse(d);
-  console.log('looking at it');
-  console.log(JSON.stringify({ status: 'started' }));
+  console.error('looking at it');
+  const answer = (it) => console.log(typeof it === 'string' ? it : JSON.stringify(it));
   if (path === '/quiet') process.exit(4);
-  if (path === '/long') console.log(JSON.stringify({ body: '€'.repeat(100_000) }));
-  if (path === '/html') console.log(JSON.stringify({ headers: { 'content-type': 'text/html', 'Set-Cookie': 'a=b' }, body: '<h1>Hello</h1>' }));
+  if (path === '/closed') { answer('We are closed.'); process.exit(1); }
+  if (path === '/nothing') return;
+  if (path === '/words') return answer('Thank you.');
+  if (path === '/data') return answer({ status: 'started' });
+  if (path === '/long') return answer({ body: '€'.repeat(100_000) });
+  if (path === '/html') return answer({ headers: { 'content-type': 'text/html', 'Set-Cookie': 'a=b' }, body: '<h1>Hello</h1>' });
   fs.appendFileSync('/workspace/seen.txt', body + '\\n');
-  console.log(JSON.stringify({ status: 201, headers: { 'X-Own': 'yes' }, body: { method, path, query, agent: headers['x-from'], cookie: headers.cookie ?? null, body } }));
+  answer({ status: 201, headers: { 'X-Own': 'yes' }, body: { method, path, query, agent: headers['x-from'], cookie: headers.cookie ?? null, body } });
 });
 `;
 const OFFER = { webhooks: {
@@ -59,10 +63,17 @@ test('A-12: a program of the box answers a request', async () => {
   assert.deepEqual([page.status, page.body, page.headers.get('set-cookie'), /^sandbox /.test(page.headers.get('content-security-policy')!)], [200, '<h1>Hello</h1>', null, true]);
   // What it answers can be long and in any language.
   assert.equal((await post(`${to}/long`, '')).body, '€'.repeat(100_000));
-  // WH-6: what the program leaves unanswered is told in one line, and the admin sees more.
+  // It can answer with the body alone, and need not answer at all.
+  for (const [way, body] of [['words', 'Thank you.'], ['data', { status: 'started' }], ['nothing', '']] as const) {
+    const it = await post(`${to}/${way}`, '');
+    assert.deepEqual([it.status, it.body], [200, body]);
+  }
+  // WH-6: why it could not is told in one line. When it does not say why, only the admin sees more.
+  const closed = await post(`${to}/closed`, '');
+  assert.deepEqual([closed.status, closed.body], [502, { error: 'The box could not answer: We are closed.' }]);
   const failed = await post(`${to}/quiet`, '');
-  assert.deepEqual([failed.status, failed.body], [502, { error: 'The box could not answer: its program ended without an answer.' }]);
-  assert.match((await webhook('plain')).error, /ended without an answer/);
+  assert.deepEqual([failed.status, failed.body], [502, { error: 'The box could not answer.' }]);
+  assert.equal((await webhook('plain')).error, 'Its program ended with 4 and did not say why');
   const [entry] = await hub.op('journal_read', { box_id: box });
   assert.deepEqual([entry.caller, entry.called, entry.called_id, entry.tool, entry.outcome], ['Webhook: Plain', 'Shop', box, 'webhooks.plain', 'failed']);
   assert.match((await hub.op('journal_get', { id: entry.id })).work, /looking at it/);

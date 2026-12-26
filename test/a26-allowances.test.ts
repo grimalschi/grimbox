@@ -15,7 +15,7 @@ import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 buildInterface();
 
 const hub = await startHub('a26');
-const model = await startModel(dockerHostAddress(), port());
+const model = await startModel(dockerHostAddress(), await port());
 let s: Awaited<ReturnType<typeof setupNotes>>;
 let client: Client;
 let other: number;

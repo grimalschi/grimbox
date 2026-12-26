@@ -3,6 +3,7 @@
 // answers a call, the server behind a slot, the program of a task, and a terminal.
 import crypto from 'node:crypto';
 import type { Duplex } from 'node:stream';
+import { setTimeout as wait } from 'node:timers/promises';
 import { BUSYBOX, FOLDERS, NOBODY_SPECIAL, PROGRAMS, PUBLISHED, SYSTEM, connectionData, runsOf } from './places.ts';
 import type { Need } from './box-file.ts';
 import { basisOf, boxRunners, discard, nextRun, type Ending } from './boxes.ts';
@@ -173,6 +174,31 @@ export async function startAnswering(it: Doing & { ephemeral: boolean; signal: A
   }
 }
 
+// What came of a program: what it has printed, which can be cut, what it has said on standard error, and with what it
+// ended, if that is known.
+export type Outcome = { printed: string; isCut: boolean; log: string; code?: number };
+const LOG_KEPT = 20_000;
+
+// Speaks with a program that is asked once, in the same way for whoever asks (OF-9): it is given a line of JSON, and then its
+// input ends. What it prints is its answer, of which the last `most` characters are kept. `onCut` is told when it is more.
+export async function askOnce(run: Run, given: object, most: number, onCut = () => {}): Promise<Outcome> {
+  let [printed, log, isCut] = ['', '', false];
+  docker.demux(run.stream, (text) => {
+    // Something that prints much must not keep the hub from everything else.
+    run.stream.pause();
+    setImmediate(() => run.stream.resume());
+    printed += text;
+    if (printed.length > most && !isCut) {
+      isCut = true;
+      onCut();
+    }
+    if (printed.length > 2 * most) printed = printed.slice(-most);
+  }, (text) => { log = (log + text).slice(-LOG_KEPT); });
+  run.stream.end(`${JSON.stringify(given)}\n`);
+  const code = await run.gone;
+  return { printed: printed.slice(-most), isCut, log, code };
+}
+
 // Starts Claude Code for a chat (CH-1). Whether it is at work, and keeps the box awake, is seen from what it says.
 export const startClaude = (boxId: number, args: string[], env: string[]): Promise<Run> =>
   start({ boxId, command: ['claude', ...args], env, label: '', depth: 0 }, 'aside');
@@ -275,14 +301,19 @@ async function beside(box: Box, copy: string, { command, env = [], label, depth,
     });
     // The server of a connection may have something to keep in its folder.
     const seconds = connection ? STOP_S : 0;
+    let isEnded = false;
     const gone = closed(stream).then(async () => {
-      const code = await docker.inspectContainer(id).then((it) => (it.State?.Running ? undefined : it.State?.ExitCode), () => undefined);
+      // What has ended by itself says with what, a moment after its last word.
+      const code = isEnded ? undefined : await Promise.race([docker.waitContainer(id), wait(STOP_S * 1000, undefined, { ref: false })]).catch(() => undefined);
       await stopContainer(id, seconds).catch((e) => console.error(`Could not remove a container of box ${box.id}: ${e.message}`));
       await thrownAway();
       return code;
     });
     // A server sees that it is to stop, and not only that its input ends.
-    const end = () => (seconds ? void docker.stopContainer(id, seconds).catch(() => {}).then(() => stream.destroy()) : void stream.destroy());
+    const end = () => {
+      isEnded = true;
+      if (seconds) void docker.stopContainer(id, seconds).catch(() => {}).then(() => stream.destroy()); else stream.destroy();
+    };
     return { stream, credential, end, gone, resize: (columns, rows) => void docker.resizeContainer(id, rows, columns) };
   } catch (e) {
     await thrownAway();

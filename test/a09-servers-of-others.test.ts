@@ -6,8 +6,8 @@ import { startHub, call, clientOf, connect, decide, inBox, isUp, makeBox, publis
 import { startOAuthServer, startSessionServer } from './doubles.ts';
 
 const hub = await startHub('a09');
-const remote = await startOAuthServer(port(), { accessTtlS: 2 });
-const keeper = await startSessionServer(port());
+const remote = await startOAuthServer(await port(), { accessTtlS: 2 });
+const keeper = await startSessionServer(await port());
 after(async () => { remote.close(); keeper.close(); await hub.cleanup(); });
 
 // What the admin does in the browser with the address the hub gave: opens it, presses "Allow", lands back on the hub.
@@ -89,7 +89,7 @@ test('MS-5: when a remote server loses its session, the next call opens a new on
 });
 
 test('CN-3: what was allowed for calls of one server does not hold for another', async () => {
-  const second = await startSessionServer(port());
+  const second = await startSessionServer(await port());
   try {
     const offer = (mcp: string, title: string) => publish(hub, box, { slots: { keeper: { title, mcp, tools: { convert: { approval: true } } } } });
     const allowed = async () => (await hub.op('box_get', { id: user })).connections.find((c: any) => c.name === 'keeper').allowed.length;

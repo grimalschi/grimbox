@@ -1,9 +1,8 @@
-// How the hub speaks with whoever answers for a box (SL-4, SL-5): it says a line of JSON and gets one back. A
-// program answers itself; for Claude Code the hub puts the line into words and has it keep to the form of the
-// answer.
+// How the hub speaks with whoever answers for a box (SL-4, SL-5). To Claude it puts into words what is wanted, and has it keep
+// to the form of the answer. A program that leads a session gets each step as a line of JSON and answers with one.
 import * as docker from './docker.ts';
 import type { Answering } from './box-file.ts';
-import type { Run } from './runs.ts';
+import type { Outcome, Run } from './runs.ts';
 import { mask } from './mask.ts';
 import { PATTERNS_MAX, fit, readSchema, type Schema } from './values.ts';
 
@@ -105,6 +104,25 @@ function form({ session, output }: Answering): object {
     required: ['steps'],
     additionalProperties: false,
   };
+}
+
+// What a program has answered that was asked once (OF-9): JSON or a text, or why it could not when it ended with something
+// else than 0.
+export function readOutcome({ output }: Answering, { printed, isCut, code }: Outcome): Answer {
+  const text = printed.trim();
+  if (isCut) throw new Broken('Its program printed more than can be an answer.');
+  if (code === undefined) throw new Broken('It is not known how its program ended.');
+  if (code) {
+    if (text) return { error: short(text, ERROR_MAX) };
+    throw new Broken(`Its program ended with ${code} and did not say why.`);
+  }
+  let said: unknown = text;
+  try { said = JSON.parse(text); } catch { /* It is a text. */ }
+  if (!output) return { result: said };
+  try { return { result: fit(output, said, 'its answer') }; } catch (e: any) {
+    // A text can look like a number.
+    try { return { result: fit(output, text, 'its answer') }; } catch { throw new Broken(`The answer of its program is not accepted: ${e.message}.`); }
+  }
 }
 
 export const claudeCommand = (tool: Answering, chat: string): string[] => [

@@ -7,19 +7,19 @@ import http from 'node:http';
 import { promisify } from 'node:util';
 import { chromium, type Browser, type Page } from 'playwright';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { startHub, askingModel, awake, buildInterface, call, clientOf, connect, decide, docker, dockerHostAddress, exampleFiles, isUp, makeBox, port, sleep, slotOf, waitFor, PASSWORD, SMALL } from './helpers.ts';
+import { startHub, askingModel, awake, buildInterface, call, clientOf, connect, decide, docker, dockerHostAddress, exampleFiles, isUp, keepImage, makeBox, port, sleep, slotOf, waitFor, PASSWORD, SMALL } from './helpers.ts';
 import { startBank, startModel } from './doubles.ts';
 
 buildInterface();
 const host = dockerHostAddress();
 // The second one gives a new sign-in with every page.
-const [bank, strictBank, shop] = [await startBank(host, port()), await startBank(host, port(), true), await startBank(host, port())];
+const [bank, strictBank, shop] = [await startBank(host, await port()), await startBank(host, await port(), true), await startBank(host, await port())];
 const use = (name: string, input: object) => ({ type: 'tool_use', name, input });
 const bash = (command: string) => [use('Bash', { command, description: 'Use the browser' })];
 const answer = (input: object) => [use('StructuredOutput', input)];
 // What the model would do: it works in the browser and then says what is possible on the page.
 const clerkAt = (order: string, left: number) => ({ result: `${left} of ${order} can be returned.`, steps: [{ name: 'refund', description: 'Returns money', input: { amount: { type: 'number', maximum: left } }, approval: true }, { name: 'finish', description: 'Ends the work', approval: false }] });
-const model = await startModel(host, port(), (said) => {
+const model = await startModel(host, await port(), (said) => {
   const given = JSON.parse(/```json\n([^]*?)\n```/.exec(said)?.[1] ?? '{}');
   if (/through your slot “A clerk”/.test(said)) return [bash('agent-browser open $BANK/in && agent-browser snapshot'), answer({ result: 'The payments are open.', steps: [{ name: 'open', description: 'Opens a payment', input: { order: { type: 'string', pattern: '^A-[0-9]{4}$' } }, approval: false }] })];
   if (/chose the step “open”/.test(said)) return [bash(`agent-browser find text ${given.order} click && agent-browser wait '#left' && agent-browser snapshot`), answer(clerkAt(given.order, 3750))];
@@ -70,6 +70,7 @@ before(async () => {
   const env = [...askingModel(model), { name: 'BANK', value: bank.url }, { name: 'STRICT_BANK', value: strictBank.url }];
   const files = Object.fromEntries(exampleFiles('browser').map(({ path, content }) => [`programs/${path}`, content]));
   let caller = 0;
+  await keepImage('browser');
   [id, caller, browser] = await Promise.all([makeBox(hub, 'Bank', { container: 'browser', env, files, offers: OFFERS }), makeBox(hub, 'Helper'), chromium.launch()]);
   for (const name of Object.keys(OFFERS.slots)) {
     assert.equal((await connect(hub, caller, await slotOf(hub, id, name))).error, null);

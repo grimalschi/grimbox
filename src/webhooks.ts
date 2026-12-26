@@ -6,14 +6,10 @@ import { commonLimit } from './allowances.ts';
 import { limitText, type Answering } from './box-file.ts';
 import { config } from './config.ts';
 import { get, getBox } from './db.ts';
-import * as docker from './docker.ts';
 import { getEntry, keepState, type Entry } from './entries.ts';
 import { LARGE_BODY, HttpError, readText, strangersHeaders } from './http.ts';
-import { journalEnd, journalStart, keepWork, wentThrough } from './journal.ts';
-import { Lines } from './lines.ts';
-import { mask, secretsOf } from './mask.ts';
-import { asCommand, startAnswering } from './runs.ts';
-import { STEP_MS, answerOf, hire, keepWorkOf, makeRoom } from './sessions.ts';
+import { journalEnd, journalStart, wentThrough } from './journal.ts';
+import { Late, answerOnce } from './sessions.ts';
 import { Broken } from './talk.ts';
 import { fit, type Schema } from './values.ts';
 
@@ -57,60 +53,13 @@ const UNASKED_MAX = 100_000;
 type Answer = { status: number; headers: Record<string, string>; body: string };
 const inJson = (value: unknown, status = 200): Answer => ({ status, headers: { 'content-type': 'application/json' }, body: JSON.stringify(value) });
 
-// Runs the program for one request, which it is given as a line of JSON, and returns what it answers (WH-2).
-async function programAnswers({ box_id: boxId, name, says }: Webhook, request: object, signal: AbortSignal, jid: number): Promise<Answer> {
-  const box = getBox(boxId)!;
-  const run = await startAnswering({
-    boxId, command: asCommand(says!.run!), isPublished: true, ephemeral: says!.ephemeral, label: `${box.name} (webhook ${name})`, depth: 1, signal, makeRoom: () => makeRoom(boxId, says!.ephemeral),
-  });
-  let printed = '';
-  try {
-    return await new Promise<Answer>((resolve, reject) => {
-      const lines = new Lines();
-      const note = (text: string) => { printed = (printed + text).slice(-20_000); };
-      const hear = (line: string) => { const answer = answerIn(line); if (answer) resolve(answer); else note(`${line}\n`); };
-      docker.demux(run.stream, (text) => {
-        lines.add(text).forEach(hear);
-        if (lines.length > LARGE_BODY) reject(new Error('its program printed a line that is too long'));
-      }, note);
-      void run.gone.then(() => {
-        hear(lines.end());
-        reject(signal.aborted ? signal.reason : new Error('its program ended without an answer'));
-      });
-      signal.addEventListener('abort', () => reject(signal.reason));
-      run.stream.write(`${JSON.stringify(request)}\n`);
-    });
-  } finally {
-    run.end();
-    keepWork(jid, mask(printed.trim(), secretsOf(box)));
-  }
-}
-
-// The answer in a line that the program has printed. Whatever else it prints is kept for the admin.
-function answerIn(line: string): Answer | undefined {
-  let said: any;
-  if (line.trimStart().startsWith('{')) try { said = JSON.parse(line); } catch { /* It is something else. */ }
-  if (!said || !['status', 'headers', 'body'].some((part) => part in said)) return undefined;
-  const { status = 200, headers = {}, body = '' } = said;
-  // A line of a log can have such words too.
-  if (!Number.isInteger(status) || status < 200 || status > 599) return undefined;
+// What a program answers is a status, headers and a body, each of which can be left out, or the body alone (WH-2).
+function inFull(said: unknown): Answer {
+  const parts: any = said && typeof said === 'object' && !Array.isArray(said) ? said : { body: said };
+  const { status = 200, headers, body = '', ...more } = parts;
+  if (Object.keys(more).length || !Number.isInteger(status) || status < 200 || status > 599) return inJson(said);
   const its = Object.fromEntries(Object.entries(headers ?? {}).map(([name, value]) => [name.toLowerCase(), String(value)]));
   return typeof body === 'string' ? { status, headers: its, body } : { status, headers: { 'content-type': 'application/json', ...its }, body: JSON.stringify(body) };
-}
-
-// Claude answers in the form that the webhook asks for (WH-3).
-async function claudeAnswers({ box_id: boxId, name, says }: Webhook, came: unknown, signal: AbortSignal, jid: number): Promise<unknown> {
-  const { title, input, output, text, ephemeral } = says!;
-  const asks: Answering = { name, description: title, input: input ?? { type: 'object' }, output, session: false, ephemeral, approval: false, text };
-  const worker = await hire({ boxId, asks, who: `A service outside has called your webhook “${title}”.`, label: `${getBox(boxId)!.name} (webhook ${name})`, depth: 1, signal }, () => {});
-  try {
-    const { error, result } = await answerOf(worker, 'start', came && typeof came === 'object' ? came : { body: came });
-    if (error) throw new Error(error);
-    return result;
-  } finally {
-    keepWorkOf(jid, worker);
-    worker.run.end();
-  }
 }
 
 // ---------- the limit (WH-7) ----------
@@ -178,28 +127,26 @@ export async function handleWebhook(req: http.IncomingMessage, res: http.ServerR
   const request = { method: req.method, path: url.pathname, query, headers, body: text };
   const jid = journalStart({ label: who }, { label: getBox(boxId)!.name, boxId }, `webhooks.${name}`, says!.run ? { method: req.method, path: url.pathname, query, body: text } : came);
   wentThrough(jid);
-  const limit = AbortSignal.timeout(STEP_MS);
   const over = (error?: string) => {
     keepState('webhooks', id, { last: started, error });
     journalEnd(jid, started, error ? 'failed' : 'ok', error);
   };
-  const failed = (e: any) => {
-    const why = limit.aborted ? `it did not answer within ${STEP_MS / 60_000} minutes` : String(e?.message ?? e).replace(/^(?:Refused|Failed): /, '').replace(/\.$/, '');
-    over(why);
-    // What Claude said instead of an answer is not for strangers.
-    fail(limit.aborted ? 504 : 502, `The box could not answer${e instanceof Broken && !limit.aborted ? '' : `: ${why.split('\n')[0]}`}.`);
-  };
+  const { title, input = { type: 'object' }, output, run, text: words, ephemeral } = says!;
+  const asks: Answering = { name, description: title, input, output, session: false, ephemeral, approval: false, run, text: words };
   try {
-    if (says!.run) {
-      const answer = await programAnswers(webhook, request, limit, jid);
-      over();
-      return send(answer);
-    }
-    const answering = claudeAnswers(webhook, came, limit, jid);
-    // Whoever is told nothing does not have to wait for it.
-    if (!says!.output) send(inJson({ taken: true }, 202));
-    const answer = await answering;
+    const answering = answerOnce({
+      boxId, asks, who: `A service outside has called your webhook “${title}”.`, label: `${getBox(boxId)!.name} (webhook ${name})`, depth: 1, signal: new AbortController().signal,
+    }, run ? request : came && typeof came === 'object' ? came : { body: came }, jid);
+    // Whoever is told nothing does not have to wait for it (WH-3).
+    if (!run && !output) send(inJson({ taken: true }, 202));
+    const { error, result } = await answering;
+    if (error) throw new Error(error);
     over();
-    send(inJson(answer));
-  } catch (e) { failed(e); }
+    send(run ? inFull(result) : inJson(result));
+  } catch (e: any) {
+    const why = String(e?.message ?? e).replace(/^(?:Refused|Failed): /, '').replace(/\.$/, '');
+    over(why);
+    // What was printed or said instead of an answer is not for strangers.
+    fail(e instanceof Late ? 504 : 502, `The box could not answer${e instanceof Broken ? '' : `: ${why.split('\n')[0]}`}.`);
+  }
 }

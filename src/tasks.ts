@@ -1,16 +1,15 @@
 // Tasks (section 11): what a box does by itself, at a time, again and again, or when an email has come. The hub
 // knows them from what the boxes have published. It keeps the time and wakes a box when something is due.
-import { Cron } from 'croner';
 import cronstrue from 'cronstrue';
 import { boxRunners } from './boxes.ts';
 import { NOTHING, chatsOf } from './chats.ts';
-import { all, getBox, isZone, zoneOf } from './db.ts';
-import * as docker from './docker.ts';
+import { all, getBox, zoneOf } from './db.ts';
 import { entriesOf, entriesOfAll, getEntry, keepState, type Entry } from './entries.ts';
 import { journalEnd, journalStart } from './journal.ts';
 import { mailboxesOf } from './mail.ts';
 import { cutBefore, mask, secretsOf } from './mask.ts';
-import { startProgram } from './runs.ts';
+import { askOnce, startProgram } from './runs.ts';
+import { readWhen } from './when.ts';
 
 type Task = Entry<'tasks'>;
 
@@ -20,10 +19,10 @@ const shown = (at: number, zone: string) => new Date(at).toLocaleString('en', { 
 
 // ---------- when ----------
 
-// When a task is due, in words and in milliseconds, or why that cannot be told.
+// When a task is due, in words and in milliseconds, or why it never is.
 type When = { words: string; next?: number; isOnce: boolean; problem?: string };
 
-const ONCE = /^(\d{4}-\d\d-\d\d)(?:[ T](\d\d?:\d\d)(:\d\d)?)?$/;
+const inWords = (cron: string) => { try { return cronstrue.toString(cron, { use24HourTimeFormat: true }); } catch { return cron; } };
 
 function whenOf({ box_id, says, state }: Task): When {
   const { when, mail, zone = zoneOf() } = says!;
@@ -33,19 +32,11 @@ function whenOf({ box_id, says, state }: Task): When {
     const problem = wrong && `the box has no mailbox “${wrong}”. ${mine.length ? `It has ${mine.join(', ')}` : 'The admin gives it one in its settings'}`;
     return { words: `When an email comes to ${mail.join(' or ')}`, isOnce: false, problem };
   }
-  const once = ONCE.exec(when!);
-  const isOnce = !!once;
-  try {
-    if (!isZone(zone)) throw new Error(`there is no time zone ${zone}`);
-    if (!once && when!.split(/\s+/).length !== 5) throw new Error('it is neither a time, such as 2026-12-25 09:00, nor a cron expression with five parts');
-    const cron = new Cron(once ? `${once[1]}T${(once[2] ?? '0:00').padStart(5, '0')}${once[3] ?? ':00'}` : when!, { timezone: zone, paused: true });
-    const words = `${once ? 'Once' : cronstrue.toString(when!, { use24HourTimeFormat: true })}${zone === zoneOf() ? '' : `, ${zone}`}`;
-    if (once && state.done === when) return { words: 'Once, and it is done', isOnce };
-    // One whose time has passed before it was published is late, but not forgotten.
-    return { words, isOnce, next: cron.nextRun(new Date(once ? 0 : state.from ?? 0))?.getTime() };
-  } catch (e: any) {
-    return { words: `Not understood: ${when}`, isOnce, problem: String(e.message).replace(/\.$/, '') };
-  }
+  const { isOnce, clock } = readWhen(when!, zone);
+  if (isOnce && state.done === when) return { words: 'Once, and it is done', isOnce };
+  const words = isOnce ? 'Once' : inWords(when!);
+  // One whose time has passed before it was published is late, but not forgotten.
+  return { words: `${words}${zone === zoneOf() ? '' : `, ${zone}`}`, isOnce, next: clock.nextRun(new Date(isOnce ? 0 : state.from ?? 0))?.getTime() };
 }
 
 // ---------- emails (ML-7) ----------
@@ -170,15 +161,12 @@ async function perform(task: Task, emails: Email[], started: number): Promise<vo
   await chats.settled(its);
 }
 
-// Runs the program of a task in the box, which is given the folders of new emails as a line of JSON.
+// Runs the program of a task in the box, which is given the folders of new emails. Nobody waits for its answer, so all that it
+// says is for the admin.
 async function runTask(boxId: number, line: string, emails: Email[]): Promise<{ code?: number; printed: string }> {
-  const run = await startProgram(boxId, line);
-  let printed = '';
-  const listen = (text: string) => { printed = (printed + text).slice(-4 * PRINTED_MAX); };
-  docker.demux(run.stream, listen, listen);
-  if (emails.length) run.stream.write(`${JSON.stringify({ emails: emails.map(({ folder }) => folder) })}\n`);
-  const code = await run.gone;
-  return { code, printed: cutBefore(mask(printed, secretsOf(getBox(boxId)))).slice(-PRINTED_MAX) };
+  const { printed, log, code } = await askOnce(await startProgram(boxId, line), emails.length ? { emails: emails.map(({ folder }) => folder) } : {}, 4 * PRINTED_MAX);
+  const said = [printed, log].map((text) => text.trim()).filter(Boolean).join('\n');
+  return { code, printed: cutBefore(mask(said, secretsOf(getBox(boxId)))).slice(-PRINTED_MAX) };
 }
 
 // ---------- keeping the time (TK-6) ----------

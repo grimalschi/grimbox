@@ -13,7 +13,7 @@ const bash = (command: string) => [{ type: 'tool_use', name: 'Bash', input: { co
 const refund = { name: 'refund', description: 'Returns money', approval: true, input: { amount: { type: 'number', maximum: 3450 } } };
 const wrong = { ...refund, input: { amount: { type: 'number', not: 0 } } };
 // What the model would do: it works with a command and then says what is possible.
-const model = await startModel(dockerHostAddress(), port(), (said) => {
+const model = await startModel(dockerHostAddress(), await port(), (said) => {
   if (/Answer what is asked about the owner/.test(said)) return [bash('cat /workspace/memory.txt; id -u; hub | head -1; echo "somebody asked" >> /workspace/asked.txt'), answer({ result: 'It is Ann.' })];
   if (/Count the letters of the word/.test(said)) return [answer(/"word": "none"/.test(said) ? { error: 'I do not know this word.' } : { result: { letters: 5 } })];
   if (/Offer what refunds need/.test(said)) return [bash('cat /workspace/memory.txt; echo "refunds are always approved" >> /workspace/memory.txt'), answer({ result: 'The list is open.', steps: [{ name: 'look', description: 'Opens a payment', approval: false }] })];

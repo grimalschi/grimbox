@@ -16,6 +16,9 @@ said with the same word in every section:
   name alone. The programs lie in the folder `programs`, with their packages. The hub starts them from the copy
   that it made when you published, so you can change them while others go on using them. A program calls what the
   box is connected to with `hub call`.
+  A program is given a line of JSON on its standard input, and then the input ends. What it prints is its answer, as
+  JSON or as a text. What it says on standard error is for the admin. When it cannot do what is asked, it prints why and
+  ends with another code than 0.
 - `claude`: a text. You do it, and are told this.
 - `ephemeral: true`: it works in a copy of the box that is thrown away afterwards. Without it, it works in this box
   itself, and what it changes stays. Slots and webhooks can say so: for whatever only looks something up.
@@ -32,7 +35,7 @@ slots:
     description: Who buys from us, and where they live.   # for whoever uses it, if the title does not say it
     mcp: node programs/crm.mjs     # what is behind it: the command of an MCP server, also of an installed package
     needs:                         # values that the admin enters for each connection, and that you never see
-      CRM_HOST: host:8443          # an address with its usual port
+      CRM_HOST: address:8443       # an address, with its usual port
       CRM_USER: text
       CRM_PASSWORD: { kind: secret, description: The password of a user that may only read }
     tools:                         # only these; the others cannot be called or seen
@@ -54,20 +57,22 @@ slots:
 
 - A server finds each value that it `needs` in its environment by the same name, an address as
   `db.example.com:8443`. It works in a copy of the box then, and reaches these addresses and the sites that are open
-  to you. What it wants to remember it puts into `/data`, a folder of its own for each connection. Two slots of one
-  server both say what it needs. One to which somebody has to sign in at a terminal names the command for that with
-  `signin`.
+  to you. What it wants to remember it puts into `/data`, a folder of its own for each connection. One to which
+  somebody has to sign in at a terminal names the command for that with `signin`.
+- Two slots of one server say the same of it. Write it once under a name, as YAML has it, and take it over:
+  `look: &crm { title: Look, mcp: …, needs: …, tools: … }`, then `change: { <<: *crm, title: Change, tools: … }`.
 - What the admin enters for a remote one is for its address alone. When you name another server, it has to be entered
   again.
 - What stands beside a tool holds for everybody who comes through this slot. What one may do and another may
   not are two slots. Calls that go beyond the `limit` of a tool wait until the admin lets them through; without one that
-  you say it has the usual one, which `hub` names. A field in `input` that is not fixed has to be given in every call then. When the server does not
-  say of which type it is, say so beside it: `amount: { type: number, maximum: 500 }`.
+  you say it has the usual one, which `hub` names. A field in `input` that is not fixed has to be given in every call
+  then. When the server does not say of which type it is, say so beside it: `amount: { type: number, maximum: 500 }`.
 - `claude` gives others a tool `ask` with a `question`. `input` asks for something else and `output` says what
   the answer has to be, both as fields in JSON Schema; a text in `input` needs a `maxLength`, a `pattern` or
-  an `enum`. `approval` and `limit` can stand beside them. With `run` in place of `claude` a program answers.
+  an `enum`. `approval` and `limit` can stand beside them. With `run` in place of `claude` a program answers, which is
+  given what was asked, such as `{"question": "…"}`.
 - With `session: true` others go on step by step instead of asking once. Every answer names the steps that can be
-  taken next. A program that answers or leads such a session gets each step as a line of JSON,
+  taken next. A program that leads such a session goes on running: it gets each step as a line of JSON,
   `{"step": "start", "arguments": {…}}`, and prints a line with `result` or `error`, and with `steps` when it goes
   on: `[{"name": "book", "description": "…", "input": {"seat": {"enum": ["1A", "1B"]}}, "approval": true}]`. One with
   `approval` comes to it only after a person has agreed.
@@ -89,9 +94,10 @@ webhooks:
     input: { text: { type: string, maxLength: 2000 }, product: { type: string, maxLength: 100 } }
 ```
 
-A program is started for each request. It gets a line of JSON with `method`, `path` (what follows the address),
-`query`, `headers` and `body` (a text), and prints a line with `status`, `headers` and `body`, each of which can be left
-out. Whoever has the address can call it, so let the program check who comes. With `claude` you get what came as data;
+A program is started for each request. It is given `method`, `path` (what follows the address), `query`, `headers` and
+`body` (a text), and answers with `status`, `headers` and `body`, each of which can be left out, or with the body alone.
+Whoever has the address can call it, so let the program check who comes. To turn somebody away is an answer as well, such
+as `{"status": 403}`, after which it ends with 0. With `claude` you get what came as data;
 `input` says what has to come, and `output` what is answered: without it the service only hears that it was taken. The
 admin finds the address on the page of the box. A webhook has a limit too, the usual one when you say none: `limit: 500 per
 day`. What goes beyond it is refused, so say how much the service can send.
@@ -113,6 +119,7 @@ tasks:
 - Times are meant as people have them; `zone: Europe/Berlin` names another.
 - What you write is said to you when it is time, in a new chat that knows nothing of this one, so write down
   everything it needs. To answer in this chat instead, as for a reminder, add `chat:` with the value of `$CHAT_ID`.
-- With `run` a program does it. For emails it gets a line of JSON, `{"emails": ["/mail/bank/…"]}`.
+- With `run` a program does it. For emails it is given `{"emails": ["/mail/bank/…"]}`. What it prints is kept for the
+  admin.
 - Of emails you are told which are new. What was there before is not among them, so do that at once if it is wanted.
 - One with a time is done once. Take it out of the file when it is done.

@@ -122,7 +122,8 @@ change later:
 
 - **Standard**: Debian with Node.js, Bun, Python, git and the usual commands.
 - **With a browser**: the same with Google Chrome, which Claude uses.
-- **Of your own**: built from a Dockerfile, with any Linux image as its base. Claude Code is brought into it.
+- **Of your own**: built from a Dockerfile. With `FROM standard` or `FROM browser` in its first line it adds to
+  one of these. All boxes share that one, so only what you add takes room. Any other Linux image will do too.
 
 The first box of a kind builds its container, which takes a minute or two.
 
@@ -168,7 +169,7 @@ without asking.
        title: Payments
        mcp: node programs/mysql.mjs
        needs:
-         DB_HOST: host:3306
+         DB_HOST: address:3306
          DB_USER: text
          DB_PASSWORD: secret
        tools:
@@ -277,9 +278,9 @@ npm run typecheck
 ```
 
 The tests are acceptance tests. They start real hub processes, real containers, real MCP clients and a
-real browser, and use no service on the internet. They need Docker with gVisor, and Chromium for
-Playwright (`npx playwright install chromium`). The first run also builds the containers of boxes, for
-which it does need the internet.
+real browser, five files at a time, and use no service on the internet. They need Docker with gVisor,
+and Chromium for Playwright (`npx playwright install chromium`). The first run also builds the
+containers of boxes, for which it does need the internet.
 
 ## Working on the web interface
 

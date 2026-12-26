@@ -1,7 +1,9 @@
-// Answers once. It also prints what is no answer.
-process.stdin.once('data', (line) => {
-  const { step, arguments: { order, currency } } = JSON.parse(line);
-  console.log(`looking for ${order}`);
-  if (order === 'A-0000') console.log(JSON.stringify({ error: 'There is no such order.' }));
-  else console.log(JSON.stringify({ result: { paid: order === 'A-9999' ? 'much' : Number(order.slice(2)), currency: step === 'start' && currency } }));
-});
+// Answers once. What it says beside that is for the admin.
+let given = '';
+for await (const part of process.stdin) given += part;
+const { order, currency } = JSON.parse(given);
+console.error(`looking for ${order}`);
+if (order === 'A-0000') {
+  console.log('There is no such order.');
+  process.exitCode = 1;
+} else console.log(JSON.stringify({ paid: order === 'A-9999' ? 'much' : Number(order.slice(2)), currency }));

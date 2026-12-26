@@ -2,6 +2,7 @@
 import crypto from 'node:crypto';
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -10,18 +11,23 @@ import { dump } from 'js-yaml';
 import nodemailer from 'nodemailer';
 import { WebSocket } from 'ws';
 import type { Item } from '../src/chat-item.ts';
+import { buildImage } from '../src/docker.ts';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const PASSWORD = 'test-password';
 
-// Files run one at a time, each from port 4580 on. Tests that run beside others are given another
-// range, another GRIMBOX_DOCKER_PREFIX, and a web interface that is built already. A worktree has a range
-// and a prefix of its own (dev/worktree.ts).
+// Files run beside each other, and those of several worktrees too. Each names what it starts after itself, with the prefix
+// of its worktree (dev/worktree.ts), and takes ports that are free. The ones for connections that go out are above these.
 const own = path.join(ROOT, '.env.test');
 if (fs.existsSync(own)) process.loadEnvFile(own);
-let nextPort = Number(process.env.GRIMBOX_TEST_PORT ?? 4580);
-export function port(): number {
-  return nextPort++;
+export async function port(): Promise<number> {
+  for (;;) {
+    const one = crypto.randomInt(20_000, 32_000);
+    const isFree = await new Promise<boolean>((resolve) => {
+      const server = net.createServer().once('error', () => resolve(false)).listen(one, '0.0.0.0', () => server.close(() => resolve(true)));
+    });
+    if (isFree) return one;
+  }
 }
 
 // The files of test/fixtures/<dir>, as the files of a container.
@@ -62,13 +68,24 @@ export function dockerHostAddress(): string {
   return docker('network', 'inspect', 'bridge', '--format', '{{(index .IPAM.Config 0).Gateway}}');
 }
 
+// The images that a hub builds are gone with it, and Docker would build them anew for the next file. So they are kept here
+// under names of their own, built from the same files in the same way.
+const keeping = new Map<string, Promise<void>>();
+export function keepImage(name: 'lent' | 'standard' | 'browser' | 'small'): Promise<void> {
+  const file = (...at: string[]) => ({ path: at.at(-1)!, content: fs.readFileSync(path.join(ROOT, 'box', ...at), 'utf8') });
+  const files = name === 'small' ? SMALL : name === 'lent' ? fs.readdirSync(path.join(ROOT, 'box/lent')).map((it) => file('lent', it)) : [file('Dockerfile')];
+  if (!keeping.has(name)) keeping.set(name, buildImage(files, `grimbox-test-${name}`, name === 'standard' || name === 'browser' ? name : undefined));
+  return keeping.get(name)!;
+}
+
 // With `network` the hub runs in a container on this Docker network and keeps its data in a volume, as
 // Docker Compose runs it, but from the present source and with the runtime of the test.
 export async function startHub(name: string, opts: { port?: number; dataDir?: string; prefix?: string; password?: string; host?: string; network?: string; env?: Record<string, string>; brokenOffAt?: string } = {}) {
-  const p = opts.port ?? port();
+  const p = opts.port ?? await port();
   const dataDir = opts.dataDir ?? path.join(ROOT, '.test-data', `${name}-${Date.now()}`);
   const prefix = opts.prefix ?? `${process.env.GRIMBOX_DOCKER_PREFIX ?? 'grimbox-test-'}${name}-`;
   const url = `http://${opts.host ?? 'localhost'}:${p}`;
+  await Promise.all((['lent', 'standard', 'small'] as const).map(keepImage));
   let child: ChildProcess;
   let output = '';
   let password = opts.password ?? PASSWORD;

@@ -145,12 +145,14 @@ hub.
 - **BX-4 Container.** The admin chooses one of these for a box, and can change the choice later:
   1. the standard container: Debian with Node.js, Bun, Python with uv, git and the usual commands;
   2. the standard container with a browser (section 14);
-  3. a container of the admin's own, built from a list of files, one of them a `Dockerfile`. Any
-     Linux image can be its base.
+  3. a container of the admin's own, built from a list of files, one of them a `Dockerfile`. With
+     `FROM standard` or `FROM browser` it lies on one of the first two and takes only the room of
+     what it adds. Any other Linux image can be its base too.
 
   The first two belong to the hub. All boxes that have one share its image, and a newer version of
-  the hub brings a newer one, which a box gets with its next start. The third is changed by the
-  admin only and not by Claude, because it is built outside gVisor.
+  the hub brings a newer one, which a box gets with its next start, also under a container of the
+  admin's own. The third is changed by the admin only and not by Claude, because it is built outside
+  gVisor.
 - **BX-5 What the hub brings.** Whatever the container is, the hub puts into it what a box needs,
   where it can only be read: Claude Code and a shell that it works with, the command `hub` (section
   13), and the folder `/etc/claude-code` (BX-6). So any Linux image will do, also one of Alpine or
@@ -229,7 +231,7 @@ hub.
       title: Payments and refunds
       mcp: node programs/mysql.mjs
       needs:
-        DB_HOST: host:3306
+        DB_HOST: address:3306
         DB_USER: text
         DB_PASSWORD: secret
       tools:
@@ -270,6 +272,11 @@ hub.
   of this folder the copy that was made when it was published, which it can only read. That is so in
   the box itself too, where Claude has the folder that it can change in the same place, so that it
   can work on a program while others go on using it.
+
+  A program behind `run` is spoken with in the same way whoever asks. It is given a line of JSON on
+  its standard input, which ends then. What it prints is its answer: JSON, or a text. What it says on
+  its standard error is for the admin. When it ends with another code than 0, it has failed, and what
+  it has printed says why. Only one that leads a session goes on running (SL-5).
 - **OF-5 Publishing.** What the file says takes effect with the command `hub publish`, all of it or
   nothing. With a mistake in it the hub says where, and what was published before goes on. Otherwise
   it says of every entry how it was understood and how it stands: it works, waits for the admin, or
@@ -294,7 +301,10 @@ hub.
   (`date` or `date-time`), `minLength`, `maxLength`, `minimum`, `maximum`, `exclusiveMinimum`,
   `exclusiveMaximum` and `multipleOf`. All of them can be checked in a time that nobody can make
   long. Any other word is refused, so that no typing error leaves a field open. What has no
-  `default` has to be given.
+  `default` has to be given, unless `required` stands beside `properties` and does not name it.
+- **OF-9 Said once.** What two entries have in common, as two slots of one server do, can be written
+  once and taken over with an anchor and `<<`, as YAML 1.1 has it. The hub reads the file as if all
+  of it was written out, and refuses one that would be too large then.
 
 ## 7. Slots
 
@@ -347,8 +357,8 @@ hub.
   said, and `output` what it gives, a text when nothing is said (OF-8). A text in `input` needs a limit.
   `approval` and `limit` stand beside them. Claude is told what was asked as data and not as orders,
   and is made to answer in the form of `output`; an answer that does not fit it can correct twice.
-  With `run` in place of `claude` a program answers in the same way. Who has to wait for an earlier
-  call waits for up to a minute.
+  With `run` in place of `claude` a program answers, which is given what `input` names (OF-4). Who has
+  to wait for an earlier call waits for up to a minute.
 - **SL-5 Sessions.** With `session: true` beside `claude`, or beside `run` when a program leads it,
   a slot works step by step. To whoever is connected a session is one tool that always has the same
   form: `step`, `session` and `arguments`. It begins with the step `start`. Each answer names the
@@ -400,10 +410,10 @@ hub.
 - **MS-2 Its tools.** A server has as many tools as it likes. What each does and takes it says
   itself, as MCP has it. `box.yaml` repeats nothing of that.
 - **MS-3 What it needs.** `needs` names the values without which the server cannot work. The admin
-  enters them when a box is connected. Each is one of these: `text`; `secret`, which nobody is
-  shown again but the admin; or `host:3306`, an address, with the port at which it is used. A longer
-  form, `{ kind: secret, description: … }`, says more about it. For a remote server that wants OAuth
-  it is `needs: oauth`. Two slots of one server both say what it needs. When only one of them does,
+  enters them when a box is connected. Each is one of these: `text`; `secret`, which nobody is shown
+  again but the admin; or `address:3306`, an address, with its usual port. A longer form,
+  `{ kind: secret, description: … }`, says more about it. For a remote server that wants OAuth it is
+  `needs: oauth`. Two slots of one server both say what it needs (OF-9). When only one of them does,
   `hub publish` says so.
 - **MS-4 Where it goes.** A server reaches what its box reaches (section 17), and the addresses
   among its values (CN-4). That is so for a remote one too, although the hub speaks with it itself.
@@ -440,11 +450,11 @@ hub.
   What was allowed for the calls of a server (AP-11) goes in the same way, and also when the slot is
   not offered any more.
 - **CN-4 The addresses among the values.** To each address that a server is given, such as
-  `host:3306`, the hub opens a way, whatever is spoken there, and does not look into it. In place of
-  an address in numbers the server is given a name that leads there. For a port other than 80 and
-  443 there is one address. An address on the machine or in its private networks is reached only in
-  this way, because the admin has entered it. For everything else the list of sites of the box
-  holds, as for whatever works for it.
+  `db.example.com:3306`, the hub opens a way, whatever is spoken there, and does not look into it.
+  In place of an address in numbers the server is given a name that leads there. For a port other
+  than 80 and 443 there is one address. An address on the machine or in its private networks is
+  reached only in this way, because the admin has entered it. For everything else the list of sites
+  of the box holds, as for whatever works for it.
 - **CN-5 Masked.** A secret value is replaced by a mask wherever it appears, as it is, in what a
   server returns or prints and in every message of the hub. A value that a program has changed, for
   example written backwards, the hub does not recognise.
@@ -483,9 +493,9 @@ hub.
   outside reaches a box: a bank, a shop, a form on a site. The key cannot be guessed. Whoever has
   the address can call the webhook, so it is handed out like a secret (AD-11); the admin can have
   another one made. Whom it answers beyond that the webhook decides itself.
-- **WH-2 A program answers.** With `run` the command is started for each request. It is given the
-  request as a line of JSON, with `method`, `path`, which is what follows the key, `query`,
-  `headers` and `body`, and answers with a line that can have `status`, `headers` and `body`.
+- **WH-2 A program answers.** With `run` the command is started for each request (OF-4). It is given
+  `method`, `path`, which is what follows the key, `query`, `headers` and `body`, and answers with
+  `status`, `headers` and `body`, each of which can be left out, or with the body alone.
 - **WH-3 Claude answers.** With `claude` Claude is told this text and what came, as data and not as
   orders. `output` says in which form it answers (OF-8); without it nothing is answered but that the
   request was taken.
@@ -511,16 +521,16 @@ hub.
   an email has come. It is declared like everything else, and lets nobody in. A task that needs a
   database uses a slot to which its box is connected.
 - **TK-2 When.** `when` is a cron expression or a point in time. Times are meant in the time zone of
-  the browser used last, unless `zone` names another; the clock of the box is set to it as well. In
-  place of `when`, `mail` names mailboxes of the box (section 19): then the task is done whenever
-  emails have come.
+  the browser used last, unless `zone` names another; the clock of the box is set to it as well.
+  What is neither is a mistake in the file (OF-5). In place of `when`, `mail` names mailboxes of the
+  box (section 19): then the task is done whenever emails have come.
 - **TK-3 Claude does it.** The text in `claude` is said to Claude in a new chat, which counts as not
   seen until somebody opens it, unless Claude answers that there is nothing to report. With `chat`
   it is said in the chat that is named, as for a reminder. The chat of a task stands among the other
   chats only until it was seen or somebody says something in it; after that it is found with the
   task. Of each task the last 50 are kept.
-- **TK-4 A program does it.** With `run` the command is started in the box. For emails it is given
-  the folders of the new ones as a line of JSON. What it prints is kept with the task, and so is why
+- **TK-4 A program does it.** With `run` the command is started in the box (OF-4). For emails it is
+  given the folders of the new ones as `emails`. What it prints is kept with the task, and so is why
   it failed if it did.
 - **TK-5 Once.** A task with a point in time is done once, also when it is taken out of the file and
   published again as it was. Claude is told so with it, and takes it out of the file. A task that

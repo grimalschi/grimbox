@@ -7,7 +7,6 @@ import { needsSignIn } from '../claude.ts';
 import { hasRooms, removeImagesOf } from '../containers.ts';
 import { all, get, parseBox, run, type Box, type EnvVar } from '../db.ts';
 import { entriesOf, entryNamed } from '../entries.ts';
-import { standardFiles } from '../images.ts';
 import { addressOf, mailboxesOf } from '../mail.ts';
 import { goBack, versionBefore } from '../publish.ts';
 import { runners } from '../runtime.ts';
@@ -26,7 +25,7 @@ const boxInput = {
   name: text('The name the admin sees'),
   container: { enum: CONTAINERS, description: 'What the box runs in. standard: Debian with Node.js, Bun, Python, git and the usual commands; browser: the same with a browser that Claude uses; own: one that is built from `files`. Claude Code is brought into any of them' },
   files: {
-    type: 'array', description: 'For an own container: the files from which the hub builds it, one of them the Dockerfile. Any Linux image can be its base',
+    type: 'array', description: 'For an own container: the files from which the hub builds it, one of them the Dockerfile. It adds to one of the others with FROM standard or FROM browser, and takes only the room of what it adds then. Any other Linux image can be its base too',
     items: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'], additionalProperties: false },
   },
   env: {
@@ -133,14 +132,6 @@ operation({
       }),
     };
   },
-});
-
-operation({
-  name: 'box_container_files',
-  description: 'Returns the files from which the hub builds the two containers that belong to it, as something to begin one of your own with. Its Dockerfile has two stages, standard and browser, and an own container is built to its last stage.',
-  input: {},
-  reads: true,
-  run: () => ({ files: standardFiles() }),
 });
 
 operation({

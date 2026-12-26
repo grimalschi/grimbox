@@ -95,9 +95,9 @@ function copyMount({ of, changes }: Copy, target: string): unknown {
 
 // ---------- images (BX-4, RUN-6, RUN-8) ----------
 
-// An image that is built from a list of files with a Dockerfile, as far as the stage `target` if that is given.
-// `owner` is whose it is, for example "box-3".
-export type Built = { files: FileEntry[]; owner: string; target?: string };
+// An image that is built from a list of files with a Dockerfile, as far as the stage `target` if that is given, and
+// on others that have to be built first. `owner` is whose it is, for example "box-3".
+export type Built = { files: FileEntry[]; owner: string; target?: string; bases?: Built[] };
 
 // The name of the image built from these files; other files give another name.
 export function builtImageName({ owner, files }: Built): string {
@@ -110,6 +110,7 @@ export async function ensureImage(source: Built, stopped?: AbortSignal): Promise
   const name = builtImageName(source);
   if (!(await docker.imageExists(name))) {
     if (!source.files.some((f) => f.path === 'Dockerfile')) throw new Error('The file list has no Dockerfile.');
+    for (const base of source.bases ?? []) await ensureImage(base, stopped);
     await build(name, source, stopped);
   }
   return name;
@@ -244,7 +245,8 @@ export async function startContainer(spec: ContainerSpec): Promise<Running> {
     Cmd: [],
     Env: spec.env,
     OpenStdin: true,
-    StdinOnce: false,
+    // Its input ends when the hub says nothing more.
+    StdinOnce: true,
     AttachStdin: true,
     AttachStdout: true,
     AttachStderr: true,

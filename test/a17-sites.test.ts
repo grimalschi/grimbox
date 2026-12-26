@@ -14,7 +14,7 @@ const prefix = `${process.env.GRIMBOX_DOCKER_PREFIX ?? 'grimbox-test-'}a17-`;
 const home = `${prefix}home`;
 const SITES = ['allowed.test', 'other.test', 'typed.test', 'late.test', 'a.wild.test', 'wild.test', 'asked.test', 'twice.test', 'no.test', 'nobody.test', 'left.test', 'page.test',
   'always.test', 'kept.test', 'a.hand.test', 'server.test', 'moved.test', 'third.test'];
-const model = await startModel(dockerHostAddress(), port());
+const model = await startModel(dockerHostAddress(), await port());
 let internet: ReturnType<typeof madeUpInternet>;
 let hub: Awaited<ReturnType<typeof startHub>>;
 // A box whose programs visit sites.
@@ -325,10 +325,10 @@ test('A-17: a box goes on when it is told in its chat what was decided, for whic
 test('A-17: what runs for a box is kept to its list, wherever it works', async () => {
   const { id, container } = await askingBox('Working', ['allowed.test']);
   const program = `process.stdin.once('data', async (line) => {
-      const { site } = JSON.parse(line).arguments;
+      const { site } = JSON.parse(line);
       const said = await fetch('https://' + site + '/').then((r) => r.text(), (e) => 'failed ' + (e.cause?.code ?? e.message));
       const past = await fetch('http://${dockerHostAddress()}:${hub.port}/').then(() => 'reached', (e) => e.cause?.code);
-      console.log(JSON.stringify({ result: said + ' | ' + past }));
+      console.log(said + ' | ' + past);
     });`;
   // The server of a connection with a password is one more container.
   const server = `import readline from 'node:readline';

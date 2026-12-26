@@ -4,7 +4,7 @@ slots:
     description: What was paid and to whom.
     mcp: node programs/mcp.mjs
     needs:
-      HOST: host:3306
+      HOST: address:3306
       USER_NAME: text
       PASSWORD: secret
     tools:

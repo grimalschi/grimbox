@@ -57,8 +57,8 @@
     "build": "vite build --config web/vite.config.ts",
     "start": "node src/main.ts",
     "start:bun": "bun src/main.ts",
-    "test": "node --test --test-concurrency=1 test/*.test.ts",
-    "test:bun": "bun test --timeout 300000 test/",
+    "test": "npm run build && GRIMBOX_TEST_BUILT=1 node --test --test-concurrency=5 test/*.test.ts",
+    "test:bun": "npm run build && GRIMBOX_TEST_BUILT=1 bun test --parallel=5 --timeout 300000 test/",
     "typecheck": "tsc -p . && tsc -p web && tsc -p box"
   },
   "engines": {

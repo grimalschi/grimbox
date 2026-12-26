@@ -232,7 +232,7 @@ test('A-6: without values a server works in the box itself, and what is ephemera
 });
 
 test('A-9: a remote server is behind a slot, with a key of the admin', async () => {
-  const [remote, other] = [await startKeyServer(port(), 'the-key'), await startKeyServer(port(), 'its-key')];
+  const [remote, other] = [await startKeyServer(await port(), 'the-key'), await startKeyServer(await port(), 'its-key')];
   try {
     const before = written();
     write(`${before}  weather:\n    title: Weather\n    mcp: ${remote.url}\n    headers: { X-Api-Key: "\${KEY}" }\n    needs: { KEY: secret }\n    tools: { forecast: { input: { town: { const: x } } }, convert: }\n`);

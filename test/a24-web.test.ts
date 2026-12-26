@@ -20,7 +20,8 @@ before(async () => {
   page.setDefaultTimeout(15_000);
   page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
   // Before the sign-in the hub answers nothing, and of a box that was just removed it knows nothing any more.
-  page.on('console', (m) => { if (m.type() === 'error' && !/401/.test(m.text()) && !/\/api\/box_get$/.test(m.location().url)) problems.push(`console: ${m.text()} ${m.location().url}`); });
+  // Chromium notices when the networks of other tests come and go. The page asks again then.
+  page.on('console', (m) => { if (m.type() === 'error' && !/401|ERR_NETWORK_CHANGED/.test(m.text()) && !/\/api\/box_get$/.test(m.location().url)) problems.push(`console: ${m.text()} ${m.location().url}`); });
 });
 after(async () => {
   await browser?.close();
@@ -46,8 +47,11 @@ test('A-24: the admin works through the web interface', async (t) => {
   const box = () => hub.op('box_get', { id: office });
 
   await step('signs in with the password', async () => {
+    // A page whose looks did not come is loaded once more. Without them a question could not be answered.
+    await page.route('**/*.css', (route) => route.abort(), { times: 1 });
     await page.goto(hub.url);
     await heading('Sign in').waitFor();
+    assert.match(problems.splice(0).join('\n'), /^console: Failed to load resource: net::ERR_FAILED \S+\.css$/);
     await page.fill('input[name=password]', 'not the password');
     await button('Sign in').click();
     await page.getByRole('alert').filter({ hasText: 'The password is not correct' }).waitFor();
@@ -76,11 +80,11 @@ test('A-24: the admin works through the web interface', async (t) => {
     await dialog.locator('input[name=box-name]').fill('Office');
     await dialog.getByRole('radio', { name: 'Of your own' }).check();
     await button('Create box', dialog).click();
-    // One of your own begins as the container of the hub, and is not built before it is as it is wanted.
+    // One of your own begins on the standard one, and is not built before it is as it is wanted.
     await page.waitForURL(/\/boxes\/\d+\/settings$/);
     office = Number(at().split('/')[2]);
     const content = page.locator('textarea[name=file-content]');
-    await waitFor('the Dockerfile', async () => (await content.inputValue()).includes('AS standard'));
+    await waitFor('the Dockerfile', async () => (await content.inputValue()).includes('\nFROM standard\n'));
     assert.deepEqual([(await box()).container, (await box()).files], ['standard', []]);
     await content.fill('FROM node:24-alpine');
     await button('Add variable').click();

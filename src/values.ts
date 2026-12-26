@@ -12,7 +12,7 @@ const NUMBERS = ['number', 'integer'];
 // The words of a description, with the types to which they belong.
 const WORDS: Record<string, string[] | undefined> = {
   type: undefined, enum: undefined, description: undefined, default: undefined,
-  properties: ['object'],
+  properties: ['object'], required: ['object'],
   items: ['array'], minItems: ['array'], maxItems: ['array'],
   pattern: ['string'], format: ['string'], minLength: ['string'], maxLength: ['string'],
   minimum: NUMBERS, maximum: NUMBERS, exclusiveMinimum: NUMBERS, exclusiveMaximum: NUMBERS, multipleOf: NUMBERS,
@@ -91,20 +91,21 @@ function patternOf(schema: Schema): { size: number; re: RE2JS } {
 // ---------- descriptions ----------
 
 // Reads a description, in which an object can be written as its fields alone, and returns it as full
-// JSON Schema: with what has to be given, which is all that has no default, and that nothing else
-// can be. Fails with what is wrong, in plain words. `left` is how large the patterns may still be,
+// JSON Schema: with what has to be given, which is all that has no default unless `required` says
+// otherwise, and that nothing else can be. Fails with what is wrong, in plain words. `left` is how large the patterns may still be,
 // for several descriptions that are looked at together. Of what a caller gives, `isGiven`, every
 // text has to have a limit: whoever can write what they like can try to talk a box into something.
 export function readSchema(described: unknown, at: string, left: Left = { patterns: PATTERNS_MAX }, isGiven = false, depth = 0): Schema {
   const wrong = (reason: string): never => { throw new Error(`${at} ${reason}`); };
   if (!isMap(described) || (depth && !Object.keys(described).length)) return wrong('has to be described, with a type or an enum');
   if (depth > DEPTH) wrong('goes too deep');
-  const fieldsOf = (fields: unknown): Schema => {
+  const fieldsOf = (fields: unknown, required?: unknown): Schema => {
     if (!isMap(fields)) return wrong('has properties that are not described');
     const odd = Object.keys(fields).find((name) => !NAME.test(name));
     if (odd !== undefined) wrong(`has a field named ${JSON.stringify(odd)}; a name has up to 64 letters of the Latin alphabet, digits, _ and -`);
     const properties = Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, readSchema(field, name, left, isGiven, depth + 1)]));
-    return { properties, required: Object.keys(properties).filter((name) => !('default' in properties[name])), additionalProperties: false };
+    if (required !== undefined && !(Array.isArray(required) && required.every((name) => Object.hasOwn(properties, name)))) wrong('says in required what is none of its fields');
+    return { properties, required: (required as string[] | undefined ?? Object.keys(properties)).filter((name) => !('default' in properties[name])), additionalProperties: false };
   };
   // One value alone is often written like this.
   if ('const' in described && isPlain(described.const)) {
@@ -128,13 +129,13 @@ export function readSchema(described: unknown, at: string, left: Left = { patter
   }
   if (!['string', 'undefined'].includes(typeof described.description)) wrong('has a description that is no text');
   if (types.includes('array') && described.items === undefined) wrong('has to say with items what is in it');
-  const { format, pattern, items, properties, default: absent } = described;
+  const { format, pattern, items, properties, required, default: absent } = described;
   if (values !== undefined && !(Array.isArray(values) && values.length && values.every(isPlain))) wrong('has an enum that is no list of texts, numbers, true, false or null');
   if (format !== undefined && !Object.hasOwn(FORMATS, format)) wrong(`has the format ${JSON.stringify(format)}; known are ${Object.keys(FORMATS).join(' and ')}, a pattern can say others`);
   if (isGiven && types.includes('string') && !values && format === undefined && pattern === undefined && described.maxLength === undefined) wrong('is a text without a limit: it needs an enum, a pattern, a format or a maxLength');
   const isWrong = pattern === undefined ? undefined : wrongPattern(pattern, left);
   if (isWrong) wrong(isWrong);
-  const schema: Schema = { ...described, ...(types.includes('object') && fieldsOf(properties ?? {})), ...(items !== undefined && { items: readSchema(items, `each of ${at}`, left, isGiven, depth + 1) }) };
+  const schema: Schema = { ...described, ...(types.includes('object') && fieldsOf(properties ?? {}, required)), ...(items !== undefined && { items: readSchema(items, `each of ${at}`, left, isGiven, depth + 1) }) };
   if (absent !== undefined) try { schema.default = fit(schema, absent, 'its default'); } catch (e: any) { wrong(`cannot be left out like that: ${e.message}`); }
   return schema;
 }
@@ -189,10 +190,14 @@ export function fit(schema: Schema, value: unknown, at = 'it', left = { work: WO
   if (!isMap(value) || !schema.properties) return value;
   const strange = Object.keys(value).find((name) => !Object.hasOwn(schema.properties, name));
   if (strange !== undefined) throw new Error(`${strange} is not asked for`);
-  return Object.fromEntries(Object.entries<Schema>(schema.properties).map(([name, field]) => {
-    if (Object.hasOwn(value, name) && value[name] !== undefined) return [name, fit(field, value[name], name, left)];
-    if (!('default' in field)) throw new Error(`${name} is missing`);
-    spend(1 + JSON.stringify(field.default).length);
-    return [name, field.default];
+  const { required = Object.keys(schema.properties) } = schema;
+  return Object.fromEntries(Object.entries<Schema>(schema.properties).flatMap(([name, field]) => {
+    if (Object.hasOwn(value, name) && value[name] !== undefined) return [[name, fit(field, value[name], name, left)]];
+    if ('default' in field) {
+      spend(1 + JSON.stringify(field.default).length);
+      return [[name, field.default]];
+    }
+    if (required.includes(name)) throw new Error(`${name} is missing`);
+    return [];
   }));
 }

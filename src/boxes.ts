@@ -7,7 +7,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import * as docker from './docker.ts';
 import { Sleeper, Sleepers, asRoot, dataFolder, ensureImage, lend, removeImagesOf, requireGvisor, requireRooms, startContainer, stopContainer, unlessStopped, type ContainerSpec, type Running, type SleepState } from './containers.ts';
-import { all, get, getBox, run, type Box, type FileEntry } from './db.ts';
+import { all, getBox, run, type Box, type FileEntry } from './db.ts';
 import { mask, secretsOf } from './mask.ts';
 import { imageOf } from './images.ts';
 import { BUSYBOX, FOLDERS, LENT, NOBODY_SPECIAL, PUBLISHED, SYSTEM, boxData, ofBox, runsOf } from './places.ts';
@@ -70,9 +70,10 @@ export async function plainContainer(stopped?: AbortSignal): Promise<Pick<Contai
 // At its start the hub makes ready what the next start of a box needs, which can take minutes after an update,
 // and removes what earlier versions had.
 export async function prepareContainers(): Promise<void> {
-  const used = all<Pick<Box, 'container'>>(`SELECT DISTINCT container FROM boxes WHERE container != 'own'`).map(({ container }) => imageOf({ id: 0, container, files: [] }));
-  if (get('SELECT 1 FROM boxes')) await lent();
-  for (const image of used) await ensureImage(image);
+  const used = all<{ id: number }>('SELECT id FROM boxes').map(({ id }) => imageOf(getBox(id)!));
+  if (used.length) await lent();
+  // One of the admin's own that lies on one of these is built anew after an update too. When that fails, its box says so.
+  for (const image of used) if (!image.bases) await ensureImage(image); else if (image.bases.length) await ensureImage(image).catch(() => {});
   for (const container of ['standard', 'browser'] as const) {
     const image = imageOf({ id: 0, container, files: [] });
     await removeImagesOf(image.owner, image);

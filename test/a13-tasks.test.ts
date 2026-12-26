@@ -11,9 +11,9 @@ import { startModel } from './doubles.ts';
 
 buildInterface();
 
-const mailPort = port();
+const mailPort = await port();
 const hub = await startHub('a13', { env: { GRIMBOX_MAIL_DOMAIN: 'in.example.test', GRIMBOX_MAIL_PORT: String(mailPort) } });
-const model = await startModel(dockerHostAddress(), port());
+const model = await startModel(dockerHostAddress(), await port());
 let browser: Browser | undefined;
 let box = 0;
 let mailbox: { id: number; address: string };
@@ -60,14 +60,15 @@ before(async () => {
 
 test('A-13: the hub understands when something is due, and says what it does not understand', async () => {
   await send('Too early');
-  const said = await offer({ broken: { title: 'Broken', when: 'next week', claude: 'x' }, private: { title: 'Private', mail: 'private', claude: 'x' } });
+  const said = await offer({ private: { title: 'Private', mail: 'private', claude: 'x' } });
   assert.match(said, /^tasks\.report, “Weekly report”: At 18:00, only on Friday, next Fri, .*18:00 UTC\.$/m);
   assert.match(said, /^tasks\.look, “Look around”: At 03:00, Asia\/Tokyo, next .*03:00 GMT\+9\.$/m);
   assert.match(said, /^tasks\.orders, “Orders”: When an email comes to orders\.$/m);
-  assert.match(said, /^tasks\.broken, “Broken”: it is NOT done: it is neither a time/m);
   assert.match(said, /^tasks\.private, “Private”: it is NOT done: the box has no mailbox “private”\. It has orders\./m);
-  const wrong = await offer({ both: { title: 'x', when: '0 1 * * *', mail: 'orders', claude: 'x' }, nobody: { title: 'x', when: '0 1 * * *' } });
+  const once = (more: object) => ({ title: 'x', when: '0 1 * * *', claude: 'x', ...more });
+  const wrong = await offer({ both: once({ mail: 'orders' }), nobody: { title: 'x', when: '0 1 * * *' }, words: once({ when: 'next week' }), month: once({ when: '2026-13-01' }), zone: once({ zone: 'Berlin' }) });
   assert.match(wrong, /^NOTHING is published[^]*^tasks\.both: it has when and mail, of which there can be one\.\ntasks\.nobody: it does not say who does it/m);
+  assert.match(wrong, /^tasks\.words: when is neither a time, such as [^]*: next week\.\ntasks\.month: when is not understood: [^]*\ntasks\.zone: there is no time zone Berlin\.$/m);
   assert.equal(new Date((await task('report')).next!).getUTCDay(), 5);
   assert.deepEqual((await hub.op('task_list')).map((it: any) => [it.box.name, it.name]).filter(([, name]: string[]) => name in OFFER.tasks).length, 4);
   await offer();
@@ -105,7 +106,7 @@ test('TK-3: the last chats of a task are kept, and those in which people said so
 test('A-13: a program does another, and says so when it fails', async () => {
   await hub.op('task_do', { box_id: box, name: 'backup' });
   const { printed, error, last } = await done('backup');
-  assert.deepEqual([printed, error, fs.readFileSync(file('backups.txt'), 'utf8')], ['all is saved\n', null, 'saved\n']);
+  assert.deepEqual([printed, error, fs.readFileSync(file('backups.txt'), 'utf8')], ['all is saved', null, 'saved\n']);
   await inBox(hub, box, ['sh', '-c', 'echo 3 > /workspace/code']);
   await hub.op('task_do', { box_id: box, name: 'backup' });
   assert.equal((await done('backup', last!)).error, 'Its program ended with 3.');

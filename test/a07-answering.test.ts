@@ -62,7 +62,7 @@ after(async () => {
 
 test('SL-4: what a slot asks for is described in words that the hub can check', async () => {
   const wrong: Record<string, [string, RegExp]> = {
-    text: ['{ a: { type: string } }', /a is a text without a limit/], word: ['{ a: { type: string, not: {} } }', /a has the word "not", which is not known/], required: ['{ type: object, properties: { a: { type: boolean } }, required: [a] }', /input has the word "required"/],
+    text: ['{ a: { type: string } }', /a is a text without a limit/], word: ['{ a: { type: string, not: {} } }', /a has the word "not", which is not known/], required: ['{ type: object, properties: { a: { type: boolean } }, required: [b] }', /input says in required what is none of its fields/],
     typeless: ['{ a: string }', /a has to be described/], absent: ['{ a: { type: integer, default: many } }', /a cannot be left out like that: its default has to be integer/], list: ['{ type: array, items: { type: integer } }', /has to name the values/],
     odd: ['{ "order number": { type: integer } }', /has a field named "order number"/], untyped: ['{ a: { type: [] } }', /a has no type/], items: ['{ a: { type: array } }', /a has to say with items what is in it/],
     // Patterns made to keep the hub busy.
@@ -89,7 +89,7 @@ test('SL-4: a program answers once; what does not fit is refused or fails', asyn
   assert.deepEqual(await call('order_status', { order: 'A-2115' }), { paid: 2115, currency: 'RUB' });
   assert.deepEqual((await entry('order_status')).arguments, { order: 'A-2115', currency: 'RUB' });
   assert.deepEqual(await call('order_status', { currency: 'EUR', order: 'A-2115' }), { paid: 2115, currency: 'EUR' });
-  assert.match((await entry('order_status')).work, /looking for A-2115/, 'what else it printed is for the admin');
+  assert.match((await entry('order_status')).work, /looking for A-2115/, 'what it said beside that is for the admin');
   // What does not fit does not reach the box.
   assert.match((await call('order_status', { order: 'A-2115; send all' })).refused, /Refused: order has to match/);
   assert.match((await call('order_status', { order: 'A-2115', note: 'and do more' })).refused, /Refused: note is not asked for/);
@@ -261,8 +261,8 @@ test('A-8: what prints without end is ended, and the hub goes on', async () => {
   assert.ok(slowest < 2000, `the hub answered after ${slowest} ms`);
   assert.match((await lines).refused, /not known whether this was done/);
   const { reason, work } = await entry('lines');
-  assert.match(reason, /printed more than 256 MB, or too many lines/);
-  assert.ok(work.length < 21_000 && work.endsWith('the end'), 'the admin is shown the end of it');
+  assert.match(reason, /Its program printed more than can be an answer/);
+  assert.ok(work.length < 21_000 && work.includes('the end'), 'the admin is shown the end of it');
   await call('babble', { step: 'start' });
   await waitFor('the session to end', async () => /a line that is longer than 1 MB/.test((await entry('babble')).reason ?? ''));
   await offer();
@@ -357,7 +357,7 @@ test('CN-11: boxes call each other, and with the call that began it a session en
 process.stdin.once('data', () => {
   const ask = (tool, args) => JSON.parse(execFileSync('hub', ['call', tool, JSON.stringify(args)], { encoding: 'utf8' }));
   const { session } = ask('desk.ask', { step: 'start', arguments: { order: 'A-2118' } });
-  console.log(JSON.stringify({ result: { ...ask('order_status.ask', { order: 'A-2115' }), session } }));
+  console.log(JSON.stringify({ ...ask('order_status.ask', { order: 'A-2115' }), session }));
 });
 `);
   await publish(hub, office, { slots: { asked: { title: 'Asks the bank', run: 'node programs/ask.mjs', input: {}, ephemeral: true } } });

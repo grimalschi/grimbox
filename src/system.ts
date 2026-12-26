@@ -69,6 +69,7 @@ function aboutSites({ sites, sites_approval }: Box): string {
 // The command with which the image of the admin's own starts, as one would type it. An MCP server may be
 // just that (MS-1).
 async function aboutImage(box: Box): Promise<string> {
+  if (imageOf(box).bases?.length) return '';
   const { Entrypoint, Cmd, WorkingDir } = await configOf(builtImageName(imageOf(box)));
   const words = [...Entrypoint ?? [], ...Cmd ?? []].map((word) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`));
   return words.length ? note('image.md', { command: `${WorkingDir && WorkingDir !== '/' ? `cd ${WorkingDir} && ` : ''}${words.join(' ')}` }) : '';

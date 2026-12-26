@@ -136,7 +136,7 @@ async function up(): Promise<void> {
   fs.mkdirSync(data, { recursive: true });
   if (!isMain) {
     // The tests of several worktrees can run at once.
-    fs.writeFileSync(path.join(here, '.env.test'), `GRIMBOX_TEST_PORT=${10_000 + (port - PORTS.first) * 200}\nGRIMBOX_DOCKER_PREFIX=${prefix}\n`);
+    fs.writeFileSync(path.join(here, '.env.test'), `GRIMBOX_DOCKER_PREFIX=${prefix}\n`);
     if (!fs.existsSync(path.join(data, 'grimbox.db'))) copy(settings);
   }
 

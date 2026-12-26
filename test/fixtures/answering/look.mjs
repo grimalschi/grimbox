@@ -12,5 +12,5 @@ process.stdin.once('data', () => {
   for (const file of ['/workspace/left.txt', '/home/agent/left.txt', '/workspace/programs/left.txt', '/workspace/memory.txt', '/etc/claude-code/left.txt']) {
     try { fs.writeFileSync(file, 'written by a call'); } catch { refused.push(file); }
   }
-  console.log(JSON.stringify({ result: { ...found, refused } }));
+  console.log(JSON.stringify({ ...found, refused }));
 });

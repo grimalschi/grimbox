@@ -14,7 +14,7 @@ import { startHub, buildInterface, connect, inBox, isUp, makeBox, port, publish,
 
 buildInterface();
 
-const mailPort = port();
+const mailPort = await port();
 const hub = await startHub('a20', { env: { GRIMBOX_MAIL_DOMAIN: 'in.example.test', GRIMBOX_MAIL_PORT: String(mailPort) } });
 let box = 0;
 before(async () => {
@@ -188,7 +188,7 @@ test('ML-6: a box finds its emails at once, and nobody else finds them', async (
   assert.match((await inside('cat /etc/claude-code/CLAUDE.md')).out, new RegExp(`## Your mail[^]*- \`/mail/orders/\`: ${address}\n[^]*after\n90 days`));
   assert.doesNotMatch((await inside('cat /etc/claude-code/CLAUDE.md', other)).out, /Your mail/);
   // What runs beside the box finds them as well.
-  await publish(hub, box, { slots: { count: { title: 'Counts', run: 'read -r line; echo "{\\"result\\": \\"$(ls /mail/orders | wc -l)\\"}"', input: {}, ephemeral: true } } });
+  await publish(hub, box, { slots: { count: { title: 'Counts', run: 'ls /mail/orders | wc -l', input: {}, ephemeral: true } } });
   await connect(hub, other, await slotOf(hub, box, 'count'));
   assert.equal((await inside("hub call count.ask '{}'", other)).out, '1');
   await hub.op('mailbox_remove', { id });
@@ -262,7 +262,7 @@ test('ML-1: without more ado the addresses are below the name of the hub, and th
     await own.signIn();
     return { own, ...(await own.op('mailbox_create', { box_id: (await own.op('box_create', { name: 'A', container: 'own', files: SMALL })).id, name: 'bank' })) } as { own: typeof own; address: string };
   };
-  const [at, there] = [port(), port()];
+  const [at, there] = [await port(), await port()];
   const first = await hubWith('a20-own', { GRIMBOX_PUBLIC_URL: 'https://hub.example.com/', GRIMBOX_MAIL_PORT: String(at) });
   const second = await hubWith('a20-other', { GRIMBOX_MAIL_DOMAIN: 'xn--mnchen-3ya.example', GRIMBOX_MAIL_PORT: `127.0.0.1:${there}` });
   try {

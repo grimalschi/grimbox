@@ -9,6 +9,14 @@ import { Toaster } from '@/components/ui/sonner.tsx';
 import { TooltipProvider } from '@/components/ui/tooltip.tsx';
 import { ConfirmProvider } from '@/components/confirm.tsx';
 
+// A connection that changes while the page loads, as on a phone that leaves home, can leave it without its looks, and then
+// not every button can be pressed. It is loaded once more.
+addEventListener('load', () => {
+  const hasLooks = getComputedStyle(document.documentElement).getPropertyValue('--background') !== '';
+  const [loaded] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[];
+  if (!hasLooks && loaded?.type !== 'reload') location.reload();
+});
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>

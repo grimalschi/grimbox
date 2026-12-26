@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.ts';
 import { STEPS } from './layout.ts';
+import { isZone } from './when.ts';
 
 fs.mkdirSync(config.dataDir, { recursive: true });
 export const db = new DatabaseSync(path.join(config.dataDir, 'grimbox.db'));
@@ -83,9 +84,6 @@ export const zoneOf = () => get<{ value: string }>('SELECT value FROM settings W
 export function useZone(zone: string): void {
   if (zone === zoneOf() || !isZone(zone)) return;
   run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', ZONE, zone);
-}
-export function isZone(zone: string): boolean {
-  try { return !!new Intl.DateTimeFormat('en', { timeZone: zone }); } catch { return false; }
 }
 
 // ---------- typed rows ----------

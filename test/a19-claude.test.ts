@@ -9,7 +9,7 @@ import { chromium } from 'playwright';
 import { ROOT, PASSWORD, SMALL, startHub, madeUpInternet, connect, inBox, isUp, publish, put, slotOf, waitFor, docker, dockerHostAddress, port, buildInterface } from './helpers.ts';
 import { startModel } from './doubles.ts';
 
-const model = await startModel(dockerHostAddress(), port());
+const model = await startModel(dockerHostAddress(), await port());
 let internet: ReturnType<typeof madeUpInternet>;
 let hub: Awaited<ReturnType<typeof startHub>>;
 // A box without a list of sites, and one with an empty list. The second one is a new box as it is.
@@ -133,7 +133,7 @@ test('A-19: boxes talk to Claude through the hub and do not have its sign-in', a
   const program = `process.stdin.once('data', async () => {
     const { env } = JSON.parse(require('fs').readFileSync('/etc/claude-code/managed-settings.json'));
     const say = async (token) => (await fetch(env.ANTHROPIC_BASE_URL + '/v1/messages', { method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: ${JSON.stringify(JSON.stringify(message('from a copy')))} })).status;
-    console.log(JSON.stringify({ result: [env.ANTHROPIC_BASE_URL, await say(env.CLAUDE_CODE_OAUTH_TOKEN), await say('made-up'), env.CLAUDE_CODE_OAUTH_TOKEN].join(' ') }));
+    console.log([env.ANTHROPIC_BASE_URL, await say(env.CLAUDE_CODE_OAUTH_TOKEN), await say('made-up'), env.CLAUDE_CODE_OAUTH_TOKEN].join(' '));
   });`;
   await put(hub, kept, { 'programs/say.cjs': program });
   await publish(hub, kept, { slots: { say: { title: 'Says something to Claude', run: 'node programs/say.cjs', ephemeral: true } } });
