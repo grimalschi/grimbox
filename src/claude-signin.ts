@@ -41,16 +41,17 @@ const readable = (printed: string) => printed
   .replace(/\x1b\[\d*[CG]/g, ' ')
   .replace(/\x1b\][^\x07]*\x07|\x1b\[[\d;?<>=]*[A-Za-z]|\x1b[()][A-Z\d]|\x1b[=>78]|[\x00-\x08\x0e-\x1f]/g, '');
 
-// Reads on until `sign` stands in what was printed, and returns it.
-async function until(s: NonNullable<typeof going>, sign: RegExp): Promise<string> {
+// Reads on until `sign` stands in what was printed, and returns it. When nothing comes for a moment, `key` is pressed again.
+async function until(s: NonNullable<typeof going>, sign: RegExp, key?: string): Promise<string> {
   const end = Date.now() + PATIENCE_MS;
   for (;;) {
-    const { output, ended, message } = await terminal.read(s.id);
+    const { output, ended, message } = await terminal.read(s.id, key ? ECHO_MS : undefined);
     s.printed += output;
     const text = readable(s.printed);
     if (sign.test(text)) return text;
     if (ended) throw new Error(text.trim().split('\n').at(-1)?.trim() || message);
     if (Date.now() > end) throw new Error('Claude Code did not say in time how the sign-in goes on.');
+    if (key && !output) terminal.write(key, s.id);
   }
 }
 
@@ -69,11 +70,12 @@ export async function finishSignIn(code: string): Promise<void> {
   if (!s) throw new Error('No sign-in is going on. Start one first.');
   await terminal.read(s.id, 0);
   s.printed = '';
-  // What comes in one piece counts as pasted, Enter included. So that is pressed once the code stands there.
+  // What comes in one piece counts as pasted, Enter included. So that is pressed once the code stands there, and again when
+  // the program was too slow for that.
   terminal.write(code, s.id);
   await terminal.read(s.id, ECHO_MS);
   terminal.write('\r', s.id);
-  await until(s, /✘|\bsk-ant-/);
+  await until(s, /✘|\bsk-ant-/, '\r');
   // What stands behind it may come a moment later.
   for (let more = true; more;) {
     const { output } = await terminal.read(s.id, REST_MS);
