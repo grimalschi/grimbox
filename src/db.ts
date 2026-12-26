@@ -55,9 +55,10 @@ export function tx<T>(fn: () => T): T {
 
 // ---------- settings (AD-5) ----------
 
-// How long an approval request waits, and how many days the journal and emails are kept.
-export type Settings = { approval_wait_s: number; journal_days: number };
-const DEFAULT_SETTINGS: Settings = { approval_wait_s: 15 * 60, journal_days: 90 };
+// How long an approval request waits, how often a tool is called and a webhook in an hour when nothing else is said, and how
+// many days the journal and emails are kept.
+export type Settings = { approval_wait_s: number; calls_per_hour: number; journal_days: number };
+const DEFAULT_SETTINGS: Settings = { approval_wait_s: 15 * 60, calls_per_hour: 30, journal_days: 90 };
 
 export function getSettings(): Settings {
   const s: any = { ...DEFAULT_SETTINGS };

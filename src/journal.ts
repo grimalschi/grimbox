@@ -26,6 +26,8 @@ export function journalEnd(id: number, started: number, outcome: string, reason?
     outcome, reason === undefined ? null : cut(reason), Date.now() - started, args === undefined ? null : kept(args), id);
 }
 
+// It went through what every call has to pass, and counts for a limit from now on.
+export const wentThrough = (id: number) => run('UPDATE journal SET went = ? WHERE id = ?', Date.now(), id);
 export const keepArguments = (id: number, args: unknown) => run('UPDATE journal SET arguments = ? WHERE id = ?', kept(args), id);
 // What a box did and printed on the way.
 export const keepWork = (id: number, text: string) => { if (text) run('UPDATE journal SET work = ? WHERE id = ?', cutBefore(text), id); };

@@ -1,10 +1,11 @@
 // What every call has to pass before anything is started for it (SL-6), whoever answers it.
 import { isDeepStrictEqual } from 'node:util';
-import { ask, type Request } from './approvals.ts';
-import type { Limit } from './box-file.ts';
-import { get } from './db.ts';
-import { keepArguments, type Who } from './journal.ts';
-import type { Shown } from './slots.ts';
+import { isAllowed, limitBefore, pass } from './allowances.ts';
+import { ask, type Asked, type Call } from './approvals.ts';
+import { limitText } from './box-file.ts';
+import type { Connection } from './db.ts';
+import { keepArguments, wentThrough, type Who } from './journal.ts';
+import { calledOf, type Shown } from './slots.ts';
 import { fit, type Schema } from './values.ts';
 
 // Who calls. `credential` tells the calls of one caller from those of another, and `depth` is how many boxes have
@@ -47,26 +48,34 @@ export function fitting({ definition: { inputSchema }, rule: { input } }: Shown,
   } catch (e: any) { throw refused(e.message); }
 }
 
-const PERIODS: Record<number, string> = { 60: 'minute', 3600: 'hour', 86_400: 'day' };
-export const limitText = ({ count, seconds }: Limit) => `${count} per ${PERIODS[seconds]}`;
-
-// A limit counts the calls of a connection in the journal: those before this one that were not refused. Sessions count,
-// and not their steps.
-export function checkLimit({ name, rule: { limit } }: Shown, label: string, connectionId: number, journalId: number): void {
-  if (!limit) return;
-  const since = Date.now() - limit.seconds * 1000;
-  const { n, first } = get<{ n: number; first: number }>(
-    `SELECT COUNT(*) AS n, MIN(at) AS first FROM journal WHERE connection_id = ? AND tool = ? AND parent_id IS NULL AND at > ? AND id < ? AND outcome != 'refused'`, connectionId, name, since, journalId)!;
-  if (n >= limit.count) throw new CallFailure('refused', `Refused: ${label} is limited to ${limitText(limit)}. Try again in ${Math.max(1, Math.ceil((first - since) / 1000))} s.`);
-}
-
 export const cancelled = () => new CallFailure('cancelled', 'Cancelled: the caller stopped waiting.');
 
-// The last check: fails unless the admin approves the call.
-export async function approved(label: string, request: Extract<Request, { slot: string }>, journalId: number, signal: AbortSignal, boxId?: number): Promise<void> {
+// Fails unless the admin approves the call.
+export async function approved(label: string, request: Call, journalId: number, asked: Asked): Promise<void> {
   keepArguments(journalId, request.arguments);
-  const how = await ask(journalId, request, { boxId, signal });
+  const how = await ask(journalId, request, asked);
   if (how === 'rejected') throw new CallFailure('rejected', `Rejected: the call of ${label} was not approved.`);
   if (how === 'timed out') throw new CallFailure('timed out', `Timed out: nobody approved the call of ${label} in time.`);
   if (how === 'cancelled') throw cancelled();
+}
+
+// A call that has come this far: the tool of the connection that is called, and the entry of the journal that it has.
+type Going = { ctx: CallContext; connection: Connection; tool: Shown; label: string; journalId: number };
+
+// The last check. What needs approval waits for it, unless the admin has allowed calls like this one, which `given` is as it was
+// made; `args` are shown to whoever decides. Whatever goes through without that is counted.
+export async function mayGo(it: Going, given: Record<string, unknown>, args: Record<string, unknown>): Promise<void> {
+  const { ctx: { caller, signal }, connection, tool, label, journalId } = it;
+  if (!tool.rule.approval || isAllowed(connection.id, tool.name, given)) return staysWithin(it);
+  await approved(label, { who: caller.label, slot: calledOf(connection).label, tool: tool.name, arguments: args }, journalId, { boxId: caller.boxId, signal, beyond: () => limitBefore(connection, tool.name) });
+  wentThrough(journalId);
+}
+
+// Fails when a call goes beyond the limit and the admin does not let more through (AP-9).
+export async function staysWithin({ ctx: { caller, signal }, connection, tool, label, journalId }: Going): Promise<void> {
+  const held = await pass({ connection, tool: tool.name, who: caller.label, journalId, signal });
+  if (!held) return;
+  if (held.how === 'cancelled') throw cancelled();
+  const why = { refused: 'Refused: the admin has not allowed', rejected: 'Rejected: the admin has not allowed', 'timed out': 'Timed out: nobody has decided about' }[held.how];
+  throw new CallFailure(held.how, `${why} more calls of ${label} than ${limitText(held.limit)}. The next one goes through in ${held.seconds} s.`);
 }

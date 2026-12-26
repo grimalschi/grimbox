@@ -60,7 +60,8 @@ slots:
 - What the admin enters for a remote one is for its address alone. When you name another server, it has to be entered
   again.
 - What stands beside a tool holds for everybody who comes through this slot. What one may do and another may
-  not are two slots. A field in `input` that is not fixed has to be given in every call then. When the server does not
+  not are two slots. Calls that go beyond the `limit` of a tool wait until the admin lets them through; without one that
+  you say it has the usual one, which `hub` names. A field in `input` that is not fixed has to be given in every call then. When the server does not
   say of which type it is, say so beside it: `amount: { type: number, maximum: 500 }`.
 - `claude` gives others a tool `ask` with a `question`. `input` asks for something else and `output` says what
   the answer has to be, both as fields in JSON Schema; a text in `input` needs a `maxLength`, a `pattern` or
@@ -92,7 +93,8 @@ A program is started for each request. It gets a line of JSON with `method`, `pa
 `query`, `headers` and `body` (a text), and prints a line with `status`, `headers` and `body`, each of which can be left
 out. Whoever has the address can call it, so let the program check who comes. With `claude` you get what came as data;
 `input` says what has to come, and `output` what is answered: without it the service only hears that it was taken. The
-admin finds the address on the page of the box.
+admin finds the address on the page of the box. A webhook has a limit too, the usual one when you say none: `limit: 500 per
+day`. What goes beyond it is refused, so say how much the service can send.
 
 ## tasks
 

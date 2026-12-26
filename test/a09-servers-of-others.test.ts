@@ -2,7 +2,7 @@
 // server that wants OAuth: discovery, registration, PKCE, sign-in in a browser, refresh.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startHub, call, clientOf, connect, inBox, isUp, makeBox, publish, slotOf, port, sleep } from './helpers.ts';
+import { startHub, call, clientOf, connect, decide, inBox, isUp, makeBox, publish, slotOf, port, sleep, waiting } from './helpers.ts';
 import { startOAuthServer, startSessionServer } from './doubles.ts';
 
 const hub = await startHub('a09');
@@ -86,6 +86,29 @@ test('MS-5: when a remote server loses its session, the next call opens a new on
   assert.ok((await call(client, 'convert', { celsius: 100 })).refused, 'the call that met the lost session fails');
   assert.equal(await call(client, 'convert', { celsius: 100 }), '212', 'the next one works again');
   await client.close();
+});
+
+test('CN-3: what was allowed for calls of one server does not hold for another', async () => {
+  const second = await startSessionServer(port());
+  try {
+    const offer = (mcp: string, title: string) => publish(hub, box, { slots: { keeper: { title, mcp, tools: { convert: { approval: true } } } } });
+    const allowed = async () => (await hub.op('box_get', { id: user })).connections.find((c: any) => c.name === 'keeper').allowed.length;
+    const ask = async (celsius: number) => (await inBox(hub, user, ['hub', 'ask', 'calls', JSON.stringify({ tool: 'keeper.convert', arguments: { celsius }, why: 'x' })])).out;
+    const allow = async (celsius: number) => { const asked = ask(celsius); await decide(hub, 'always'); await asked; };
+    await offer(keeper.url, 'Keeper');
+    await allow(1);
+    await offer(keeper.url, 'Keeper of degrees');
+    assert.equal(await allowed(), 1, 'it is the same server');
+    const waits = ask(2);
+    await waiting(hub);
+    await offer(second.url, 'Keeper');
+    assert.deepEqual([await allowed(), await hub.op('approval_list')], [0, []]);
+    assert.match(await waits, /^Something else is behind keeper than when you asked about such calls of keeper\.convert\./);
+    // The admin has entered nothing for that one, and what is allowed for it holds all the same.
+    await allow(3);
+    await offer(second.url, 'Keeper of degrees');
+    assert.equal(await allowed(), 1);
+  } finally { second.close(); }
 });
 
 test('A-9: an image that is an MCP server itself, and a package that is installed in the box', async () => {

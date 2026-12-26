@@ -1,9 +1,10 @@
 // Slots and the connections to them (sections 7 to 9): which box is connected to what, and what a slot shows of what is
 // behind it. The rest of the hub asks no more than that.
-import { listOperations } from './operations/registry.ts';
+import { HUB_SLOT, listOperations } from './operations/registry.ts';
 import type { Restriction } from './box-file.ts';
 import { all, get, getBox, parseConnection, type Connection, type ToolDef } from './db.ts';
 import { getEntry, type Entry } from './entries.ts';
+import type { What } from './journal.ts';
 
 // ---------- who is connected ----------
 
@@ -13,6 +14,17 @@ export const connectionsOf = (boxId: number): Connection[] => all('SELECT * FROM
 
 // The slot of a connection. The hub itself has none.
 export const slotOf = ({ slot_id }: Connection): Entry<'slots'> | undefined => (slot_id === null ? undefined : getEntry('slots', slot_id));
+
+// What is called over a connection, as the journal and whoever decides see it. A slot is called after itself and who has
+// it: the name of a connection says little to anybody but whoever uses it. Only of several to one slot, such as to a
+// database and to one for trying things out, it says which is meant.
+export function calledOf(connection: Connection): What {
+  const { id, box_id: boxId, name } = connection;
+  const slot = slotOf(connection);
+  if (!slot) return { label: HUB_SLOT, connectionId: id };
+  const isOneOfSeveral = connectionsOf(boxId).filter((other) => other.slot_id === slot.id).length > 1;
+  return { label: `${getBox(slot.box_id)!.name}: ${slot.name}${isOneOfSeveral ? ` (${name})` : ''}`, boxId: slot.box_id, connectionId: id };
+}
 
 // What a box is connected to at the moment (CN-2): slots that say something, and the hub itself (AD-9), of which nobody
 // says anything.

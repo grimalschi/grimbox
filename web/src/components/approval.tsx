@@ -1,21 +1,29 @@
 // What waits for the decision of the admin: it shows itself in the corner of whatever page is open.
-import { useState, type MouseEvent } from 'react';
+import { useState, type MouseEvent, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { X } from 'lucide-react';
 import { toast } from 'sonner';
 import { run } from '@/lib/api.ts';
+import { plural } from '@/lib/format.ts';
+import { Calls, FormOfCalls, Json, plain, type Form } from '@/components/json.tsx';
 import { Button } from '@/components/ui/button.tsx';
 
-// A call of a tool of a slot, of a session also one of its steps, or sites that a box wants to reach.
-type Call = { who: string; slot: string; tool: string; arguments: Record<string, unknown>; step?: string; before?: { step: string; arguments: object }[]; said?: unknown; sites?: undefined };
+// A call of a tool of a slot, of a session also one of its steps; more calls of a tool than its limit lets through; calls of
+// one form, about which nobody is asked any more; or sites that a box wants to reach.
+type OfTool = { who: string; slot: string; tool: string };
+type Call = OfTool & { arguments: Record<string, unknown>; beyond?: string; step?: string; before?: { step: string; arguments: object }[]; said?: unknown };
+type More = OfTool & { limit: string; always: string; made?: number; calls?: string[]; why?: string };
+type Alike = OfTool & Form & { why: string };
 type Sites = { who: string; sites: string[]; why?: string; time?: string };
-export type Waiting = { id: number; created_at: number; request: Call | Sites };
+export type Waiting = { id: number; created_at: number; request: Call | More | Alike | Sites };
+const sitesOf = ({ request }: Waiting) => ('sites' in request ? request.sites : undefined);
 
 type Decision = 'approve' | 'always' | 'reject';
 // Decides requests that stand together. The sites that were taken out are rejected.
 async function decide(group: Waiting[], decision: Decision, out: string[]): Promise<void> {
-  const ended = await Promise.all(group.map(async ({ id, request }) => {
-    const sites = request.sites?.filter((site) => !out.includes(site));
+  const ended = await Promise.all(group.map(async (asked) => {
+    const { id } = asked;
+    const sites = sitesOf(asked)?.filter((site) => !out.includes(site));
     const it = await run<{ status: string }>('approval_decide', { id, decision, ...(decision !== 'reject' && sites && { sites }) });
     const isRejected = decision === 'reject' || sites?.length === 0;
     return it && (it.status === (isRejected ? 'rejected' : 'approved') ? '' : it.status);
@@ -24,24 +32,27 @@ async function decide(group: Waiting[], decision: Decision, out: string[]): Prom
   // It may have ended a moment before.
   const before = ended.find(Boolean);
   if (before) return void toast.error(`The request had ended before: ${before}.`);
-  toast.success(decision === 'reject' ? 'Rejected' : decision === 'always' ? 'Allowed always, on the list now' : group[0].request.sites ? 'Allowed' : 'Approved');
+  toast.success(decision === 'reject' ? 'Rejected' : decision === 'always' ? 'Allowed always' : 'arguments' in group[0].request ? 'Approved' : 'Allowed');
 }
 
 // What was taken out of the sites that stand together, and what decides about them.
 export function useDecision(group: Waiting[]) {
   const [out, setOut] = useState<string[]>([]);
-  const sites = [...new Set(group.flatMap(({ request }) => request.sites ?? []))];
+  const sites = [...new Set(group.flatMap((it) => sitesOf(it) ?? []))];
   const isLast = sites.filter((site) => !out.includes(site)).length === 1;
   const turn = (site: string) => setOut(out.includes(site) ? out.filter((it) => it !== site) : [...out, site]);
   // For how long they are asked for, if that is the same for all.
-  const times = new Set(group.map(({ request }) => (request.sites ? request.time : undefined)));
+  const times = new Set(group.map(({ request }) => ('sites' in request ? request.time : undefined)));
   const time = times.size === 1 ? [...times][0] : undefined;
-  return { sites, time, out, turn, isLast, decide: (decision: Decision) => decide(group, decision, out) };
+  const { request } = group[0];
+  // A call is approved this one time, and calls of one form for good.
+  const choices: Decision[] = 'arguments' in request ? ['approve'] : 'form' in request ? ['always'] : ['approve', 'always'];
+  return { sites, time, out, turn, isLast, choices, decide: (decision: Decision) => decide(group, decision, out) };
 }
 type Deciding = ReturnType<typeof useDecision>;
 
 // The sites that stand together. Each of several can be taken out, but not all.
-export function SitesAsked({ sites, time, out, turn, isLast }: Deciding) {
+function SitesAsked({ sites, time, out, turn, isLast }: Deciding) {
   const many = sites.length > 1;
   return (
     <>
@@ -67,29 +78,30 @@ export function SitesAsked({ sites, time, out, turn, isLast }: Deciding) {
   );
 }
 
-// What a box says that it needs the sites for: its own words, which prove nothing.
+// What a box says that it needs something for: its own words, which prove nothing.
 export function Reasons({ group }: { group: Waiting[] }) {
-  const reasons = new Set(group.map(({ request }) => (request.sites ? request.why : undefined)).filter((why) => why !== undefined));
+  const reasons = new Set(group.map(({ request }) => ('why' in request ? request.why : undefined)).filter((why) => why !== undefined));
   return [...reasons].map((why) => <div key={why} className="text-[13px] leading-snug text-muted-foreground wrap-anywhere">“{why}”</div>);
 }
 
 // The buttons that decide.
-export function Decisions({ sites, decide, size }: Deciding & { size?: 'sm' }) {
+export function Decisions({ choices, decide, size }: Deciding & { size?: 'sm' }) {
   return (
     <>
       <Button size={size} variant="destructive" onClick={() => decide('reject')}>Reject</Button>
-      <Button size={size} onClick={() => decide('approve')}>{sites.length ? 'Allow' : 'Approve'}</Button>
-      {sites.length > 0 && <Button size={size} variant="outline" onClick={() => decide('always')}>Allow always</Button>}
+      {choices.map((choice, i) => (
+        <Button key={choice} size={size} variant={i ? 'outline' : 'default'} onClick={() => decide(choice)}>{choice === 'always' ? 'Allow always' : choices.length > 1 ? 'Allow' : 'Approve'}</Button>
+      ))}
     </>
   );
 }
 
 // A text in quotes, and what is no text as JSON.
-const textOf = (value: unknown) => (typeof value === 'string' ? `“${value}”` : JSON.stringify(value));
+const textOf = (value: unknown) => plain(typeof value === 'string' ? `“${value}”` : JSON.stringify(value));
 
 // Of a step of a session: every step before it, since the first may matter most, and what the box
 // said last.
-export function Before({ request: { step, before = [], said } }: { request: Call }) {
+function Before({ request: { step, before = [], said } }: { request: Call }) {
   if (!step) return null;
   return (
     <div className="border-l-2 border-border pl-2.5 text-[13px] leading-snug wrap-anywhere" data-testid="before">
@@ -97,7 +109,7 @@ export function Before({ request: { step, before = [], said } }: { request: Call
       <div className="max-h-44 overflow-y-auto">
         {before.map(({ step, arguments: args }, i) => {
           // A text stands in quotes, so that it cannot pass for one more value.
-          const values = Object.entries(args).map(([name, value]) => `${name} ${JSON.stringify(value)}`).join(', ');
+          const values = plain(Object.entries(args).map(([name, value]) => `${name} ${JSON.stringify(value)}`).join(', '));
           return (
             // A long value does not push the other steps out of sight.
             <div key={i} className="line-clamp-2" title={values}>
@@ -112,6 +124,36 @@ export function Before({ request: { step, before = [], said } }: { request: Call
   );
 }
 
+const Hint = ({ children }: { children: ReactNode }) => <div className="text-xs text-muted-foreground">{children}</div>;
+
+// What is decided about, as the server will receive it or as the box has asked for it.
+export function Asked({ request, deciding, className }: { request: Waiting['request']; deciding: Deciding; className?: string }) {
+  if ('sites' in request) return <SitesAsked {...deciding} />;
+  if ('form' in request) return <FormOfCalls {...request} className={className} />;
+  if ('limit' in request) {
+    const { limit, always, made, calls } = request;
+    const [count, period] = limit.split(' per ');
+    const within = `within ${period === 'hour' ? 'an' : 'a'} ${period}`;
+    return (
+      <>
+        {calls && <Calls calls={calls} about={`${plural(made!, 'call')} ${within}${made! > calls.length ? `, the last ${calls.length}` : ''}`} className={className} />}
+        <Hint>The limit is {limit}. Allow lets {calls ? `${count} more` : always.split(' ')[0]} through {within} from now, Allow always raises the limit to {always}.</Hint>
+      </>
+    );
+  }
+  return (
+    <>
+      <Before request={request} />
+      <Json value={request.arguments} className={className} />
+      {request.beyond && <Hint>This goes beyond the limit of {request.beyond}.</Hint>}
+    </>
+  );
+}
+
+// What a box wants to do with a tool, whose name comes after it or is `its`.
+export const wish = (request: Exclude<Waiting['request'], Sites>, its = ''): string =>
+  ('form' in request ? `wants to call${its} without asking` : 'limit' in request ? `wants to make more calls of${its}` : `wants to call${its}`);
+
 // A press on a button that leaves the keyboard where it is, with a chat for example.
 const keepFocus = { onMouseDown: (e: MouseEvent) => e.preventDefault() };
 
@@ -119,7 +161,7 @@ const keepFocus = { onMouseDown: (e: MouseEvent) => e.preventDefault() };
 // for. One that is put off stays in the section Approvals.
 export function WaitingApproval({ waiting }: { waiting: Waiting[] }) {
   const [later, setLater] = useState<number[]>([]);
-  const groups = [...Map.groupBy(waiting.toReversed(), ({ id, request }) => (request.sites ? request.who : id)).values()];
+  const groups = [...Map.groupBy(waiting.toReversed(), (it) => (sitesOf(it) ? it.request.who : it.id)).values()];
   const group = groups.find((of) => of.some(({ id }) => !later.includes(id)));
   return (
     <div aria-live="polite">
@@ -140,23 +182,18 @@ function Card({ group, others, putOff }: { group: Waiting[]; others: number; put
     >
       <div className="flex items-start gap-2 pl-0.5">
         <div className="min-w-0 flex-1 leading-snug wrap-anywhere">
-          <span className="font-semibold">{request.who}</span> wants to {request.sites ? (count > 1 ? `reach ${count} sites` : 'reach') : 'call'}
-          {!request.sites && (
+          <span className="font-semibold">{request.who}</span> {'sites' in request ? `wants to reach${count > 1 ? ` ${count} sites` : ''}` : wish(request)}
+          {!('sites' in request) && (
             <>
-              <div className="font-mono text-[13px] font-semibold">{request.step ?? request.tool}</div>
-              <div className="mt-0.5 text-xs text-muted-foreground">of {request.step && `${request.tool} of `}{request.slot}</div>
+              <div className="font-mono text-[13px] font-semibold">{('step' in request && request.step) || request.tool}</div>
+              <div className="mt-0.5 text-xs text-muted-foreground">of {'step' in request && request.step && `${request.tool} of `}{request.slot}</div>
             </>
           )}
           <Reasons group={group} />
         </div>
         <Button size="icon-xs" variant="ghost" aria-label="Later" title="Later" {...keepFocus} onClick={putOff}><X /></Button>
       </div>
-      {request.sites ? <SitesAsked {...deciding} /> : (
-        <>
-          <Before request={request} />
-          <pre className="max-h-[45vh] overflow-auto rounded-lg bg-muted px-2.5 py-2 text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere">{JSON.stringify(request.arguments, null, 2)}</pre>
-        </>
-      )}
+      <Asked request={request} deciding={deciding} className="max-h-[45vh]" />
       {/* A site that has just come is not decided by a click that was meant for the others. */}
       <div key={count} className="flex animate-[settle_600ms] items-center gap-1.5" {...keepFocus}>
         {others > 0 && <Link to="/approvals" className="rounded px-0.5 text-xs text-muted-foreground hover:text-foreground">{others} more</Link>}

@@ -1,38 +1,49 @@
-// Approvals (section 18): calls and sites about which the admin decides. What waits is only here, and goes when nobody
-// waits for it any more. How it ended is in the journal.
+// Approvals (section 18): what the admin decides. What waits is only here, and goes when nobody waits for it any more.
+// How it ended is in the journal.
+import { setTimeout as wait } from 'node:timers/promises';
 import { get, getSettings, run } from './db.ts';
 
 export type Ending = 'approved' | 'rejected' | 'timed out' | 'cancelled';
-// Of sites there is one more choice: they come on the list for good (AP-6).
+// Some things can be approved for good (AP-6, AP-9, AP-10).
 export type Decision = 'approve' | 'always' | 'reject';
 
-// What is decided about (AP-1): a call as the server will receive it, or sites that a box wants to reach. Of a step
-// of a session also the steps before it, and what came of the last one.
-export type Request = { who: string } & (
-  | { slot: string; tool: string; arguments: Record<string, unknown>; step?: string; before?: { step: string; arguments: object }[]; said?: unknown; sites?: undefined }
-  | { sites: string[]; why?: string; time?: string }
-);
+type OfTool = { who: string; slot: string; tool: string };
+// A call as the server will receive it (AP-1). Of a step of a session also the steps before it, and what came of the last one.
+export type Call = OfTool & { arguments: Record<string, unknown>; step?: string; before?: { step: string; arguments: object }[]; said?: unknown };
+// More calls of a tool than its limit lets through (AP-9), with what would be the limit for good: how many
+// were made and the last ones as JSON, or what the box says that it needs more for.
+export type More = OfTool & { limit: string; always: string; made?: number; calls?: string[]; why?: string };
+// Calls of one form, about which nobody is asked any more (AP-10). `values` says in words what can stand in each place.
+export type Alike = OfTool & { form: object; values: Record<string, string[]>; why: string };
+export type Sites = { who: string; sites: string[]; why?: string; time?: string };
+export type Request = Call | More | Alike | Sites;
 
-// `boxId` is the box that asks, `signal` tells that nobody waits any more, and `putOnList` is for sites.
-type Asked = { boxId?: number; signal?: AbortSignal; putOnList?: (sites: string[]) => void };
+// `boxId` is the box that asks, and `signal` tells that nobody waits any more. `always` keeps what is approved for good, and
+// `beyond` says which limit a call would go beyond if it was approved now.
+export type Asked = { boxId?: number; signal?: AbortSignal; always?: (sites: string[]) => void; beyond?: () => string | undefined };
 type Waiting = Asked & { request: Request; created_at: number; end: (how: Ending) => void };
 
 // By the number of the entry in the journal that each belongs to.
 const waiting = new Map<number, Waiting>();
 
 export const isAskedBy = (id: number, boxId: number) => waiting.get(id)?.boxId === boxId;
-export const listWaiting = () => [...waiting].map(([id, { request, created_at }]) => ({ id, request, created_at })).reverse();
+export const listWaiting = () => [...waiting].map(([id, { request, created_at, beyond }]) => {
+  const limit = beyond?.();
+  return { id, request: { ...request, ...(limit && { beyond: limit }) }, created_at };
+}).reverse();
+
+export const keepHow = (id: number, how: Ending | 'waiting') => run('UPDATE journal SET approval = ? WHERE id = ?', how, id);
 
 // Asks the admin, and returns how that ended. When only some of the sites were approved, `request` names only these.
 export function ask(id: number, request: Request, asked: Asked): Promise<Ending> {
   const { signal } = asked;
-  run(`UPDATE journal SET approval = 'waiting' WHERE id = ?`, id);
+  keepHow(id, 'waiting');
   return new Promise((resolve) => {
     const end = (how: Ending) => {
       if (!waiting.delete(id)) return;
       clearTimeout(timer);
       signal?.removeEventListener('abort', leave);
-      run('UPDATE journal SET approval = ? WHERE id = ?', how, id);
+      keepHow(id, how);
       resolve(how);
     };
     const leave = () => end('cancelled');
@@ -49,16 +60,41 @@ export const cancel = (id: number) => waiting.get(id)?.end('cancelled');
 export function decide(id: number, decision: Decision, chosen?: string[]): { status: string } | undefined {
   const it = waiting.get(id);
   if (it) {
-    const { request, putOnList } = it;
-    if (!request.sites && (decision === 'always' || chosen)) return undefined;
-    const approved = request.sites?.filter((site) => chosen?.includes(site) ?? true);
-    if (decision === 'reject' || approved?.length === 0) it.end('rejected');
+    const { request, always } = it;
+    const isOfSites = 'sites' in request;
+    if ((chosen && !isOfSites) || (decision === 'always' && !always)) return undefined;
+    const approved = isOfSites ? request.sites.filter((site) => chosen?.includes(site) ?? true) : [];
+    if (decision === 'reject' || (isOfSites && !approved.length)) it.end('rejected');
     else {
-      if (request.sites) request.sites = approved!;
-      if (decision === 'always') putOnList?.(approved!);
+      if (isOfSites) request.sites = approved;
+      if (decision === 'always') always!(approved);
       it.end('approved');
     }
   }
   const row = get<{ approval: string }>('SELECT approval FROM journal WHERE id = ? AND approval IS NOT NULL', id);
   return row && { status: row.approval };
 }
+
+// ---------- when a box asks (HB-4) ----------
+
+// What a box says that it needs something for stands beside it where somebody decides. So it is one line, not a long one,
+// and without signs that nobody sees.
+const WHY_MAX = 200;
+export function inOneLine(why: string): string {
+  const line = why.replace(/[\s\p{C}]+/gu, ' ').trim();
+  return line.length > WHY_MAX ? `${line.slice(0, WHY_MAX - 1)}…` : line;
+}
+
+// A chat of the box that can be told later what was decided.
+export type Chat = { id: string; tell: (text: string) => void };
+
+// How long a box waits for a decision before it hears that there is none yet: only for a moment when its
+// chat can be told later. Otherwise for as long as Claude Code lets a command run, which is two minutes.
+const SOON_MS = 20_000;
+const LATER_MS = 100_000;
+export const awhile = (decided: Promise<unknown>, chat: Chat | undefined): Promise<unknown> => Promise.race([decided, wait(chat ? SOON_MS : LATER_MS, undefined, { ref: false })]);
+
+const NOT_YET = 'The admin has not decided yet.';
+export const notYet = (chat: Chat | undefined): string => (chat
+  ? `${NOT_YET} You are told in this chat when it is done, also hours later. Go on with something else until then, or tell people what you wait for and what it is for and end your answer.`
+  : `${NOT_YET} Nothing tells you in this chat when it is done: run the command again to go on waiting. If you give that up, say what you waited for and what it is for.`);

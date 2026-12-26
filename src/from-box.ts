@@ -1,13 +1,15 @@
 // What boxes ask the hub (section 13): what is said to Claude, calls of the tools to which a box is connected, and
 // the command `hub`. It comes to an address that only containers reach.
 import type http from 'node:http';
+import { askForCalls } from './allowances.ts';
+import { inOneLine, type Chat } from './approvals.ts';
 import { canTell, chatsOf } from './chats.ts';
 import { passToClaude } from './claude.ts';
 import { getBox } from './db.ts';
 import { callFromBox, handleConnection } from './mcp.ts';
 import { HttpError, LARGE_BODY, SMALL_BODY, readText } from './http.ts';
 import { NotPublished, publish, standing } from './publish.ts';
-import { askFor, inOneLine, standingOf, timeOf } from './sites.ts';
+import { askFor, standingOf, timeOf } from './sites.ts';
 import { connectedOf } from './slots.ts';
 import { whoAsks, type Asking } from './system.ts';
 
@@ -33,7 +35,7 @@ export async function handleFromBox(req: http.IncomingMessage, res: http.ServerR
       const { ok, answer } = await callFromBox(res, connectedOf(who.boxId), who.caller, what, text);
       return say(ok ? 'yes' : 'no', answer);
     }
-    say('yes', command === 'state' ? state(who.boxId) : command === 'publish' ? await publish(own(who, 'publishes')) : await ask(own(who, 'asks'), text, searchParams.get('chat') ?? ''));
+    say('yes', command === 'state' ? state(who.boxId) : command === 'publish' ? await publish(own(who, 'publishes')) : await ask(own(who, 'asks'), what, text, searchParams.get('chat') ?? ''));
   } catch (e) {
     if (!(e instanceof No || e instanceof NotPublished)) throw e;
     say('no', e.message);
@@ -48,8 +50,17 @@ function own({ boxId, isApart }: Asking, does: string): number {
 
 const state = (boxId: number) => standing(boxId) + (getBox(boxId)!.sites ? `\nSites:\n${standingOf(boxId)}\n` : '');
 
-// A box that is kept to a list of sites asks for others by their names (ST-4). Each line begins with what it is.
-async function ask(boxId: number, text: string, chat: string): Promise<string> {
+// A box asks the admin for something, and hears later how that was decided if one of its chats can be told.
+async function ask(boxId: number, what: string, text: string, id: string): Promise<string> {
+  const tell = (how: string) => void chatsOf(boxId).tell(id, `<grimbox>\n${how}\n</grimbox>`).catch((e) => console.error(`Box ${boxId} could not be told what was decided: ${e.message}`));
+  const chat = canTell(boxId, id) ? { id, tell } : undefined;
+  if (what === 'sites') return askForSites(boxId, text, chat);
+  if (what !== 'calls') throw new No('You can ask for sites or calls: hub help says how.');
+  try { return await askForCalls(boxId, text, chat); } catch (e: any) { throw new No(`Nobody was asked: ${e.message}.`); }
+}
+
+// One that is kept to a list of sites asks for others by their names (ST-4). Each line begins with what it is.
+async function askForSites(boxId: number, text: string, chat: Chat | undefined): Promise<string> {
   if (!getBox(boxId)!.sites) return 'You are not kept to a list of sites: you reach every site already.';
   const lines = text.split('\n').map((line) => /^(\w+) (.*)$/.exec(line)).filter((line) => line !== null);
   const said = (what: string) => lines.filter(([, word]) => word === what).map(([, , it]) => it);
@@ -57,6 +68,5 @@ async function ask(boxId: number, text: string, chat: string): Promise<string> {
   if (!names.length || !why) throw new No('Name the sites, and say in a few words what you need them for: hub ask sites <site> <site> --for 2h --why "<what for>"');
   const time = wanted === undefined ? undefined : timeOf(wanted);
   if (wanted !== undefined && !time) throw new No('The time is written like 30m, 2h or 3d, and is a week at most.');
-  const tell = (what: string) => void chatsOf(boxId).tell(chat, `<grimbox>\n${what}\n</grimbox>`).catch((e) => console.error(`Box ${boxId} could not be told what was decided: ${e.message}`));
-  return askFor(boxId, names, why, canTell(boxId, chat) ? { id: chat, tell } : undefined, time);
+  return askFor(boxId, names, why, chat, time);
 }

@@ -181,11 +181,20 @@ without asking.
 3. Claude in that box has the tools now. When it wants to make a query, you are asked in the corner of the
    page, with the query before your eyes.
 
-What a slot allows is said by its box and by nobody else: which tools, with approval, how many calls an
-hour, or a narrower input. What one box may do and another may not are two slots. What a box publishes
+What a slot allows is said by its box and by nobody else: which tools, with approval, up to which limit, or
+with a narrower input. What one box may do and another may not are two slots. What a box publishes
 holds at once, also when it allows more than before: the journal shows it, and you can go back to the
 version before. The password is only given to the server, which runs in a container of its own for each
 connection. Give the user of the database no more rights than the slot needs all the same.
+
+Every tool has a limit, 30 calls an hour for each box when the slot says no other. The next call waits, and
+you are asked: *Allow* lets as many more through, *Allow always* doubles the limit for this box. The number
+stands in the settings of the hub.
+
+You need not approve calls one by one that are alike. Claude can ask once for all of them: it sends the
+call with the values open that differ, such as the number of a payment, and you see exactly what would go
+through. After *Allow always* such calls pass until the limit, and all others wait for you as before. What you
+have allowed stands with the connection, where you take it back.
 
 Claude can also answer by itself in place of a server (`claude:`), and a slot can go step by step
 (`session: true`): each answer says what can be done next, and the hub lets nothing else through. So a box
@@ -196,7 +205,8 @@ What Claude does for others can still be influenced by what it reads on the way,
 bank. Let a program do what moves money, or require approval for every step.
 
 A *webhook* lets a service outside in: an address at which a program of the box answers, or Claude. Ask the
-box in a chat for one, and copy its address from *Connections*. Whoever has the address can call it.
+box in a chat for one, and copy its address from *Connections*. Whoever has the address can call it, up to 30
+times an hour; tell the box when a service sends more.
 
 ## Mail
 

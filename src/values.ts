@@ -162,6 +162,8 @@ export function fit(schema: Schema, value: unknown, at = 'it', left = { work: WO
   if (types.length && !types.some((type) => isType(value, type))) wrong(`has to be ${types.join(' or ')}`);
   if (schema.enum && !schema.enum.includes(value)) wrong(`has to be one of ${JSON.stringify(schema.enum)}`);
   if (typeof value === 'number') {
+    // One like 1e999 is read as endless and sent on as null.
+    if (!Number.isFinite(value)) wrong('is too large or too small a number');
     if (value < schema.minimum) wrong(`has to be at least ${schema.minimum}`);
     if (value > schema.maximum) wrong(`has to be at most ${schema.maximum}`);
     if (value <= schema.exclusiveMinimum) wrong(`has to be more than ${schema.exclusiveMinimum}`);

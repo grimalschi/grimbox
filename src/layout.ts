@@ -381,4 +381,18 @@ CREATE TABLE chats (
   fork_at TEXT
 );
 CREATE INDEX chats_box ON chats (box_id);
+`, `
+-- What the admin has allowed for a tool of a connection when its box asked: another limit (AP-9), or calls of one form
+-- without approval (AP-10).
+CREATE TABLE allowances (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  connection_id INTEGER NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+  tool TEXT NOT NULL,
+  says TEXT NOT NULL
+);
+CREATE INDEX allowances_connection ON allowances (connection_id);
+-- When a call went through: from then on it counts for a limit (SL-6).
+ALTER TABLE journal ADD COLUMN went INTEGER;
+DROP INDEX journal_use;
+CREATE INDEX journal_use ON journal (connection_id, tool, went, called_id) WHERE went IS NOT NULL;
 `];

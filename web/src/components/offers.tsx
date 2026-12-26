@@ -14,7 +14,7 @@ import { RunDot, Tag } from '@/components/tag.tsx';
 import { Button } from '@/components/ui/button.tsx';
 
 export type Slot = Shown & { connections: (Standing & { box: { id: number; name: string } })[] };
-export type Webhook = { id: number; name: string; title: string; description: string; answers: 'program' | 'claude'; ephemeral: boolean; called_at: number | null; error: string | null };
+export type Webhook = { id: number; name: string; title: string; description: string; answers: 'program' | 'claude'; ephemeral: boolean; limit: string; called_at: number | null; error: string | null };
 
 const KIND: Record<string, string> = { server: 'MCP server', remote: 'Remote MCP server', claude: 'Claude answers', program: 'A program answers' };
 const COPY = <Tag title="It works in a copy of the box, which is thrown away afterwards.">In a copy</Tag>;
@@ -78,7 +78,7 @@ function WebhookEntry({ webhook: w }: { webhook: Webhook }) {
   };
   return (
     <Entry
-      name={w.name} title={w.title} description={w.description} tags={<><Tag>{KIND[w.answers]}</Tag>{w.ephemeral && COPY}</>}
+      name={w.name} title={w.title} description={w.description} tags={<><Tag>{KIND[w.answers]}</Tag>{w.ephemeral && COPY}<Tag title="More requests are refused.">{w.limit}</Tag></>}
       actions={(
         <>
           <CopyButton text={address} label="Copy its address" className="mt-1" />

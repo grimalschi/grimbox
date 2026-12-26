@@ -3,11 +3,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { BOX_FILE, SECTIONS, understandFile, type BoxFile, type Restriction, type Section, type Slot } from './box-file.ts';
+import { allowedOf, askedAbout, commonLimit, forgetAllowed, lookAgain } from './allowances.ts';
+import { BOX_FILE, SECTIONS, limitText, understandFile, type BoxFile, type Restriction, type Section, type Slot } from './box-file.ts';
 import { boxRunners, discard } from './boxes.ts';
-import { limitText } from './checks.ts';
 import { dataFolder } from './containers.ts';
-import { getBox, run, tx } from './db.ts';
+import { getBox, run, tx, type Connection } from './db.ts';
 import { entriesOf, getEntry, writtenIn, type Entry } from './entries.ts';
 import { journalEnd, journalStart, keepWork } from './journal.ts';
 import { runners, serverAt } from './runtime.ts';
@@ -51,6 +51,9 @@ async function makeVersion(boxId: number, offers: Offers): Promise<number> {
   }
 }
 
+// Where the server behind a slot is, if there is one.
+const whereBehind = (slot?: Entry<'slots'>): string | undefined => slot?.says?.server && serverAt(slot.says.server);
+
 // Lets these entries hold from now on, with the programs of this version if one is given. An entry that is not among them
 // any more is off.
 function takeEffect(boxId: number, says: Partial<Pick<BoxFile, Section>>, version?: number): void {
@@ -64,14 +67,17 @@ function takeEffect(boxId: number, says: Partial<Pick<BoxFile, Section>>, versio
       for (const entry of entriesOf(boxId, section)) {
         if (section === 'webhooks' && !(entry as Entry<'webhooks'>).state.key) newAddress(entry.id);
         if (section === 'tasks') beginAnew(entry as Entry<'tasks'>, before.get(entry.name) as Entry<'tasks'> | undefined);
-        const { server } = section === 'slots' && (entry as Entry<'slots'>).says || {};
-        // What the admin has entered for a server elsewhere, or for a program, is for no other server (CN-3).
-        if (server) run(`UPDATE connections SET vals = '{}', oauth = '{}', address = '' WHERE slot_id = ? AND address != ?`, entry.id, serverAt(server));
+        if (section !== 'slots') continue;
+        // What the admin has entered and allowed for a server elsewhere, or for a program, is for no other server (CN-3).
+        const at = whereBehind(entry as Entry<'slots'>);
+        if (at !== undefined) run(`UPDATE connections SET vals = '{}', oauth = '{}', address = '' WHERE slot_id = ? AND address != ?`, entry.id, at);
+        if (at !== whereBehind(before.get(entry.name) as Entry<'slots'> | undefined)) forgetAllowed(entry.id);
       }
     }
     if (version) run('UPDATE boxes SET published = ?, published_at = ? WHERE id = ?', version, madeAt(boxId, version), boxId);
   });
   for (const { id, says } of entriesOf(boxId, 'slots')) if (!says) endSessions('The slot is not offered any more.', id);
+  lookAgain();
 }
 
 // The servers of whoever is connected start again with the version that holds now. After that nobody needs the oldest
@@ -142,7 +148,7 @@ const listed = (names: string[]) => (names.length > 1 ? `${names.slice(0, -1).jo
 // What whoever is connected can use, with what restricts it.
 function shown({ server, asks }: Slot): string {
   const about = ({ approval, limit, input }: Restriction) => {
-    const marks = [approval && 'with approval', limit && `at most ${limitText(limit)}`, input && 'restricted'].filter(Boolean);
+    const marks = [approval && 'with approval', limit && limitText(limit), input && 'restricted'].filter(Boolean);
     return marks.length ? ` (${marks.join(', ')})` : '';
   };
   if (asks) return `${asks.name}${about({ approval: asks.approval, limit: asks.limit })}`;
@@ -174,16 +180,23 @@ function inLines(entry: Any): string {
 }
 const describe = (entries: Any[]) => entries.map(inLines).join('\n');
 
+// What the admin has allowed beyond that, and is asked about.
+const allowed = (connection: Connection): string[] => [
+  ...allowedOf(connection).map((it) => `The admin has allowed ${it.tool}${'limit' in it ? `: ${it.limit}`
+    : ` without approval, when it is called with ${JSON.stringify(it.form)}${Object.entries(it.values).map(([name, [what, ...list]]) => `; ${name}: ${[what, list.join(', ')].filter(Boolean).join(' ')}`).join('')}`}`),
+  ...askedAbout(connection.id).map((what) => `The admin is asked about ${what}`),
+];
+
 // What `hub` says: what the box offers, and what it is connected to.
 export function standing(boxId: number): string {
   const offered = offeredBy(boxId);
   const { text, exists } = readFile(boxId);
   const uses = connectedOf(boxId);
   const about = ({ connection, title }: (typeof uses)[number]) =>
-    `${title}. ${connection.slot_id === null ? shownBy(connection).map(({ name }) => name).join(', ') : shown(getEntry('slots', connection.slot_id)!.says!)}${connection.error ? `\n  It does NOT work: ${connection.error}` : ''}`;
+    `${title}. ${connection.slot_id === null ? shownBy(connection).map(({ name }) => name).join(', ') : shown(getEntry('slots', connection.slot_id)!.says!)}${connection.error ? `\n  It does NOT work: ${connection.error}` : ''}${allowed(connection).map((line) => `\n  ${line}`).join('')}`;
   return [
     offered.length ? `You offer:\n${describe(offered)}` : 'You offer nothing.',
     ...((exists || offered.length) && !isInForce(boxId, understandFile(text)) ? [`${BOX_FILE} says something else. hub publish makes that take effect.`] : []),
-    uses.length ? `You are connected to:\n${uses.map((it) => `${it.connection.name}: ${about(it)}`).join('\n')}` : 'You are connected to nothing.',
+    uses.length ? `You are connected to:\n${uses.map((it) => `${it.connection.name}: ${about(it)}`).join('\n')}\nA tool that says no limit can be called ${limitText(commonLimit())}. More calls wait until the admin lets them through.` : 'You are connected to nothing.',
   ].join('\n\n') + '\n';
 }

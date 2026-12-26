@@ -1,4 +1,6 @@
 // Operations on boxes (section 5) and on what they have published (section 6).
+import { commonLimit } from '../allowances.ts';
+import { limitText } from '../box-file.ts';
 import { boxRunners, fillFolders } from '../boxes.ts';
 import { unseenOf } from '../chats.ts';
 import { needsSignIn } from '../claude.ts';
@@ -127,7 +129,7 @@ operation({
       published_at, can_go_back: versionBefore(box.id) !== undefined, slots: offeredBy(box.id), connections: usedBy(box.id), tasks: tasksOf(box.id),
       webhooks: entriesOf(box.id, 'webhooks').filter(({ says }) => says).map((webhook) => {
         const { id, name, says, state } = webhook;
-        return { id, name, title: says!.title, description: says!.description, answers: says!.run ? 'program' : 'claude', ephemeral: says!.ephemeral, called_at: state.last ?? null, error: state.error ?? null };
+        return { id, name, title: says!.title, description: says!.description, answers: says!.run ? 'program' : 'claude', ephemeral: says!.ephemeral, limit: limitText(says!.limit ?? commonLimit()), called_at: state.last ?? null, error: state.error ?? null };
       }),
     };
   },

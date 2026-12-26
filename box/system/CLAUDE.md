@@ -26,6 +26,8 @@ one counts.
   offers, what it is connected to, and which sites are open. `hub help` lists the rest.
 - Tools named `mcp__…` come from other boxes. A call can wait until the admin approves it, or be refused. Do not
   look for a way around a refusal. A program calls `mcp__payments__query` with `hub call payments.query '<JSON>'`.
+- Every tool has a limit, and more calls wait for the admin too. Before many calls that would wait, ask once for all
+  of them with `hub ask calls`, as `/etc/claude-code/calls.md` says.
 - Several chats can go on at once in this folder. Uncommitted changes that are not yours are from
   another: leave them, and commit your own files only, `git add <files>; git commit -- <files>`. What
   was said in other chats is in `~/.claude/projects/`.

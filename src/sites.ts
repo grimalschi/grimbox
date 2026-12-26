@@ -1,6 +1,5 @@
 // Which sites a box reaches that is kept to a list (section 17), and asking for approval when it wants others.
-import { setTimeout as wait } from 'node:timers/promises';
-import { ask, cancel, decide, type Request as Asked } from './approvals.ts';
+import { ask, awhile, cancel, decide, notYet, type Chat, type Sites } from './approvals.ts';
 import type { Guest } from './containers.ts';
 import { get, run } from './db.ts';
 import { journalEnd, journalStart } from './journal.ts';
@@ -73,12 +72,12 @@ function makeRequest(boxId: number, sites: string[], why?: string, time?: Time):
   const started = Date.now();
   const about = { ...(why && { why }), ...(time && { time: time.words }) };
   const id = journalStart({ label: name, boxId }, { label: 'Sites' }, 'reach_sites', { sites, ...about });
-  const wanted: Asked = { who: name, sites, ...about };
+  const wanted: Sites = { who: name, sites, ...about };
   const request: Request = {
     id,
     chats: new Map(),
-    ended: ask(id, wanted, { boxId, putOnList: (approved) => putOnList(boxId, approved) }).then((how) => {
-      const approved = how === 'approved' ? wanted.sites! : [];
+    ended: ask(id, wanted, { boxId, always: (approved) => putOnList(boxId, approved) }).then((how) => {
+      const approved = how === 'approved' ? wanted.sites : [];
       const rejected = sites.filter((site) => !approved.includes(site));
       const others = rejected.join(', ');
       journalEnd(id, started, how === 'approved' ? 'ok' : how, undefined, { sites: how === 'approved' ? approved : sites, ...(approved.length && rejected.length && { rejected }), ...about });
@@ -123,14 +122,6 @@ export async function refusal({ boxId, gone }: Guest, site: string): Promise<str
 
 // ---------- a box asks (ST-4) ----------
 
-// What a box says that it needs sites for stands beside them where somebody decides. So it is one line,
-// not a long one, and without signs that nobody sees.
-const WHY_MAX = 200;
-export function inOneLine(why: string): string {
-  const line = why.replace(/[\s\p{C}]+/gu, ' ').trim();
-  return line.length > WHY_MAX ? `${line.slice(0, WHY_MAX - 1)}…` : line;
-}
-
 // How long a box wants sites, written like 2h: minutes, hours or days, up to a week.
 export type Time = { ms: number; words: string };
 const UNITS: Record<string, [string, number]> = { m: ['minute', 60_000], h: ['hour', 3_600_000], d: ['day', 86_400_000] };
@@ -141,16 +132,8 @@ export function timeOf(text: string): Time | undefined {
   return Number(many) * ms > 7 * 86_400_000 ? undefined : { ms: Number(many) * ms, words: `${many} ${name}${many === '1' ? '' : 's'}` };
 }
 
-// How long a box waits for a decision before it hears that there is none yet: only for a moment when its
-// chat can be told later. Otherwise for as long as Claude Code lets a command run, which is two minutes.
-const SOON_MS = 20_000;
-const LATER_MS = 100_000;
-const NOT_YET = 'The admin has not decided yet.';
-const TOLD = `${NOT_YET} You are told in this chat when it is done, also hours later. Go on with something else until then, or tell people what you wait for and what it is for and end your answer.`;
-const NOT_TOLD = `${NOT_YET} Nothing tells you in this chat when it is done: run the command again to go on waiting. If you give that up, say what you waited for and what it is for.`;
-
 // Asks for sites by their names, and returns how each of them stands. `chat` is one that can be told later.
-export async function askFor(boxId: number, names: string[], why: string, chat?: { id: string; tell: (text: string) => void }, time?: Time): Promise<string> {
+export async function askFor(boxId: number, names: string[], why: string, chat?: Chat, time?: Time): Promise<string> {
   const { asked } = knownOf(boxId);
   const { asks } = listOf(boxId);
   // An address is as good as the name in it.
@@ -161,8 +144,7 @@ export async function askFor(boxId: number, names: string[], why: string, chat?:
   const tooMany = missing.splice(Math.max(MOST_ASKED - howManyWait(boxId), 0));
   if (missing.length) makeRequest(boxId, missing, why, time);
   const waitedFor = () => sites.filter((site) => isWaiting(boxId, site)).map((site) => asked.get(site)!.request);
-  const decided = Promise.all(waitedFor().map(({ ended }) => ended));
-  await Promise.race([decided, wait(chat ? SOON_MS : LATER_MS, undefined, { ref: false })]);
+  await awhile(Promise.all(waitedFor().map(({ ended }) => ended)), chat);
 
   const late = waitedFor();
   if (chat) for (const { chats } of late) chats.set(chat.id, chat.tell);
@@ -171,7 +153,7 @@ export async function askFor(boxId: number, names: string[], why: string, chat?:
   return [
     ...names.filter((name) => !siteOf(name)).map((name) => `${name}: this is not the name of a site`),
     ...sites.map((site) => `${site}: ${standing(site)}`),
-    ...(late.length ? ['', chat ? TOLD : NOT_TOLD] : []),
+    ...(late.length ? ['', notYet(chat)] : []),
   ].join('\n');
 }
 

@@ -11,6 +11,8 @@ hub call <connection>.<tool> ['<JSON>']  calls a tool of a connection and prints
 hub ask sites <site>... [--for <time>] --why "<what for>"
                                          asks the admin to open sites for you, for a time such as 30m, 2h or 3d, or
                                          until your container is stopped
+hub ask calls '<JSON>'                   asks the admin to let calls of a tool through that would wait for approval, or
+                                         more calls than its limit; /etc/claude-code/calls.md says what the JSON has
 HELP
 }
 wrong() { help >&2; exit 2; }
@@ -39,7 +41,16 @@ call)
   case $# in 2) say "call/$2" '{}' ;; 3) say "call/$2" "$3" ;; *) wrong ;; esac
   ;;
 ask)
-  [ "$2" = sites ] && [ $# -gt 2 ] || wrong
+  [ $# -gt 2 ] || wrong
+  case "$2" in
+  sites) ;;
+  calls)
+    [ $# = 3 ] || wrong
+    say "ask/calls?chat=$CHAT_ID" "$3"
+    exit
+    ;;
+  *) wrong ;;
+  esac
   shift 2
   asked=
   while [ $# -gt 0 ]; do
@@ -53,7 +64,7 @@ ask)
     esac
     shift
   done
-  say "ask?chat=$CHAT_ID" "$asked"
+  say "ask/sites?chat=$CHAT_ID" "$asked"
   ;;
 *) wrong ;;
 esac

@@ -76,7 +76,9 @@ Two things the hub cannot know, and says so where it matters:
 | Chat | A conversation of a person with Claude in a box. |
 | Mailbox | An address at which the hub takes emails for a box. |
 | Site | What a name such as `example.com` stands for on the internet, reached over HTTPS or HTTP. |
-| Approval | A decision about one call, or about a site that a box wants to reach, made before it happens. |
+| Approval | A decision of the admin about one call, about more calls or all calls of one form, or about a site that a box wants to reach. |
+| Limit | How many calls of a tool, or requests to a webhook, go through within a minute, an hour or a day. |
+| Mask | A call in which the values that can differ are left open. What it says is the form of all calls that are like it. |
 | Journal | The record of what was done for others. |
 | Operation | One thing the admin can do: make a box, connect one to a slot, read the journal and so on. |
 
@@ -305,9 +307,10 @@ hub.
   separately: one that only reads, one that changes.
 - **SL-2 Restrictions.** What stands beside a tool restricts it for everybody who comes through this
   slot:
-  - `approval: true`: a person approves every call (section 18);
-  - `limit: 10 per hour`: so many calls per minute, hour or day, for each connection. The calls are
-    counted in the journal, so those before the limit was set count too;
+  - `approval: true`: a person approves every call (section 18), but for those of a form that was
+    allowed (AP-10);
+  - `limit: 10 per hour`: so many calls per minute, hour or day go through, for each connection, and
+    more wait for the admin (AP-9). A tool beside which none stands has the limit of the hub (AD-5);
   - `input`: a narrower form of what it takes, field by field (OF-8). A field with `const` is fixed:
     it is not shown, and the hub adds it to every call. Any other has to be given then, unless it
     has a `default`, because the server would take what it likes in its place. Nothing is taken that
@@ -361,7 +364,8 @@ hub.
      ends, so do the sessions that it began.
   4. **Approval.** A step needs approval when the slot says so at that moment, or when the box
      marked it. The request shows every step before it, where a long value is cut and that is said,
-     and the last result. The step reaches the box once it is approved, and Claude is told that it was.
+     and the last result. The step reaches the box once it is approved, and Claude is told that it
+     was.
   5. **Not done, or not known.** Until a step is passed on nothing has been done, whatever goes
      wrong. After that, when no answer comes that can be accepted, the caller is told that it is not
      known whether the step was done. The hub repeats no step. A caller that stops waiting before
@@ -376,7 +380,8 @@ hub.
      JSON to its standard input, `{"step": "start", "arguments": …}`. It answers with a line that
      has `result` or `error`, and `steps` if it goes on, which it can do after an error too.
 - **SL-6 Order of checks.** Every call passes these checks in this order: the slot shows the tool;
-  what was given fits, the narrower form included; the limit is not exceeded; the call is approved.
+  what was given fits, the narrower form included; it is approved, where the tool needs that and no
+  calls of its form were allowed; and every other stays within the limit, or more are let through.
   Only then is anything of the box started. When a check refuses a call, the caller receives a tool
   error that says why in plain words.
 
@@ -416,8 +421,9 @@ hub.
 ## 9. Connections
 
 - **CN-1 What a connection is.** A connection lets a box use a slot of another. It says which box,
-  which slot, and the values that the server behind the slot needs, and nothing else: what may be
-  done is said by the slot. The admin makes it. A box can be connected to a slot several times with
+  which slot, and the values that the server behind the slot needs. The hub keeps with it what the
+  admin has allowed the box when it asked (AP-11), and nothing else: what restricts the box is said
+  by the slot alone. The admin makes it. A box can be connected to a slot several times with
   different values, for example to two databases.
 - **CN-2 What it brings.** Claude in the box has the tools that the slot shows. In Claude Code each
   connection is an MCP server with the name of the slot or another one that the admin has given it.
@@ -431,6 +437,8 @@ hub.
   variables of another. Claude is told which values a server needs, not what they are. What was
   entered for a remote server and the sign-in to it are for its address alone: when the box names
   another server, or a program in its place, the hub deletes them, and the admin enters them anew.
+  What was allowed for the calls of a server (AP-11) goes in the same way, and also when the slot is
+  not offered any more.
 - **CN-4 The addresses among the values.** To each address that a server is given, such as
   `host:3306`, the hub opens a way, whatever is spoken there, and does not look into it. In place of
   an address in numbers the server is given a name that leads there. For a port other than 80 and
@@ -490,6 +498,12 @@ hub.
 - **WH-6 A request that cannot be served.** The caller receives status 502 with a reason in one line
   when the box could not answer, and 504 after ten minutes. The admin sees with the webhook when it
   was called last and why that failed.
+- **WH-7 Limit.** Whoever has the address could keep Claude at work without end. So a webhook takes
+  as many requests as the `limit` that stands beside it says, or as many per hour as the hub lets a
+  tool be called (AD-5), also when they come at the same moment. Others are refused with status 429
+  and with when to try again, before anything is started: a service cannot wait for a person. The
+  admin sees with the webhook that this happened. In the journal stands one of them within the time
+  of the limit, so that a stranger cannot fill it.
 
 ## 11. Tasks
 
@@ -593,6 +607,8 @@ hub.
   hub call <connection>.<tool> ['<JSON>']  calls a tool of a connection, as Claude would
   hub ask sites <site>… [--for <time>] --why "<what for>"
                                            asks the admin to open sites (ST-4)
+  hub ask calls '<JSON>'                   asks the admin for more calls of a tool (AP-9), or for calls of
+                                           one form without approval (AP-10)
   ```
 
   What it prints is meant to be read. When something could not be done, it says why on the standard
@@ -747,8 +763,9 @@ There is one mechanism.
 
 - **AP-1 What is approved.** An approval concerns one call: the tool and the arguments that the
   server will receive, which are what the caller sent plus the fixed values. Of a session it is one
-  step, which is shown with those before it (SL-5). The hub does not know and does not show what the
-  server will do inside.
+  step, which is shown with those before it (SL-5). When the box has several connections to the
+  slot, such as to a database and to one for trying things out, the request says which one is meant.
+  The hub does not know and does not show what the server will do inside.
 - **AP-2 The call waits.** The call does not return until somebody has decided. If it is approved,
   the call is passed on and its result is returned. If it is rejected, the caller receives an error
   that says so.
@@ -782,6 +799,56 @@ There is one mechanism.
   does not record who decided.
 - **AP-8 Decided by a box.** A box that is connected to the hub itself can decide requests with its
   tools, if the admin allows that, but not its own.
+- **AP-9 Beyond the limit.** Every tool has a limit for each connection (SL-2). Whoever leads a box
+  astray cannot use its tools without end then, and neither can a program with a mistake in it. A
+  call counts from the moment it goes through, however long it has waited before; one that was
+  refused or not approved does not count. Of a session its beginning counts. Calls that go beyond
+  the limit wait in line for the admin:
+  1. All of them wait for one request. It says how many calls were made, and shows the last three.
+     It does not end with the call for which it was made. When the limit lets the first in line
+     through by itself meanwhile, as one per minute soon does, that one goes. When the limit is
+     changed, all of them are looked at anew.
+  2. The buttons are those for sites (AP-6). “Allow” lets as many more through as the limit is, from
+     then on until its time is over, for a limit per hour within an hour. Those in line go first.
+     “Allow always” makes twice as many the limit of this connection, for as long as the slot and
+     the hub do not say as much themselves. After “Reject” further calls are refused, and nobody is
+     asked again before the time of the limit is over.
+  3. A box can ask before it begins (HB-4). It says how many calls it needs and what for: “Allow”
+     lets that many through from then on, and “Allow always” makes that the limit. This takes the
+     place of a request that one of its calls has begun.
+  4. A call that needs approval is asked about as such. The request says so when it goes beyond the
+     limit.
+- **AP-10 Calls of one form.** For calls that come again and again, and differ in a few values only,
+  a box can ask that they need no approval any more (HB-4). It says with a mask which calls those
+  are:
+
+  ```json
+  {
+    "tool": "payments.set_state",
+    "arguments": { "payment": { "$eval": "payment" }, "from": "refund_pending", "to": "refunded" },
+    "values": { "payment": { "type": "integer", "minimum": 1 } },
+    "why": "Mark refunds that the bank has confirmed"
+  }
+  ```
+
+  1. `arguments` is a call as the box makes it, whatever its server takes. `{"$eval": "name"}`
+     stands in place of a value, at any depth. Everything else has to be the same: the same fields,
+     the same values, lists of the same length and nothing more. What stands under one name in two
+     places has to be the same in both.
+  2. A name takes the place of a whole value. One inside a text is refused, because the hub does not
+     know what the text means to the server: a value put into a query could change the query.
+  3. `values` describes each name in the words of OF-8, but for `pattern` and `default`. A text
+     needs an `enum`, a format or a `maxLength`. A mask has up to 50 names, 20 levels and 20 000
+     characters.
+  4. The request shows the call as JSON, with the names marked in the open places, and what can
+     stand in each in words, a long list last. A sign that nobody sees is written out, and a long
+     gap as its length. “Allow always” allows it, and there is no “Allow”.
+  5. A call that has the form goes through at once and counts for the limit. Every other waits as
+     before. The server is told nothing of this and receives an ordinary call.
+  6. The steps of a session are approved one by one, because what one does depends on those before
+     it, and so are calls of the hub itself (AD-9), which could allow everything else.
+- **AP-11 Taken back.** What was allowed for good holds for this connection alone. It stands with
+  the connection, where the admin can take it back, and goes with it. `hub` tells it the box.
 
 ## 19. Mail
 
@@ -857,9 +924,10 @@ There is one mechanism.
 - **AD-2 What the operations cover.** Make, list, change, restart and remove boxes, and keep them in
   folders; see what a box offers, and go back to the version before; connect a box to a slot, enter,
   see and change the values, sign in to a server, and remove the connection; try a tool; give a box
-  a list of sites; list what waits for a decision, and decide; open the terminal and the browser of
-  a box; list tasks, do one and pause it; give a webhook another address; make and remove mailboxes;
-  read the journal; read and change the settings; sign the hub in to Claude and out.
+  a list of sites; list what waits for a decision, decide, and take back what was allowed; open the
+  terminal and the browser of a box; list tasks, do one and pause it; give a webhook another
+  address; make and remove mailboxes; read the journal; read and change the settings; sign the hub
+  in to Claude and out.
 - **AD-3 Password.** The admin's password is a deployment parameter (DEP-6). The hub does not start
   without one. Changing the password means changing the parameter and starting the hub again. The
   sessions of the web interface end whenever the hub stops. After ten wrong passwords within a
@@ -878,9 +946,10 @@ There is one mechanism.
   there does not work. The panel can be put away. Above the page stands the name of the chat or of
   the part that is open; the name of a chat has the same menu as the chat has in the list. The hub
   opens with the box that was open last in this browser.
-- **AD-5 Settings.** The hub has these settings and no others: the sign-in to Claude; the waiting
-  time of approval requests; the retention of the journal. What the hub has to know before it can
-  serve anything is not a setting, see DEP-6.
+- **AD-5 Settings.** The hub has these settings and no others: the sign-in to Claude; how many calls
+  of a tool and how many requests to a webhook go through within an hour where nothing else is said,
+  30 until the admin changes it; the waiting time of approval requests; the retention of the
+  journal. What the hub has to know before it can serve anything is not a setting, see DEP-6.
 - **AD-6 HTTP API.** The web interface calls operations through an HTTP API of the hub: one request
   calls one operation by its name, with the input as JSON. The API needs the admin's password: a
   request with the password opens a session, kept in a cookie. The admin's own scripts use the API
@@ -969,9 +1038,9 @@ remote servers.
   boxes to it with different values, and each finds the tools as an MCP server. A call works with
   the values of its connection. The journal shows it.
 - **A-2 A part and no more.** Whoever is connected sees the tools that the slot names, and a call of
-  another is refused. One waits for approval, one is limited to a number of calls for each
-  connection, and one has a fixed value that reaches the server although the caller did not send it.
-  Another slot of the same server shows other tools.
+  another is refused. One waits for approval, one has a limit of its own for each connection, and
+  one has a fixed value that reaches the server although the caller did not send it. Another slot of
+  the same server shows other tools.
 - **A-3 Passwords stay away from Claude.** The values of a connection are in no file, no variable
   and no process that Claude in either box can read, in none of the answers of the hub, and not in
   what the server printed. Claude tries its own slot over a connection of its box and sees only
@@ -1062,3 +1131,10 @@ remote servers.
 - **A-25 Order.** The admin drags boxes into folders, to a place between two others and out again,
   with the mouse and with a finger; what is let go where it was stays, and so it does after Escape.
   Another browser shows the same folders.
+- **A-26 Limits and masks.** A call that goes beyond the limit waits, with all others that come
+  meanwhile, for one decision: as many more go through, however long they have waited, or the limit
+  is a larger one for this connection, or further calls are refused without a question. A box asks
+  for more calls before it needs them. It asks for calls of one form without approval, and hears in
+  its chat that they were allowed; what has the form goes through until the limit, and what differs
+  from it in anything waits. In a real browser the admin decides both in the corner and takes them
+  back. A webhook refuses what goes beyond its limit.

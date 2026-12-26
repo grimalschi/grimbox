@@ -12,7 +12,7 @@ after(() => hub.cleanup());
 test('A-22: after an abrupt stop and a start, everything is there and leftovers are removed', async () => {
   await hub.signIn();
   const s = await setupNotes(hub, { rules: { send_message: { approval: true, limit: '30 per hour' } } });
-  await hub.op('settings_update', { journal_days: 30, approval_wait_s: 600 });
+  await hub.op('settings_update', { journal_days: 30, approval_wait_s: 600, calls_per_hour: 40 });
   const client = await s.client();
   await client.callTool({ name: 'add_note', arguments: { text: 'before the restart' } });
   // Its caller does not hear the end of it.
@@ -33,7 +33,7 @@ test('A-22: after an abrupt stop and a start, everything is there and leftovers 
   const { tools, state } = await hub.op('connection_get', { id: s.connectionId });
   const tool = tools.find((t: any) => t.name === 'send_message');
   assert.deepEqual([tool.approval, tool.limit, state], [true, '30 per hour', 'asleep']);
-  assert.deepEqual(await hub.op('settings_get'), { journal_days: 30, approval_wait_s: 600 });
+  assert.deepEqual(await hub.op('settings_get'), { journal_days: 30, approval_wait_s: 600, calls_per_hour: 40 });
   // AP-3: what waited does not wait any more.
   assert.deepEqual(await hub.op('approval_list'), []);
   const [entry] = await hub.op('journal_read', { q: 'send_message' });

@@ -2,14 +2,13 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { CallFailure, approved, cancelled, checkLimit, fitting, type CallContext } from './checks.ts';
-import { getBox, getConnection, run, type Connection } from './db.ts';
+import { CallFailure, cancelled, fitting, mayGo, type CallContext } from './checks.ts';
+import { getConnection, run, type Connection } from './db.ts';
 import { callHubTool, shownArguments } from './hub-slot.ts';
-import { journalEnd, journalStart, type What } from './journal.ts';
-import { HUB_SLOT } from './operations/registry.ts';
+import { journalEnd, journalStart } from './journal.ts';
 import { runners, scrub, scrubAll, StartError } from './runtime.ts';
 import { callAnswering } from './sessions.ts';
-import { shownBy, slotOf } from './slots.ts';
+import { calledOf, shownBy, slotOf } from './slots.ts';
 
 type Values = Record<string, unknown>;
 
@@ -56,19 +55,16 @@ export async function callTool(ctx: CallContext, connection: Connection, name: s
   const started = Date.now();
   const { id: connectionId } = connection;
   const slot = slotOf(connection);
-  // A slot is called after itself and who has it: the name of a connection says nothing to anybody but whoever uses it.
-  const what: What = slot ? { label: `${getBox(slot.box_id)!.name}: ${slot.name}`, boxId: slot.box_id, connectionId } : { label: HUB_SLOT, connectionId };
-  if (slot && !slot.says?.server) return callAnswering(ctx, { connection, slot, what }, label, given);
+  if (slot && !slot.says?.server) return callAnswering(ctx, { connection, slot }, label, given);
   // A tool of the hub itself is an operation (AD-9), whose secret values nobody is shown.
   const shown = (args: Values) => (slot ? args : shownArguments(name, args));
-  const jid = journalStart(ctx.caller, what, name, shown(given));
+  const jid = journalStart(ctx.caller, calledOf(connection), name, shown(given));
   let args = given;
   try {
     const tool = shownBy(connection).find((it) => it.name === name);
     if (!tool) throw new CallFailure('refused', `Refused: there is no tool named ${label} here.`);
     args = fitting(tool, label, given);
-    checkLimit(tool, label, connectionId, jid);
-    if (tool.rule.approval) await approved(label, { who: ctx.caller.label, slot: what.label, tool: name, arguments: shown(args) }, jid, ctx.signal, ctx.caller.boxId);
+    await mayGo({ ctx, connection, tool, label, journalId: jid }, given, shown(args));
     if (ctx.signal.aborted) throw cancelled();
     const result = slot ? scrubAll(await callServer(connectionId, name, label, args, ctx.signal), connectionId) : await callHubTool(name, args, ctx.caller.boxId);
     journalEnd(jid, started, result.isError ? 'tool error' : 'ok', result.isError ? textOf(result).slice(0, 2000) : undefined, shown(args));

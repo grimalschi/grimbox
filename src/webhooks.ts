@@ -2,13 +2,14 @@
 // or Claude.
 import crypto from 'node:crypto';
 import type http from 'node:http';
-import type { Answering } from './box-file.ts';
+import { commonLimit } from './allowances.ts';
+import { limitText, type Answering } from './box-file.ts';
 import { config } from './config.ts';
 import { get, getBox } from './db.ts';
 import * as docker from './docker.ts';
 import { getEntry, keepState, type Entry } from './entries.ts';
 import { LARGE_BODY, HttpError, readText, strangersHeaders } from './http.ts';
-import { journalEnd, journalStart, keepWork } from './journal.ts';
+import { journalEnd, journalStart, keepWork, wentThrough } from './journal.ts';
 import { Lines } from './lines.ts';
 import { mask, secretsOf } from './mask.ts';
 import { asCommand, startAnswering } from './runs.ts';
@@ -29,7 +30,7 @@ function webhookAt(key: string): Webhook | undefined {
 }
 
 export const webhookInWords = ({ says, state: { error } }: Webhook): [string, string[]] =>
-  [`${says!.run ? 'a program answers' : 'you answer'}. The admin finds its address on the page of the box.`, error ? [`It failed the last time: ${error}`] : []];
+  [`${says!.run ? 'a program answers' : 'you answer'}, up to ${limitText(says!.limit ?? commonLimit())}. The admin finds its address on the page of the box.`, error ? [`It failed the last time: ${error}`] : []];
 
 // ---------- what came ----------
 
@@ -112,6 +113,29 @@ async function claudeAnswers({ box_id: boxId, name, says }: Webhook, came: unkno
   }
 }
 
+// ---------- the limit (WH-7) ----------
+
+// Until when no other refused request of a webhook is written down.
+const noted = new Map<number, number>();
+
+// In how many seconds a webhook takes the next request; none when it takes one now. Nobody is asked, because whoever calls
+// cannot wait for that. The first request that is refused stands in the journal, and no other until the time of the limit is
+// over: a stranger could fill it otherwise.
+function closedFor({ id, box_id: boxId, name, says, state }: Webhook, who: string): number {
+  const limit = says!.limit ?? commonLimit();
+  const tool = `webhooks.${name}`;
+  const time = limit.seconds * 1000;
+  const first = get<{ went: number }>('SELECT went FROM journal WHERE connection_id IS NULL AND called_id = ? AND tool = ? AND went > ? ORDER BY went DESC LIMIT 1 OFFSET ?', boxId, tool, Date.now() - time, limit.count - 1);
+  if (!first) return 0;
+  const why = `more than ${limitText(limit)} came, and the others were refused`;
+  if ((noted.get(id) ?? 0) <= Date.now()) {
+    noted.set(id, Date.now() + time);
+    journalEnd(journalStart({ label: who }, { label: getBox(boxId)!.name, boxId }, tool, {}), Date.now(), 'refused', `Refused: ${why}.`);
+  }
+  if (state.error !== why) keepState('webhooks', id, { last: Date.now(), error: why });
+  return Math.max(1, Math.ceil((first.went + time - Date.now()) / 1000));
+}
+
 // ---------- a request ----------
 
 // Answers a request for /hook/<key>…
@@ -126,6 +150,16 @@ export async function handleWebhook(req: http.IncomingMessage, res: http.ServerR
   if (!webhook) return fail(404, 'There is nothing at this address.');
   const { id, box_id: boxId, name, says } = webhook;
   if (says!.text && req.method !== 'POST') return fail(405, 'This webhook is called with POST.');
+  const who = `Webhook: ${says!.title}`;
+  const isClosed = () => {
+    const seconds = closedFor(webhook, who);
+    if (seconds) {
+      res.setHeader('Retry-After', seconds);
+      fail(429, 'Too many requests have come. Try again later.');
+    }
+    return seconds > 0;
+  };
+  if (isClosed()) return;
 
   let text: string;
   try { text = await readText(req, LARGE_BODY); } catch (e: any) { return fail(e instanceof HttpError ? e.status : 400, e.message); }
@@ -136,11 +170,14 @@ export async function handleWebhook(req: http.IncomingMessage, res: http.ServerR
     try { came = fit(says!.input, askedFor(says!.input, came)); } catch (e: any) { return fail(400, `What came does not fit: ${e.message}.`); }
   } else if (says!.text && text.length > UNASKED_MAX) return fail(413, 'What came is too long.');
 
+  // Others can have come while this one was read.
+  if (isClosed()) return;
   const started = Date.now();
   // A cookie would be of whatever else stands on the address of the hub.
   const { cookie, ...headers } = req.headers;
   const request = { method: req.method, path: url.pathname, query, headers, body: text };
-  const jid = journalStart({ label: `Webhook: ${says!.title}` }, { label: getBox(boxId)!.name, boxId }, `webhooks.${name}`, says!.run ? { method: req.method, path: url.pathname, query, body: text } : came);
+  const jid = journalStart({ label: who }, { label: getBox(boxId)!.name, boxId }, `webhooks.${name}`, says!.run ? { method: req.method, path: url.pathname, query, body: text } : came);
+  wentThrough(jid);
   const limit = AbortSignal.timeout(STEP_MS);
   const over = (error?: string) => {
     keepState('webhooks', id, { last: started, error });

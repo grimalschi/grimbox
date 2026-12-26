@@ -63,7 +63,7 @@ test('A-5: what is not published does not work, and what is wrong is explained',
   write(good);
   const said = await publish();
   assert.match(said, /^slots\.payments, “Payments”: look, keep, reach, visit, leak, pay \(with approval, restricted\), refund \(with approval\)$/m);
-  assert.match(said, /^slots\.books, “The books of the box”: look, keep \(at most 2 per hour\)$/m);
+  assert.match(said, /^slots\.books, “The books of the box”: look, keep \(2 per hour\)$/m);
   assert.match(said, /nobody is connected/);
   assert.deepEqual((await box(bank)).slots.map((s: any) => s.name), ['payments', 'books']);
   write('slots: [');
@@ -137,9 +137,11 @@ test('A-2: a slot shows a part of the server, with what restricts it', async () 
 
   // A limit counts for each connection. A new version holds at once, also for the calls that were made before it.
   write(written().replace('      leak:\n', '      leak: { limit: 2 per day }\n'));
-  assert.match(await publish(), /keep, reach, visit, leak \(at most 2 per day\)/);
+  assert.match(await publish(), /keep, reach, visit, leak \(2 per day\)/);
   assert.equal((await call(office, 'payments.leak')).password, '********');
-  assert.match((await call(office, 'payments.leak')).refused, /limited to 2 per day/);
+  const third = call(office, 'payments.leak');
+  assert.equal((await decide('reject')).limit, '2 per day');
+  assert.match((await third).refused, /more calls of payments\.leak than 2 per day/);
   assert.equal((await call(shop, 'payments.leak')).password, '********', 'the other connection has its own');
 });
 

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { readNarrower, fit } from '../src/values.ts';
-import { startHub, awake, clientOf, connect, docker, inBox, makeBox, publish, setupNotes, textOf, waitFor } from './helpers.ts';
+import { startHub, awake, clientOf, connect, decide, docker, inBox, makeBox, publish, setupNotes, textOf, waitFor } from './helpers.ts';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 
 const hub = await startHub('a02');
@@ -46,6 +46,8 @@ test('SL-2: a restriction holds whatever is given and whatever is left out', asy
   assert.ok(!(await call('send_message', { channel: 'a', text: 'b', urgent: false })).isError);
   assert.match(textOf(await call('set_limit', { amount: '5000' })), /amount has to be number/);
   assert.match(textOf(await call('set_limit', { amount: 5000 })), /amount has to be at most 500/);
+  // One like -1e999 is endless to the hub and nothing to the server.
+  assert.throws(() => fit({ type: 'number', maximum: 500 }, JSON.parse('-1e999'), 'amount'), /amount is too large or too small a number/);
   // Where the server does not say what it takes, the slot has to.
   assert.match(await s.restrict({ set_limit: { input: { amount: { maximum: 500 } } } }), /set_limit is NOT shown: the server does not say of which one type amount is/);
   await s.restrict({});
@@ -55,7 +57,9 @@ test('A-2: a limit counts for each connection', async () => {
   await s.restrict({ token_status: { limit: '2 per hour' } });
   assert.ok(!(await call('token_status')).isError);
   assert.ok(!(await call('token_status')).isError);
-  assert.match(textOf(await call('token_status')), /limited to 2 per hour\. Try again in \d+ s/);
+  const third = call('token_status');
+  assert.equal((await decide(hub, 'reject')).limit, '2 per hour');
+  assert.match(textOf(await third), /more calls of token_status than 2 per hour\. The next one goes through in \d+ s/);
   const other = await makeBox(hub, 'Other');
   await connect(hub, other, { id: s.slotId });
   const its = await clientOf(hub, other, 'notes');

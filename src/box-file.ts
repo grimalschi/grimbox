@@ -20,8 +20,8 @@ export type Section = (typeof SECTIONS)[number];
 export type Need = { kind: 'text' | 'secret' | 'address'; port?: number; description: string };
 export type Needs = Record<string, Need>;
 export type Limit = { count: number; seconds: number };
-// What restricts a tool for everybody who comes through a slot (SL-2). `input` are the fields that are
-// narrower than the server has them.
+// What restricts a tool for everybody who comes through a slot (SL-2). Without a limit the one of the hub holds. `input`
+// are the fields that are narrower than the server has them.
 export type Restriction = { approval: boolean; limit?: Limit; input?: Record<string, Schema> };
 
 // An MCP server behind a slot (MS-1): one that a command starts, or a remote one at an address.
@@ -55,7 +55,7 @@ type About = { name: string; title: string; description: string };
 // One of the two is behind a slot.
 export type Slot = About & { ephemeral: boolean; server?: Behind; asks?: Answering };
 // A webhook answers with Claude or with a program (section 10). `input` is what the body has to be.
-export type Webhook = About & { ephemeral: boolean; input?: Schema; output?: Schema; run?: string; text: string };
+export type Webhook = About & { ephemeral: boolean; limit?: Limit; input?: Schema; output?: Schema; run?: string; text: string };
 // What is done at a time or when an email has come to one of these mailboxes (section 11).
 export type Task = About & { when?: string; zone?: string; mail?: string[]; chat?: string; run?: string; text: string };
 export type Says = { slots: Slot; webhooks: Webhook; tasks: Task };
@@ -88,11 +88,14 @@ function flagOf(fields: Fields, field: string): boolean {
   return typeof value === 'boolean' ? value : wrong(`${field} is true or false`);
 }
 
-function limitOf(value: unknown): Limit | undefined {
-  if (value === undefined) return undefined;
+// How a limit is written, and written again. More calls than these are none.
+export const LIMIT_MAX = 999_999;
+export function readLimit(value: unknown): Limit {
   const [, count, period] = /^([1-9]\d{0,5}) per (minute|hour|day)$/.exec(String(value)) ?? wrong('limit is written like 10 per hour, with minute, hour or day');
   return { count: Number(count), seconds: PERIODS[period] };
 }
+export const limitText = ({ count, seconds }: Limit) => `${count} per ${Object.keys(PERIODS).find((period) => PERIODS[period] === seconds)}`;
+const limitOf = ({ limit }: Fields): { limit?: Limit } => (limit === undefined ? {} : { limit: readLimit(limit) });
 
 // What restricts the fields of a tool: a fixed value, or what is narrower than the server has it.
 function narrowerOf(input: unknown, left: Left): Restriction['input'] {
@@ -109,7 +112,7 @@ function restrictionOf(rule: unknown, tool: string, left: Left): Restriction {
   if (!isMap(rule)) return wrong(`beside ${tool} stands what restricts it, such as { approval: true }, or nothing`);
   only(rule, ['approval', 'limit', 'input'], `${tool}: `);
   try {
-    return { approval: flagOf(rule, 'approval'), limit: limitOf(rule.limit), ...(rule.input !== undefined && { input: narrowerOf(rule.input, left) }) };
+    return { approval: flagOf(rule, 'approval'), ...limitOf(rule), ...(rule.input !== undefined && { input: narrowerOf(rule.input, left) }) };
   } catch (e: any) { return wrong(`${tool}: ${e.message}`); }
 }
 
@@ -174,7 +177,7 @@ function answeringOf(fields: Fields, description: string, left: Left): Answering
   const session = flagOf(fields, 'session');
   return {
     name: ASK, description, input: takesOf(fields.input ?? (session ? {} : QUESTION), left), ...givesOf(fields, left),
-    session, ephemeral: flagOf(fields, 'ephemeral'), approval: flagOf(fields, 'approval'), limit: limitOf(fields.limit), ...doerOf(fields),
+    session, ephemeral: flagOf(fields, 'ephemeral'), approval: flagOf(fields, 'approval'), ...limitOf(fields), ...doerOf(fields),
   };
 }
 
@@ -204,8 +207,8 @@ function slotOf(about: About, fields: Fields, left: Left): Slot {
 
 function webhookOf(about: About, fields: Fields, left: Left): Webhook {
   const word = doneBy(fields, ['run', 'claude'], 'it does not say who answers: run for a program, or claude for you');
-  only(fields, ['title', 'description', 'ephemeral', 'input', word, ...(word === 'claude' ? ['output'] : [])]);
-  return { ...about, ephemeral: flagOf(fields, 'ephemeral'), ...(fields.input !== undefined && { input: takesOf(fields.input, left) }), ...givesOf(fields, left), ...doerOf(fields) };
+  only(fields, ['title', 'description', 'ephemeral', 'limit', 'input', word, ...(word === 'claude' ? ['output'] : [])]);
+  return { ...about, ephemeral: flagOf(fields, 'ephemeral'), ...limitOf(fields), ...(fields.input !== undefined && { input: takesOf(fields.input, left) }), ...givesOf(fields, left), ...doerOf(fields) };
 }
 
 function taskOf(about: About, fields: Fields): Task {

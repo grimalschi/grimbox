@@ -290,7 +290,9 @@ test('A-8: approval beside the slot holds for every step, and a slot that is off
   const b = await start();
   const { session: next } = await desk('read', b.session);
   assert.ok(next);
-  assert.match((await start()).refused, new RegExp(`limited to ${limit}`));
+  const beyond = start();
+  assert.equal((await decide('reject')).limit, limit);
+  assert.match((await beyond).refused, new RegExp(`more calls of ask than ${limit}`));
   // Turned off, it does not go on.
   const { desk: _, ...others } = OFFERS;
   assert.match(await publish(hub, bank, { slots: others }), /^slots\.desk: off now\.$/m);

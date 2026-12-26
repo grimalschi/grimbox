@@ -41,8 +41,8 @@ test('A-11: a call waits, and what the admin decides is what happens', async () 
 test('A-11: a call is approved this once and as it is', async () => {
   const call = add('this once');
   const { id } = await waiting(hub);
-  await assert.rejects(hub.op('approval_decide', { id, decision: 'always' }), /only sites can be approved for good or in part/);
-  await assert.rejects(hub.op('approval_decide', { id, decision: 'approve', sites: ['a.test'] }), /only sites can be approved/);
+  await assert.rejects(hub.op('approval_decide', { id, decision: 'always' }), /a call is approved once/);
+  await assert.rejects(hub.op('approval_decide', { id, decision: 'approve', sites: ['a.test'] }), /only sites in part/);
   await assert.rejects(hub.op('approval_decide', { id: 999_999, decision: 'approve' }), /nothing to decide/);
   await hub.op('approval_decide', { id, decision: 'approve' });
   assert.ok(!(await call).isError);

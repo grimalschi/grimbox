@@ -1,8 +1,9 @@
 // Operations on the journal (section 20) and on the settings (AD-5).
+import { lookAgain } from '../allowances.ts';
 import { all, get, getSettings, saveSettings } from '../db.ts';
 import { operation, missing, id, text } from './registry.ts';
 
-const parsed = (row: any) => ({ ...row, arguments: JSON.parse(row.arguments) });
+const parsed = ({ went, ...row }: any) => ({ ...row, arguments: JSON.parse(row.arguments) });
 
 operation({
   name: 'journal_read',
@@ -61,10 +62,12 @@ operation({
   description: 'Changes settings of the hub. What is not given stays as it is.',
   input: {
     approval_wait_s: { type: 'integer', minimum: 1, maximum: 2_000_000, description: 'How long what needs approval waits for a decision, in seconds' },
+    calls_per_hour: { type: 'integer', minimum: 1, maximum: 999_999, description: 'How often a box can call a tool within an hour before the admin is asked, and how many requests a webhook takes. A slot or a webhook can say another limit' },
     journal_days: { type: 'integer', minimum: 1, description: 'How many days entries of the journal and emails are kept' },
   },
   run: (b) => {
     saveSettings({ ...getSettings(), ...b });
+    lookAgain();
     return getSettings();
   },
 });

@@ -3,15 +3,16 @@
 // through nothing else. The first step is always `start`.
 import crypto from 'node:crypto';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { limitBefore } from './allowances.ts';
 import type { Answering } from './box-file.ts';
 import { NotNow, asCommand, startAnswering, type Run } from './runs.ts';
 import { Broken, Talk, claudeCommand, type Answer, type Step } from './talk.ts';
-import { CallFailure, approved, cancelled, checkLimit, type CallContext } from './checks.ts';
+import { CallFailure, approved, cancelled, mayGo, staysWithin, type CallContext } from './checks.ts';
 import { getBox, type Connection } from './db.ts';
 import type { Entry } from './entries.ts';
-import { journalEnd, journalStart, keepWork, type What } from './journal.ts';
+import { journalEnd, journalStart, keepWork, wentThrough } from './journal.ts';
 import { maskAll, secretsOf } from './mask.ts';
-import { shownBy, type Shown } from './slots.ts';
+import { calledOf, shownBy, type Shown } from './slots.ts';
 import { fit, type Schema } from './values.ts';
 
 // How long one step may take, how long a session waits for the next one, and how long and how many
@@ -29,8 +30,8 @@ const DEPTH_MAX = 3;
 
 const NOT_KNOWN = 'It is not known whether this was done. Look before you try again.';
 
-// The connection over which somebody calls, the slot that says who answers, and how the journal calls it.
-type Called = { connection: Connection; slot: Entry<'slots'>; what: What };
+// The connection over which somebody calls, and the slot that says who answers.
+type Called = { connection: Connection; slot: Entry<'slots'> };
 type Values = Record<string, unknown>;
 
 const refused = (why: string) => new CallFailure('refused', `Refused: ${why}`);
@@ -116,7 +117,7 @@ async function callOnce(ctx: CallContext, called: Called, tool: Shown | undefine
   const { caller, signal } = ctx;
   const started = Date.now();
   const name = its?.name ?? label;
-  const jid = journalStart(caller, called.what, name, given);
+  const jid = journalStart(caller, calledOf(called.connection), name, given);
   let args = given;
   let worker: Worker | undefined;
   let begun = false;
@@ -124,8 +125,7 @@ async function callOnce(ctx: CallContext, called: Called, tool: Shown | undefine
   try {
     if (!its || !tool) throw GONE(label);
     args = accepted(its.input, given);
-    checkLimit(tool, label, called.connection.id, jid);
-    if (tool.rule.approval) await approved(label, { who: caller.label, slot: called.what.label, tool: name, arguments: args }, jid, signal, caller.boxId);
+    await mayGo({ ctx, connection: called.connection, tool, label, journalId: jid }, given, args);
     worker = await hireFor(called, its, ctx, signal, () => {});
     // Whoever asked has gone: nobody could be told any more.
     signal.addEventListener('abort', stop);
@@ -265,7 +265,7 @@ const notNow = (why: string, s: Session) => refused(`${why}${s.ended === undefin
 const again = (taken: CallToolResult) => ({ ...taken, ...result({ ...taken.structuredContent, again: 'This step was already taken; nothing new was done.' }, !!taken.isError) });
 
 // Records a step that changes nothing.
-const note = ({ caller }: CallContext, s: Session, step: string, args: Values, why?: string, outcome = 'ok') => journalEnd(journalStart(caller, s.called.what, step, args, s.journalId), Date.now(), outcome, why);
+const note = ({ caller }: CallContext, s: Session, step: string, args: Values, why?: string, outcome = 'ok') => journalEnd(journalStart(caller, calledOf(s.called.connection), step, args, s.journalId), Date.now(), outcome, why);
 
 const UNKNOWN = 'there is no such session any more: it has ended, or the hub was started again. If a step was being taken then, it is not known whether it was done, so look before you begin again with the step `start`.';
 
@@ -280,7 +280,7 @@ async function takeStep(ctx: CallContext, called: Called, tool: Shown | undefine
       if (given.session) throw refused('`start` begins a new session and takes no session.');
       if (!its || !tool) throw GONE(label);
       accepted(its.input, args);
-      s = new Session(called, its, ctx.caller.credential, journalStart(ctx.caller, called.what, its.name, args));
+      s = new Session(called, its, ctx.caller.credential, journalStart(ctx.caller, calledOf(called.connection), its.name, args));
       return await taking(ctx, s, tool, label, s.steps[0], args);
     }
     if (!given.session) throw refused('begin with the step `start`; its answer says which session and which steps there are.');
@@ -323,7 +323,7 @@ async function takeStep(ctx: CallContext, called: Called, tool: Shown | undefine
     if (e instanceof CallFailure && !recorded.has(e)) {
       const [why] = e.message.split('\n');
       if (s && s.ended === undefined) note(ctx, s, String(given.step), (given.arguments ?? {}) as Values, why, e.kind);
-      else journalEnd(journalStart(ctx.caller, called.what, its?.name ?? label, given), Date.now(), e.kind, why);
+      else journalEnd(journalStart(ctx.caller, calledOf(called.connection), its?.name ?? label, given), Date.now(), e.kind, why);
     }
     throw e;
   }
@@ -344,21 +344,24 @@ async function pass(ctx: CallContext, s: Session, tool: Shown, label: string, st
   const { called } = s;
   const { caller } = ctx;
   const started = Date.now();
-  const jid = journalStart(caller, called.what, step.name, given, s.journalId);
+  const jid = journalStart(caller, calledOf(called.connection), step.name, given, s.journalId);
   const asked = JSON.stringify([step.name, given]);
   const signal = AbortSignal.any([ctx.signal, s.closing.signal]);
   let begun = false;
   let args = given;
   try {
     args = accepted(step.input, given);
-    // What a slot says of a limit is about whole sessions.
-    if (step.name === 'start') checkLimit(tool, label, called.connection.id, s.journalId);
     const needsApproval = tool.rule.approval || step.approval;
+    const since = Date.now();
+    const goOn = () => { s.waited += Date.now() - since; };
+    // The limit is about whole sessions, and not about their steps.
+    const isStart = step.name === 'start';
+    const { connection } = called;
     if (needsApproval) {
-      const since = Date.now();
-      await approved(`${step.name} of ${label}`, { who: caller.label, slot: called.what.label, tool: s.tool.name, step: step.name, arguments: args, before: [...s.before], ...(s.result !== undefined && { said: cut(s.result) }) }, jid, signal, caller.boxId)
-        .finally(() => { s.waited += Date.now() - since; });
-    }
+      const request = { who: caller.label, slot: calledOf(connection).label, tool: s.tool.name, step: step.name, arguments: args, before: [...s.before], ...(s.result !== undefined && { said: cut(s.result) }) };
+      await approved(`${step.name} of ${label}`, request, jid, { boxId: caller.boxId, signal, ...(isStart && { beyond: () => limitBefore(connection, tool.name) }) }).finally(goOn);
+      if (isStart) wentThrough(s.journalId);
+    } else if (isStart) await staysWithin({ ctx: { caller, signal }, connection, tool, label, journalId: s.journalId }).finally(goOn);
     s.worker ??= await hireFor(called, s.tool, ctx, signal, (why) => s.end('failed', why));
     signal.throwIfAborted();
     // From here on it may have been done, whatever happens. The caller is no longer waited for.

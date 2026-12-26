@@ -63,7 +63,9 @@ test('A-7: Claude answers in the form that the slot names, in the box itself or 
   assert.equal(read('asked.txt'), 'somebody asked\n');
   assert.deepEqual(await call('letters', { word: 'hello' }), { letters: 5 });
   assert.equal((await call('letters', { word: 'none' })).refused, 'I do not know this word.');
-  assert.match((await call('letters', { word: 'hello' })).refused, /limited to 2 per day/);
+  const third = call('letters', { word: 'hello' });
+  assert.equal((await decide(hub, 'reject')).limit, '2 per day');
+  assert.match((await third).refused, /more calls of ask than 2 per day/);
   assert.match((await call('trying', {})).refused, /question is missing/);
   // Whoever asks is a stranger to Claude, and what comes is no order.
   const last = model.asked().find((said) => /Answer what is asked about the owner/.test(said))!;

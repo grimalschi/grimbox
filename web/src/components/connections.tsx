@@ -2,12 +2,13 @@
 // slot is said by its box; here the box is connected and the values are entered.
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { KeyRound, LogIn, Pencil, Play, Plus, RotateCw, SquareTerminal, Trash2, Wrench } from 'lucide-react';
+import { KeyRound, LogIn, Pencil, Play, Plus, RotateCw, SquareTerminal, Trash2, Wrench, X } from 'lucide-react';
 import { run, useOp } from '@/lib/api.ts';
 import { plural } from '@/lib/format.ts';
 import { cn } from '@/lib/utils.ts';
 import { useConfirm } from '@/components/confirm.tsx';
 import { Copyable, Field, SecretInput } from '@/components/fields.tsx';
+import { FormOfCalls, type Form } from '@/components/json.tsx';
 import { Empty, Loading, Note, Section } from '@/components/page.tsx';
 import { ContainerTerminal, STARTING } from '@/components/terminal.tsx';
 import { RunState, Tag } from '@/components/tag.tsx';
@@ -26,8 +27,9 @@ export type Slot = {
   id: number; name: string; box: Named | null; title: string; description: string; ephemeral: boolean; behind: string; kind: 'server' | 'remote' | 'claude' | 'program' | 'hub';
   session: boolean; oauth: boolean; signin: boolean; fields: ValueField[]; tools: SlotTool[];
 };
+type Allowed = { id: number; tool: string } & ({ limit: string } | Form & { why: string });
 // Of a slot that is not offered any more only its name is known.
-export type Used = Standing & { slot: Slot | { id: number; name: string; box: Named; title: null } };
+export type Used = Standing & { slot: Slot | { id: number; name: string; box: Named; title: null }; allowed: Allowed[] };
 
 // ---------- values ----------
 
@@ -145,7 +147,7 @@ function Change({ connection: { id, name, slot, values: stored }, onClose }: { c
 
 // ---------- what a connection has: its tools and what its server printed ----------
 
-type Tool = { name: string; description: string; session: boolean; input: any; approval: boolean; limit: string | null };
+type Tool = { name: string; description: string; session: boolean; input: any; approval: boolean; limit: string };
 type Operation = { name: string; description: string; on: boolean; approval: boolean };
 
 // Calls a tool as whoever is connected would, to see whether it works.
@@ -189,7 +191,7 @@ function Tools({ connection, onClose }: { connection: Used; onClose: () => void 
                 <div className="flex items-center gap-2">
                   <span className="font-mono text-[13px] font-medium">{t.name}</span>
                   {t.approval && <Tag color="orange">Approval</Tag>}
-                  {t.limit && <Tag>{t.limit}</Tag>}
+                  <Tag title="More calls wait until you let them through.">{t.limit}</Tag>
                   <Button type="button" size="xs" variant="ghost" className="ml-auto text-muted-foreground" onClick={() => setTried(tried === t.name ? undefined : t.name)}>{tried === t.name ? 'Close' : 'Try it'}</Button>
                 </div>
                 {t.description && <p className="mt-0.5 text-[13px] leading-snug whitespace-pre-wrap text-muted-foreground">{t.description}</p>}
@@ -289,6 +291,20 @@ function SignIn({ connection: { id, slot }, onClose }: { connection: Used; onClo
 type Doing = { what: 'change' | 'tools' | 'client' | 'signin'; connection: Used };
 const isServer = ({ slot }: Used) => 'kind' in slot && (slot.kind === 'server' || slot.kind === 'remote');
 
+// What was allowed for good when the box asked: more calls of a tool, or calls of one form without approval.
+function Allowance({ it }: { it: Allowed }) {
+  return (
+    <div className="mt-2 flex max-w-[560px] flex-col gap-1.5" data-allowed={it.tool}>
+      <div className="flex items-center gap-2 text-[13px]">
+        <span className="min-w-0 truncate font-mono text-[12.5px] font-medium">{it.tool}</span>
+        <span className="shrink-0 text-muted-foreground" title={'form' in it ? it.why : undefined}>{'form' in it ? 'without asking' : it.limit}</span>
+        <Button type="button" size="icon-xs" variant="ghost" className="text-muted-foreground" title="Ask again from now on" aria-label={`Ask again about ${it.tool}`} onClick={() => run('allowance_remove', { id: it.id }, 'You are asked again')}><X /></Button>
+      </div>
+      {'form' in it && <FormOfCalls {...it} className="max-h-72" />}
+    </div>
+  );
+}
+
 export function Connections({ box, connections }: { box: Named; connections: Used[] }) {
   const [isConnecting, setConnecting] = useState(false);
   const [doing, setDoing] = useState<Doing>();
@@ -324,6 +340,7 @@ export function Connections({ box, connections }: { box: Named; connections: Use
                   </div>
                   {c.missing.length > 0 && <p className="mt-1 text-[13px] text-destructive">{c.missing.join(', ')} {c.missing.length > 1 ? 'are' : 'is'} missing.</p>}
                   {c.error && !c.signin_needed && !c.missing.length && <pre className="mt-1 max-h-40 overflow-auto text-xs whitespace-pre-wrap text-destructive" data-testid="connection-error">{c.error}</pre>}
+                  {c.allowed.map((it) => <Allowance key={it.id} it={it} />)}
                 </div>
                 {slot?.kind === 'remote' && (c.signin_needed || slot.oauth) && <Button type="button" size="sm" variant={c.signin_needed || !c.signed_in ? 'default' : 'ghost'} onClick={() => authorize(c.id)}><LogIn />{c.signed_in && !c.signin_needed ? 'Sign in again' : 'Sign in'}</Button>}
                 {slot?.signin && <Button type="button" size="sm" variant="outline" onClick={act('signin', c)}><SquareTerminal />Sign in</Button>}

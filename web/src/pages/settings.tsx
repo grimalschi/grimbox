@@ -30,12 +30,12 @@ function Mail() {
 }
 
 export function SettingsPage() {
-  const { data, error } = useOp<{ approval_wait_s: number; journal_days: number }>('settings_get');
-  const [form, setForm] = useState<{ minutes: string; days: string }>();
-  useEffect(() => { if (data && !form) setForm({ minutes: String(data.approval_wait_s / 60), days: String(data.journal_days) }); }, [data]);
+  const { data, error } = useOp<{ approval_wait_s: number; calls_per_hour: number; journal_days: number }>('settings_get');
+  const [form, setForm] = useState<{ calls: string; minutes: string; days: string }>();
+  useEffect(() => { if (data && !form) setForm({ calls: String(data.calls_per_hour), minutes: String(data.approval_wait_s / 60), days: String(data.journal_days) }); }, [data]);
   const save = (e: FormEvent) => {
     e.preventDefault();
-    void run('settings_update', { approval_wait_s: Math.round(Number(form!.minutes) * 60), journal_days: Number(form!.days) }, 'Settings saved');
+    void run('settings_update', { calls_per_hour: Number(form!.calls), approval_wait_s: Math.round(Number(form!.minutes) * 60), journal_days: Number(form!.days) }, 'Settings saved');
   };
   return (
     <Page title="Settings" actions={<Button size="sm" variant="outline" onClick={() => signOut()}><LogOut />Sign out</Button>}>
@@ -46,8 +46,11 @@ export function SettingsPage() {
         </Section>
         <Section title="Mail"><Mail /></Section>
         {form && (
-          <Section title="Times">
+          <Section title="Limits">
             <form className="flex flex-col gap-4" onSubmit={save}>
+              <Field label="Calls of a tool within an hour" hint="So often a box can call each tool of another before you are asked. A webhook takes as many requests and refuses the others. A box can say another limit for what it offers.">
+                <Input type="number" min={1} max={999_999} required name="calls-per-hour" className="max-w-[160px]" value={form.calls} onChange={(e) => setForm({ ...form, calls: e.target.value })} />
+              </Field>
               <Field label="What needs approval waits, in minutes" hint="After that the call fails, and Claude is told so.">
                 <Input type="number" min={0.1} step="any" name="approval-wait" className="max-w-[160px]" value={form.minutes} onChange={(e) => setForm({ ...form, minutes: e.target.value })} />
               </Field>

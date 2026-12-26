@@ -1,9 +1,10 @@
 // Operations on slots and on the connections to them (sections 7 to 9).
 import { auth as oauthFlow } from '@modelcontextprotocol/sdk/client/auth.js';
-import type { Behind, Needs, Restriction } from '../box-file.ts';
+import { allowedOf, forgetCalls, limitOf, removeAllowance } from '../allowances.ts';
+import { limitText, type Behind, type Needs, type Restriction } from '../box-file.ts';
 import { discard } from '../boxes.ts';
 import { callTool, textOf } from '../calls.ts';
-import { CallFailure, limitText } from '../checks.ts';
+import { CallFailure } from '../checks.ts';
 import { getBox, getConnection, run, type Connection } from '../db.ts';
 import { entriesOf, entriesOfAll, getEntry, type Entry } from '../entries.ts';
 import { oauthProvider, redirectUrl, setManualClient } from '../oauth-client.ts';
@@ -87,7 +88,7 @@ const slotShown = (c: Connection) => {
   const slot = slotOf(c);
   return !slot ? OWN : slot.says ? shownOf(slot) : { id: slot.id, name: slot.name, box: named(slot.box_id), title: null };
 };
-export const usedBy = (boxId: number) => connectionsOf(boxId).map((c) => ({ ...stateOf(c), slot: slotShown(c) }));
+export const usedBy = (boxId: number) => connectionsOf(boxId).map((c) => ({ ...stateOf(c), slot: slotShown(c), allowed: allowedOf(c) }));
 
 // ---------- connecting (CN-1) ----------
 
@@ -113,6 +114,7 @@ export async function removeConnection(c: Connection): Promise<void> {
   await runners.remove(c.id);
   if (owner) await discard(owner, connectionData(c.id));
   run('DELETE FROM connections WHERE id = ?', c.id);
+  forgetCalls(c.id);
   tellConnections(c.box_id);
 }
 
@@ -168,7 +170,7 @@ operation({
     return {
       ...stateOf(c), box: named(c.box_id), slot: slotShown(c), output: runners.of(c.id).output.text(),
       oauth_client: client?.manual ? { client_id: client.client_id, has_secret: !!client.client_secret } : null, oauth_redirect_url: redirectUrl(),
-      tools: shown.map((tool) => ({ name: tool.name, description: tool.definition.description ?? '', session: isSession, input: takenBy(tool), approval: tool.rule.approval, limit: tool.rule.limit ? limitText(tool.rule.limit) : null })),
+      tools: shown.map((tool) => ({ name: tool.name, description: tool.definition.description ?? '', session: isSession, input: takenBy(tool), approval: tool.rule.approval, limit: limitText(limitOf(c, tool.name)) })),
       others: c.tools.map(({ name }) => name).filter((name) => !shown.some((tool) => tool.name === name)),
       operations: c.slot_id === null ? listOperations().map(({ name, description }) => { const its = c.operations.find((op) => op.name === name); return { name, description, on: !!its, approval: !!its?.approval }; }) : [],
     };
@@ -211,6 +213,16 @@ operation({
   required: ['id'],
   run: async (b) => {
     await removeConnection(existingConnection(b.id));
+  },
+});
+
+operation({
+  name: 'allowance_remove',
+  description: 'Takes back something that was allowed a connection for good: a larger limit, or calls of one form without approval. box_get lists it with the connection.',
+  input: { id },
+  required: ['id'],
+  run: (b) => {
+    if (!removeAllowance(b.id)) throw missing('There is nothing allowed with this identifier.');
   },
 });
 
