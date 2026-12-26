@@ -1,7 +1,10 @@
-// When a task is due, as its box writes it (TK-2): a cron expression, or a point in time.
+// Times: how they are shown, and when a task is due, as its box writes it (TK-2): a cron expression, or a point in time.
 import { Cron } from 'croner';
 
 const ONCE = /^(\d{4}-\d\d-\d\d)(?:[ T](\d\d?:\d\d)(:\d\d)?)?$/;
+
+// A point in time as people read it there.
+export const shown = (at: number, zone: string) => new Date(at).toLocaleString('en', { timeZone: zone, weekday: 'short', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
 
 export function isZone(zone: string): boolean {
   try { return !!new Intl.DateTimeFormat('en', { timeZone: zone }); } catch { return false; }

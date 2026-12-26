@@ -5,9 +5,10 @@ import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamable
 import { CallFailure, cancelled, fitting, mayGo, type CallContext } from './checks.ts';
 import { getConnection, run, type Connection } from './db.ts';
 import { callHubTool, shownArguments } from './hub-slot.ts';
-import { journalEnd, journalStart } from './journal.ts';
+import { journalEnd, journalStart, keepWork } from './journal.ts';
 import { runners, scrub, scrubAll, StartError } from './runtime.ts';
 import { callAnswering } from './sessions.ts';
+import { aboutRefused } from './sites.ts';
 import { calledOf, shownBy, slotOf } from './slots.ts';
 
 type Values = Record<string, unknown>;
@@ -59,6 +60,10 @@ export async function callTool(ctx: CallContext, connection: Connection, name: s
   // A tool of the hub itself is an operation (AD-9), whose secret values nobody is shown.
   const shown = (args: Values) => (slot ? args : shownArguments(name, args));
   const jid = journalStart(ctx.caller, calledOf(connection), name, shown(given));
+  const failed = (how: string, why: string, args: Values) => {
+    journalEnd(jid, started, how, why, shown(args));
+    if (slot) keepWork(jid, aboutRefused(slot.box_id, started));
+  };
   let args = given;
   try {
     const tool = shownBy(connection).find((it) => it.name === name);
@@ -67,11 +72,11 @@ export async function callTool(ctx: CallContext, connection: Connection, name: s
     await mayGo({ ctx, connection, tool, label, journalId: jid }, given, shown(args));
     if (ctx.signal.aborted) throw cancelled();
     const result = slot ? scrubAll(await callServer(connectionId, name, label, args, ctx.signal), connectionId) : await callHubTool(name, args, ctx.caller.boxId);
-    journalEnd(jid, started, result.isError ? 'tool error' : 'ok', result.isError ? textOf(result).slice(0, 2000) : undefined, shown(args));
+    if (result.isError) failed('tool error', textOf(result).slice(0, 2000), args); else journalEnd(jid, started, 'ok', undefined, shown(args));
     return result;
   } catch (e: any) {
     const failure = e instanceof CallFailure ? e : new CallFailure('failed', `Failed: ${e?.message ?? e}`);
-    journalEnd(jid, started, failure.kind, failure.detail ?? failure.message, shown(args));
+    failed(failure.kind, failure.detail ?? failure.message, args);
     throw failure;
   }
 }

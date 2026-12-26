@@ -22,7 +22,7 @@ before(async () => {
   hub = await startHub('a19', { network: internet.network, env: { NODE_EXTRA_CA_CERTS: internet.certificate } });
   await hub.signIn();
   open = (await hub.op('box_create', { name: 'Open', container: 'own', files: SMALL, sites: null })).id;
-  kept = (await hub.op('box_create', { name: 'Kept', sites: [], sites_approval: false })).id;
+  kept = (await hub.op('box_create', { name: 'Kept', sites: [] })).id;
 });
 after(async () => {
   await hub?.cleanup();

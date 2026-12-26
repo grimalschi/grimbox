@@ -115,7 +115,7 @@ test('A-15: the command says how things stand and calls tools, for programs too'
   assert.deepEqual([caller, called], ['Bank', 'Notes of User: notes']);
 });
 
-test('HB-5: in a copy of the box the command calls tools, but does not publish', async () => {
+test('HB-5: in a copy of the box the command calls tools and asks, but does not publish', async () => {
   await publish(hub, bank, { slots: { copy: { title: 'x', run: 'sh programs/copy.sh', input: { command: { type: 'string', maxLength: 50 } }, ephemeral: true }, given: { title: 'x', mcp: 'node programs/none.mjs', needs: { KEY: 'secret' }, tools: { a: null } } } });
   await inBox(hub, bank, ['sh', '-c', 'mkdir -p programs && cat > programs/copy.sh'], `read -r line
 said=$(hub $(printf %s "$line" | sed 's/.*"command":"\\([^"]*\\)".*/\\1/') 2>&1 | tr '\\n"' '  ')
@@ -126,4 +126,5 @@ printf '{"result": "%s"}\\n' "$said"
   const tried = async (command: string) => (await says('call', 'copy.ask', JSON.stringify({ command }))).out;
   assert.match(await tried('call notes.list_notes'), /notes/);
   assert.match(await tried('publish'), /Only the box itself publishes, and this is a copy of it/);
+  assert.match(await tried('ask sites x.test --why x'), /You are not kept to a list of sites/);
 });

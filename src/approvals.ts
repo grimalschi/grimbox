@@ -15,12 +15,12 @@ export type Call = OfTool & { arguments: Record<string, unknown>; step?: string;
 export type More = OfTool & { limit: string; always: string; made?: number; calls?: string[]; why?: string };
 // Calls of one form, about which nobody is asked any more (AP-10). `values` says in words what can stand in each place.
 export type Alike = OfTool & { form: object; values: Record<string, string[]>; why: string };
-export type Sites = { who: string; sites: string[]; why?: string; time?: string };
+export type Sites = { who: string; sites: string[]; why: string; time?: string };
 export type Request = Call | More | Alike | Sites;
 
 // `boxId` is the box that asks, and `signal` tells that nobody waits any more. `always` keeps what is approved for good, and
-// `beyond` says which limit a call would go beyond if it was approved now.
-export type Asked = { boxId?: number; signal?: AbortSignal; always?: (sites: string[]) => void; beyond?: () => string | undefined };
+// `beyond` says which limit a call would go beyond if it was approved now. What `isPatient` waits for as long as it takes.
+export type Asked = { boxId?: number; signal?: AbortSignal; always?: (sites: string[]) => void; beyond?: () => string | undefined; isPatient?: boolean };
 type Waiting = Asked & { request: Request; created_at: number; end: (how: Ending) => void };
 
 // By the number of the entry in the journal that each belongs to.
@@ -36,7 +36,7 @@ export const keepHow = (id: number, how: Ending | 'waiting') => run('UPDATE jour
 
 // Asks the admin, and returns how that ended. When only some of the sites were approved, `request` names only these.
 export function ask(id: number, request: Request, asked: Asked): Promise<Ending> {
-  const { signal } = asked;
+  const { signal, isPatient } = asked;
   keepHow(id, 'waiting');
   return new Promise((resolve) => {
     const end = (how: Ending) => {
@@ -47,7 +47,7 @@ export function ask(id: number, request: Request, asked: Asked): Promise<Ending>
       resolve(how);
     };
     const leave = () => end('cancelled');
-    const timer = setTimeout(() => end('timed out'), getSettings().approval_wait_s * 1000);
+    const timer = isPatient ? undefined : setTimeout(() => end('timed out'), getSettings().approval_wait_s * 1000);
     waiting.set(id, { ...asked, request, created_at: Date.now(), end });
     if (signal?.aborted) leave(); else signal?.addEventListener('abort', leave);
   });

@@ -11,7 +11,7 @@ import { HttpError, LARGE_BODY, SMALL_BODY, readText } from './http.ts';
 import { NotPublished, publish, standing } from './publish.ts';
 import { askFor, standingOf, timeOf } from './sites.ts';
 import { connectedOf } from './slots.ts';
-import { whoAsks, type Asking } from './system.ts';
+import { whoAsks } from './system.ts';
 
 // Why a command did not do what it was asked.
 class No extends Error {}
@@ -35,17 +35,13 @@ export async function handleFromBox(req: http.IncomingMessage, res: http.ServerR
       const { ok, answer } = await callFromBox(res, connectedOf(who.boxId), who.caller, what, text);
       return say(ok ? 'yes' : 'no', answer);
     }
-    say('yes', command === 'state' ? state(who.boxId) : command === 'publish' ? await publish(own(who, 'publishes')) : await ask(own(who, 'asks'), what, text, searchParams.get('chat') ?? ''));
+    // What runs beside the box is thrown away, so it has nothing to publish.
+    if (command === 'publish' && who.isApart) throw new No('Only the box itself publishes, and this is a copy of it.');
+    say('yes', command === 'state' ? state(who.boxId) : command === 'publish' ? await publish(who.boxId) : await ask(who.boxId, what, text, searchParams.get('chat') ?? ''));
   } catch (e) {
     if (!(e instanceof No || e instanceof NotPublished)) throw e;
     say('no', e.message);
   }
-}
-
-// What runs beside the box is thrown away, so it has nothing to publish, and nobody could tell it anything later.
-function own({ boxId, isApart }: Asking, does: string): number {
-  if (isApart) throw new No(`Only the box itself ${does}, and this is a copy of it.`);
-  return boxId;
 }
 
 const state = (boxId: number) => standing(boxId) + (getBox(boxId)!.sites ? `\nSites:\n${standingOf(boxId)}\n` : '');

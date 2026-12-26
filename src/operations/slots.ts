@@ -277,7 +277,7 @@ operation({
     run('UPDATE connections SET address = ? WHERE id = ?', serverAt(behind), c.id);
     const provider = oauthProvider(c.id, { signIn: true });
     try {
-      const { address, fetch } = await wayTo(getConnection(c.id)!, new AbortController().signal);
+      const { address, fetch } = wayTo(getConnection(c.id)!);
       await oauthFlow(provider, { serverUrl: address, fetchFn: fetch });
     } catch (e: any) {
       throw conflict(`The sign-in could not be started: ${e.message}`);

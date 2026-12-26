@@ -35,22 +35,22 @@ function hubFor(box: Box): string {
   return hub;
 }
 
-// ---------- a list of sites (ST-6) ----------
+// ---------- a list of sites (ST-5) ----------
 
-const QUIET = [
+const FOR_A_LIST = [
   // By themselves Claude Code and the command that drives the browser look for updates and plugins and report
-  // on themselves. They are told not to, so that nobody is asked for sites that the box does not need.
+  // on themselves. They are told not to: what was refused then says what the box needs.
   'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1',
   'CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1',
   'AGENT_BROWSER_NO_VERSION_CHECK=1',
-  // Claude Code gives a page up after half a minute in which nothing comes. Without this limit it tries
-  // twice, for a minute each, while the admin decides: https://code.claude.com/docs/en/env-vars
-  'CLAUDE_CODE_WEBFETCH_SILENCE_MS=0',
+  // npm tries twice more to reach a site that was refused, for which it waits 10 seconds and then a minute.
+  'NPM_CONFIG_FETCH_RETRY_MINTIMEOUT=500',
+  'NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT=2000',
 ];
 
 // What a container of the box is given for its list. What the admin has set is left as it is.
 export const keptToList = (box: Box): Pick<ContainerSpec, 'guest'> & { env: string[] } => ({
-  env: box.sites ? QUIET.filter((v) => !box.env.some(({ name }) => v.startsWith(`${name}=`))) : [],
+  env: box.sites ? FOR_A_LIST.filter((v) => !box.env.some(({ name }) => v.startsWith(`${name}=`))) : [],
   guest: box.sites ? { boxId: box.id } : undefined,
 });
 
@@ -59,11 +59,10 @@ export const keptToList = (box: Box): Pick<ContainerSpec, 'guest'> & { env: stri
 const note = (name: string, values: Record<string, string>) => fs.readFileSync(path.join(ofBox, name), 'utf8').replace(/\{(\w+)\}/g, (whole, key) => values[key] ?? whole);
 
 // How to ask for other sites a box is told only if that is of use.
-function aboutSites({ sites, sites_approval }: Box): string {
-  const isEvery = sites!.includes('*');
-  const reached = isEvery ? 'every site over HTTP and HTTPS'
-    : sites!.length ? `only these sites, over HTTP and HTTPS: ${sites!.map((site) => `\`${site}\``).join(', ')}` : 'no site';
-  return note('sites.md', { sites: reached }) + (sites_approval && !isEvery ? note('sites-asking.md', {}) : '');
+function aboutSites({ sites }: Box): string {
+  if (!sites) return 'You reach every site.';
+  if (sites.includes('*')) return note('sites-every.md', {}).trim();
+  return note('sites.md', { sites: sites.map((site) => `\`${site}\``).join(', ') || 'none yet' }).trim();
 }
 
 // The command with which the image of the admin's own starts, as one would type it. An MCP server may be
@@ -83,10 +82,9 @@ export async function fillSystem(box: Box, sub = `${boxData(box.id)}/system`, to
   fs.cpSync(path.join(ofBox, 'system'), folder, { recursive: true });
   const mailboxes = mailboxesOf(box.id);
   fs.writeFileSync(path.join(folder, 'CLAUDE.md'), [
-    note('system/CLAUDE.md', { name: box.name }),
+    note('system/CLAUDE.md', { name: box.name, sites: aboutSites(box) }),
     ...(box.container === 'standard' ? [] : [note('browser.md', { browser: `${config.publicUrl}/boxes/${box.id}/browser` })]),
     ...(box.container === 'own' ? [await aboutImage(box)] : []),
-    ...(box.sites ? [aboutSites(box)] : []),
     ...(mailboxes.length ? [note('mail.md', { mailboxes: mailboxes.map((m) => `- \`${MAIL}/${m.name}/\`: ${addressOf(m)}`).join('\n'), days: String(getSettings().journal_days) })] : []),
   ].join(''));
   fs.writeFileSync(path.join(folder, 'hub'), note('system/hub', { token, address: hub }));
@@ -130,7 +128,7 @@ export function admit(run: Apart): { token: string; dismiss: () => void } {
   return { token, dismiss: () => { apart.delete(token); } };
 }
 
-export type Asking = { boxId: number; hasTools: boolean; isApart: boolean; caller: Caller };
+type Asking = { boxId: number; hasTools: boolean; isApart: boolean; caller: Caller };
 
 // Which box, or what runs for one, sent a request to the address that only containers reach. It proves itself
 // with what the hub wrote into its part. `guest` is the one whose door it came through.

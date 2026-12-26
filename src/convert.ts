@@ -63,11 +63,10 @@ export async function convert(): Promise<void> {
 }
 
 // Makes a box of what was none, with a name that no other has.
-function make(wanted: string, about: string, { container = 'own', files = [], env = '[]', sites = null, asks = true, idle_s }: { container?: string; files?: FileEntry[]; env?: string; sites?: string[] | null; asks?: boolean; idle_s: number | null }): number {
+function make(wanted: string, about: string, { container = 'own', files = [], env = '[]', sites = null, idle_s }: { container?: string; files?: FileEntry[]; env?: string; sites?: string[] | null; idle_s: number | null }): number {
   let name = wanted;
   for (let n = 2; get('SELECT 1 FROM boxes WHERE name = ?', name); n++) name = `${wanted} ${n}`;
-  const { id } = run('INSERT INTO boxes (name, container, files, env, sites, sites_approval, idle_s) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    name, container, JSON.stringify(files), env, sites && JSON.stringify(sites), Number(asks), idle_s ?? 300);
+  const { id } = run('INSERT INTO boxes (name, container, files, env, sites, idle_s) VALUES (?, ?, ?, ?, ?, ?)', name, container, JSON.stringify(files), env, sites && JSON.stringify(sites), idle_s ?? 300);
   fillFolders(id);
   fs.writeFileSync(path.join(dataFolder(boxData(id)), 'files', 'CLAUDE.md'), `# What you are for\n\n${about}\n`);
   return id;
@@ -275,7 +274,7 @@ async function convertServer(server: any): Promise<void> {
   const isOpen = !isRemote && connections.some((c) => c.sites === null);
   const sites = connections.length && !isRemote ? isOpen ? null : [...new Set(connections.flatMap((c) => JSON.parse(c.sites)))] : [];
   const id = make(server.name, `You hold the MCP server “${server.name}”. \`box.yaml\` says who can use what of it.${isRemote ? '' : ' Its image is the container you are in.'}`, {
-    container: isRemote ? 'standard' : 'own', files: isRemote ? [] : files, sites, asks: connections.some((c) => c.sites_approval) || !connections.length, idle_s: server.idle_s,
+    container: isRemote ? 'standard' : 'own', files: isRemote ? [] : files, sites, idle_s: server.idle_s,
   });
   await removeImagesOf(`server-${server.id}`);
   say(`the server ${server.name} is the box ${getBox(id)!.name} now.`);
@@ -336,7 +335,7 @@ async function convertConnection(c: any, slot: Entry<'slots'> | undefined, vals:
 // There are none any more. What one was is kept as a box, for Claude in it to make a webhook of.
 async function convertFunction(fn: any): Promise<void> {
   const id = make(fn.name, `You come from the function “${fn.name}” of an earlier version of the hub: an HTTP server that answered at \`/fn/${fn.name}/\`. The hub has no functions any more, so nobody calls it now. Its image is the container you are in, and what it kept in \`/data\` is in the folder \`data\`. Services outside reach you again when you offer a webhook in \`box.yaml\`.`, {
-    files: filesOf(fn), env: fn.env, sites: fn.sites && JSON.parse(fn.sites), asks: !!fn.sites_approval, idle_s: fn.idle_s,
+    files: filesOf(fn), env: fn.env, sites: fn.sites && JSON.parse(fn.sites), idle_s: fn.idle_s,
   });
   const data = dataFolder(`functions/${fn.id}`);
   if (fs.existsSync(data)) await promisify(execFile)('cp', ['-a', data, path.join(dataFolder(boxData(id)), 'files', 'data')]).catch((e) => say(`the data of the function ${fn.name} could not be copied: ${e.message}`));

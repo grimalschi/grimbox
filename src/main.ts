@@ -67,7 +67,7 @@ async function handleOAuthCallback(res: http.ServerResponse, url: URL): Promise<
   const code = url.searchParams.get('code');
   try {
     if (error || !code) throw new Error(url.searchParams.get('error_description') ?? error ?? 'No code was returned.');
-    const { address, fetch } = await wayTo(connection, new AbortController().signal);
+    const { address, fetch } = wayTo(connection);
     await oauthFlow(oauthProvider(id, { signIn: true }), { serverUrl: address, fetchFn: fetch, authorizationCode: code });
     // The server is reached with the new access from now on.
     await runners.of(id).stop();

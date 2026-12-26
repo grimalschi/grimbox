@@ -34,15 +34,14 @@ const boxInput = {
   },
   sites: {
     type: ['array', 'null'], items: { type: 'string' },
-    description: 'The sites it reaches, over HTTP and HTTPS only: example.com is one site, *.example.com every name below it, * every site. null: there is no list, and it reaches everything, this machine and its network included',
+    description: 'The sites it reaches, over HTTP and HTTPS only: example.com is one site, *.example.com every name below it, * every site. Others are refused, and Claude in it asks the admin for those that it needs. null: there is no list, and it reaches everything, this machine and its network included',
   },
-  sites_approval: flag('With a list of sites: whether the admin is asked when it wants to reach another one. It waits for the decision, and what is approved stays open until its container is stopped. If false, other sites are refused. true when not given'),
   idle_s: { type: 'integer', minimum: 1, maximum: LONGEST_S, description: 'How long it stays awake when nothing goes on in it, in seconds; five minutes when not given' },
 };
 
 // ---------- what defines a box ----------
 
-type Definition = Pick<Box, 'name' | 'container' | 'files' | 'env' | 'sites' | 'sites_approval' | 'idle_s'>;
+type Definition = Pick<Box, 'name' | 'container' | 'files' | 'env' | 'sites' | 'idle_s'>;
 
 function checkFiles(given: Box['files'] = []): Box['files'] {
   const files = given.map((f) => ({ path: f.path.trim().replace(/^\/+/, ''), content: f.content }));
@@ -77,14 +76,14 @@ function checkSites(given: string[]): string[] {
 }
 
 function definition(b: any, boxId = 0, stored?: EnvVar[]): Definition {
-  const { container = 'standard', sites = null, sites_approval = true, idle_s = 300 } = b;
+  const { container = 'standard', sites = null, idle_s = 300 } = b;
   const name = b.name.trim();
   if (!name) throw invalid('The box needs a name.');
   if (get('SELECT 1 FROM boxes WHERE name = ? AND id != ?', name, boxId)) throw conflict('Another box has this name.');
-  return { name, container, files: container === 'own' ? checkFiles(b.files) : [], env: checkEnv(b.env, stored), sites: sites && checkSites(sites), sites_approval, idle_s };
+  return { name, container, files: container === 'own' ? checkFiles(b.files) : [], env: checkEnv(b.env, stored), sites: sites && checkSites(sites), idle_s };
 }
 
-const columns = (d: Definition): any[] => Object.values(d).map((value) => (Array.isArray(value) ? JSON.stringify(value) : typeof value === 'boolean' ? Number(value) : value));
+const columns = (d: Definition): any[] => Object.values(d).map((value) => (Array.isArray(value) ? JSON.stringify(value) : value));
 const maskEnv = (env: EnvVar[] | undefined) => env?.map((e) => (e.secret ? { ...e, value: MASK } : e));
 const redact = (b: any) => ({ ...b, env: maskEnv(b.env) });
 
@@ -122,9 +121,9 @@ operation({
   reads: true,
   run: (b) => {
     const box = existingBox(b.id);
-    const { files, env, idle_s, sites, sites_approval, published_at } = box;
+    const { files, env, idle_s, sites, published_at } = box;
     return {
-      ...summary(box), files, env: maskEnv(env), idle_s, sites, sites_approval, mailboxes: mailOf(box.id),
+      ...summary(box), files, env: maskEnv(env), idle_s, sites, mailboxes: mailOf(box.id),
       published_at, can_go_back: versionBefore(box.id) !== undefined, slots: offeredBy(box.id), connections: usedBy(box.id), tasks: tasksOf(box.id),
       webhooks: entriesOf(box.id, 'webhooks').filter(({ says }) => says).map((webhook) => {
         const { id, name, says, state } = webhook;
@@ -136,7 +135,7 @@ operation({
 
 operation({
   name: 'box_create',
-  description: 'Creates a box and starts it, without waiting for the start: box_get tells how it went. It needs nothing but a name. Without sites it has an empty list of them and asks for approval of each; with null it reaches everything. A hub that does not run in a container cannot keep it to a list, and gives it none.',
+  description: 'Creates a box and starts it, without waiting for the start: box_get tells how it went. It needs nothing but a name. Without sites it has an empty list of them, and Claude in it asks for each that it needs; with null it reaches everything. A hub that does not run in a container cannot keep it to a list, and gives it none.',
   input: boxInput,
   required: ['name'],
   redact,

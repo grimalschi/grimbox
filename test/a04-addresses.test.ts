@@ -63,8 +63,7 @@ test('A-4: a server reaches the address among its values and no other', async ()
   // Neither another port nor an address by its number is there for it, nor a site that nobody has allowed.
   assert.match((await call('one.reach', { address: 'one.db.test:3307' })).said, /^failed: connect ECONNREFUSED/);
   assert.match((await call('one.reach', { address: `${addressOf('two')}:3306` })).said, /^failed: connect ENETUNREACH/);
-  await hub.op('box_update', { id: bank, sites_approval: false });
-  assert.match((await call('one.visit', { url: 'http://asked.test/' })).got, /^403 asked\.test is not on the list/);
+  assert.match((await call('one.visit', { url: 'http://asked.test/' })).got, /^403 asked\.test is not open to this box/);
   // The box itself has no way there: it is the connection that has.
   const own = docker('exec', `${hub.prefix}box-${bank}`, 'node', '-e', `require('net').connect(3306, 'one.db.test').on('error', (e) => console.log(e.code)).on('connect', () => console.log('open'))`);
   assert.equal(own, 'ECONNREFUSED');
@@ -86,9 +85,9 @@ test('ST-4: a box asks for sites with the command hub, also for a time only', as
   assert.match((await say(office, 'ask', 'dogs', 'x')).out, /^hub +what you offer/);
   const asking = say(office, 'ask', 'sites', 'asked.test', '--for', '2h', '--why', 'To read "the news" & more');
   assert.deepEqual(await decide(hub, 'approve'), { who: 'Office', sites: ['asked.test'], why: 'To read "the news" & more', time: '2 hours' });
-  assert.equal((await asking).out, 'asked.test: open');
+  assert.match((await asking).out, /^asked\.test: open until \w{3}, /);
   assert.equal(reach(), '200');
-  assert.match((await say(office)).out, /\n\nSites:\nOpen: asked\.test$/);
+  assert.match((await say(office)).out, /\n\nSites:\nOpen until \w{3}, [^\n]+: asked\.test$/);
   // It is still open when the container was stopped meanwhile.
   await hub.op('box_restart', { id: office });
   await waitFor('the box to run', async () => (await hub.op('box_get', { id: office })).state === 'running', 60_000);

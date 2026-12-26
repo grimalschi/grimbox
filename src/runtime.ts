@@ -9,7 +9,7 @@ import { deserializeMessage, serializeMessage } from '@modelcontextprotocol/sdk/
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import type { Behind } from './box-file.ts';
-import { Sleeper, Sleepers, unlessStopped, type SleepState } from './containers.ts';
+import { Sleeper, Sleepers, type SleepState } from './containers.ts';
 import { getBox, getConnection, run, type Connection, type ToolDef } from './db.ts';
 import * as docker from './docker.ts';
 import { fetchSite } from './door.ts';
@@ -20,7 +20,7 @@ import { mask, maskAll, secretsOf } from './mask.ts';
 import { oauthProvider } from './oauth-client.ts';
 import { Output } from './output.ts';
 import { lasting, startServer, type Run } from './runs.ts';
-import { refusal, siteName } from './sites.ts';
+import { aboutRefused, mayReach, siteName } from './sites.ts';
 import { slotOf } from './slots.ts';
 import { Terminal } from './terminal.ts';
 
@@ -47,15 +47,16 @@ export const serverAt = ({ url = '' }: Behind): string => url.split('/', 3).join
 // The address of the remote server behind the slot of a connection, and what the hub asks it with. To where the admin has
 // connected it the way is open. When the box names another server later, that is a site to the box like any other, and so
 // is whatever a server leads to, such as the one at which one signs in.
-export async function wayTo(conn: Connection, stopped: AbortSignal): Promise<{ address: URL; fetch: (url: string | URL, init?: RequestInit) => Promise<Response> }> {
+export function wayTo(conn: Connection): { address: URL; fetch: (url: string | URL, init?: RequestInit) => Promise<Response> } {
   const { box_id: boxId, says } = slotOf(conn)!;
   const behind = says!.server!;
   const address = new URL(substitute(behind.url!, valuesFor(behind, conn)));
-  if (!getBox(boxId)!.sites) return { address, fetch };
+  const { name, sites } = getBox(boxId)!;
+  if (!sites) return { address, fetch };
   const isConnected = conn.address === serverAt(behind);
   const site = siteName(address.hostname);
-  const why = isConnected ? undefined : site ? await unlessStopped(refusal({ boxId, gone: stopped }, site), stopped) : `${address.hostname} is not a site, and the box is kept to a list of sites.`;
-  if (why) throw new StartError(why);
+  if (!isConnected && !site) throw new StartError(`${address.hostname} is not a site, and ${name} is kept to a list of sites.`);
+  if (!isConnected && !mayReach(boxId, site!)) throw new StartError(`${site} is not open to ${name}.`);
   return { address, fetch: (url, init) => (isConnected && new URL(url).origin === address.origin ? fetch(url, init) : fetchSite(url, init)) };
 }
 
@@ -141,7 +142,7 @@ class Runner {
     this.id = id;
     this.output = new Output(() => secretsIn(id));
     this.sleeper = new Sleeper<Session>({
-      open: (stopped) => this.open(stopped),
+      open: () => this.open(),
       close: (session) => this.close(session),
       idleSeconds: () => {
         const conn = getConnection(id);
@@ -204,18 +205,21 @@ class Runner {
     return { conn, slot, behind: slot.says.server };
   }
 
-  private async open(stopped: AbortSignal): Promise<Session> {
+  private async open(): Promise<Session> {
+    const began = Date.now();
+    let boxId = 0;
     let started: Run | undefined;
     let transport: ProgramTransport | StreamableHTTPClientTransport | undefined;
     const output = this.output = new Output(() => secretsIn(this.id));
     try {
       const { conn, slot, behind } = this.its();
+      boxId = slot.box_id;
       const missing = missingIn(behind, conn);
       if (missing.length) throw new StartError(`The admin has not entered ${missing.join(', ')}.`);
       const values = valuesFor(behind, conn);
       const client = new Client({ name: 'grimbox', version: '1.0.0' }, { jsonSchemaValidator: UNCHECKED });
       if (behind.url) {
-        const { address, fetch } = await wayTo(conn, stopped);
+        const { address, fetch } = wayTo(conn);
         transport = new StreamableHTTPClientTransport(address, {
           fetch,
           requestInit: { headers: Object.fromEntries(Object.entries(behind.headers).map(([name, value]) => [name, substitute(value, values)])) },
@@ -245,7 +249,7 @@ class Runner {
       return session;
     } catch (e: any) {
       const printed = output.text(15).trim();
-      const reason = `${scrub(this.describeFailure(e), this.id)}${printed ? `\nServer output:\n${printed}` : ''}`.slice(-4000);
+      const reason = [scrub(this.describeFailure(e), this.id), started && aboutRefused(boxId, began), printed && `Server output:\n${printed}`].filter(Boolean).join('\n').slice(-4000);
       run('UPDATE connections SET error = ? WHERE id = ?', reason, this.id);
       await transport?.close().catch(() => {});
       started?.end();

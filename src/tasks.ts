@@ -9,13 +9,10 @@ import { journalEnd, journalStart } from './journal.ts';
 import { mailboxesOf } from './mail.ts';
 import { cutBefore, mask, secretsOf } from './mask.ts';
 import { askOnce, startProgram } from './runs.ts';
-import { readWhen } from './when.ts';
+import { aboutRefused } from './sites.ts';
+import { readWhen, shown } from './when.ts';
 
 type Task = Entry<'tasks'>;
-
-// ---------- the clock of people ----------
-
-const shown = (at: number, zone: string) => new Date(at).toLocaleString('en', { timeZone: zone, weekday: 'short', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
 
 // ---------- when ----------
 
@@ -147,7 +144,7 @@ async function perform(task: Task, emails: Email[], started: number): Promise<vo
   if (says!.run) {
     const { code, printed } = await runTask(boxId, says!.run, emails);
     keepState('tasks', id, { printed });
-    if (code) throw new Error(`Its program ended with ${code}.`);
+    if (code) throw new Error(`Its program ended with ${code}. ${aboutRefused(boxId, started)}`.trim());
     return;
   }
   const text = saying(task, when, emails);

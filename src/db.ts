@@ -98,10 +98,8 @@ export type Box = {
   // Those from which an own container is built.
   files: FileEntry[];
   env: EnvVar[];
-  // The sites that it reaches (ST-1): these, or everything when there is no list; and whether the admin is asked when
-  // it wants another one.
+  // The sites that it reaches (ST-1): these, or everything when there is no list.
   sites: string[] | null;
-  sites_approval: boolean;
   // How long it stays awake when nothing goes on in it.
   idle_s: number;
   error: string | null;
@@ -114,7 +112,7 @@ export type Box = {
   choices: { models?: object[]; commands?: object[] };
 };
 
-export const parseBox = (row: any): Box => ({ ...row, files: JSON.parse(row.files), env: JSON.parse(row.env), sites: row.sites && JSON.parse(row.sites), sites_approval: !!row.sites_approval, choices: JSON.parse(row.choices) });
+export const parseBox = (row: any): Box => ({ ...row, files: JSON.parse(row.files), env: JSON.parse(row.env), sites: row.sites && JSON.parse(row.sites), choices: JSON.parse(row.choices) });
 
 export function getBox(id: number): Box | undefined {
   const row = get('SELECT * FROM boxes WHERE id = ?', id);

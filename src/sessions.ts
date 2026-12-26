@@ -13,6 +13,7 @@ import type { Entry } from './entries.ts';
 import { journalEnd, journalStart, keepWork, wentThrough } from './journal.ts';
 import { LARGE_BODY } from './http.ts';
 import { mask, maskAll, secretsOf } from './mask.ts';
+import { aboutRefused } from './sites.ts';
 import { calledOf, shownBy, type Shown } from './slots.ts';
 import { fit, type Schema } from './values.ts';
 
@@ -81,7 +82,8 @@ async function hire(it: Asking, over: (why: string) => void = () => {}): Promise
   void run.gone.then(() => over('Whoever answered has ended without being asked to.'));
   return { run, talk: new Talk(it.asks, it.who, run, secretsOf(getBox(it.boxId)), over) };
 }
-const keepWorkOf = (journalId: number, { talk }: Worker) => keepWork(journalId, talk.takeWork());
+// What was done and printed on the way is kept for the admin, and which sites were refused to the box meanwhile.
+const keepDone = (journalId: number, boxId: number, since: number, work: string) => keepWork(journalId, [work, aboutRefused(boxId, since)].filter(Boolean).join('\n'));
 
 // It has taken longer than a step may.
 export class Late extends Broken {
@@ -106,6 +108,7 @@ async function inTime<T>(run: Run, work: () => Promise<T>, ...signals: AbortSign
 // may have been done, whatever happens.
 export async function answerOnce(it: Asking, given: object, journalId: number, onStart = () => {}): Promise<Answer> {
   const { boxId, asks, signal } = it;
+  const started = Date.now();
   const worker = asks.run ? undefined : await hire(it);
   const run = worker?.run ?? await engage(it);
   try {
@@ -119,10 +122,10 @@ export async function answerOnce(it: Asking, given: object, journalId: number, o
         // What it has printed is no answer, so it is for the admin too.
         said += `\n${its.printed}`;
         throw e;
-      } finally { keepWork(journalId, mask(said.trim(), secretsOf(getBox(boxId)))); }
+      } finally { keepDone(journalId, boxId, started, mask(said.trim(), secretsOf(getBox(boxId)))); }
     }, signal);
   } finally {
-    if (worker) keepWorkOf(journalId, worker);
+    if (worker) keepDone(journalId, boxId, started, worker.talk.takeWork());
     run.end();
   }
 }
@@ -399,14 +402,14 @@ async function pass(ctx: CallContext, s: Session, tool: Shown, label: string, st
     const told = result({ ...(out !== undefined && { result: out }), ...(error && { error }), ...(steps && offered(s)) }, !!error);
     s.last = { n, asked, outcome: Promise.resolve(told) };
     journalEnd(jid, started, error ? 'tool error' : 'ok', error, args);
-    keepWorkOf(jid, s.worker);
+    keepDone(jid, called.slot.box_id, started, talk.takeWork());
     if (steps) s.await(); else s.end(error ? 'tool error' : 'ok', error);
     return told;
   } catch (e: any) {
     const failed = !begun && ctx.signal.aborted ? cancelled() : !begun && s.closing.signal.aborted ? new CallFailure('cancelled', `Cancelled: the session has ended. ${s.ended ?? ''}`.trim()) : failure(e, begun, label);
     recorded.add(failed);
     journalEnd(jid, started, failed.kind, failed.detail ?? failed.message, args);
-    if (s.worker) keepWorkOf(jid, s.worker);
+    if (s.worker) keepDone(jid, called.slot.box_id, started, s.worker.talk.takeWork());
     if (begun) {
       const told = result({ error: failed.message }, true);
       s.last = { n: s.n, asked, outcome: Promise.resolve(told) };

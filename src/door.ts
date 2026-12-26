@@ -10,7 +10,7 @@ import net from 'node:net';
 import { Readable } from 'node:stream';
 import type { Guest, Way } from './containers.ts';
 import { passedOn, pipe } from './http.ts';
-import { HUB_NAME, isOpen, keptFromBrowser, refusal, siteName, watchList } from './sites.ts';
+import { HUB_NAME, isOpen, mayReach, siteName, watchList } from './sites.ts';
 
 // How long a container may take to say which site it means, and how much it may send for that.
 const HELLO_MS = 10_000;
@@ -73,26 +73,9 @@ function siteInHello(b: Buffer): string | undefined {
   return '';
 }
 
-// Whether that message is from a browser of the Chrome family. These put made-up values among the ciphers
-// they offer, so that no server gets used to a fixed set (RFC 8701). Other programs do not do this.
-function isOfBrowser(b: Buffer): boolean {
-  const from = 44 + b[43];
-  const to = from + 2 + b.readUInt16BE(from);
-  for (let at = from + 2; at < to; at += 2) if ((b[at] & 15) === 10 && b[at] === b[at + 1]) return true;
-  return false;
-}
-
 // Whether the admin has entered this site as an address of the container (CN-4). It need not be on the list
 // then, nor on the internet.
 const isEntered = (guest: Guest, site: string, port: number) => !!guest.ways?.some((way) => way.host === site && way.port === port);
-
-// Nobody is asked about what the browser of a box wants: a page loads from dozens of other sites. The
-// box asks for those that it needs (ST-5).
-function isKeptFromBrowser(guest: Guest, site: string): boolean {
-  if (isOpen(guest.boxId, site)) return false;
-  keptFromBrowser(guest.boxId, site);
-  return true;
-}
 
 // Ends an encrypted connection the way the protocol does, so that the program can say why.
 const ACCESS_DENIED = 49;
@@ -102,7 +85,7 @@ function refuse(client: net.Socket, why: number): void {
 }
 
 // Connects a program with an address, and passes on what either says. `first` was said already.
-function lead(client: net.Socket, to: { host: string; port: number }, first: Buffer, connected = () => {}): void {
+function lead(client: net.Socket, to: { host: string; port: number }, first: Buffer): void {
   const out = net.connect({ ...to, allowHalfOpen: true });
   // What is passed on is not held back, and a side that has gone is noticed.
   client.setNoDelay(true);
@@ -112,7 +95,6 @@ function lead(client: net.Socket, to: { host: string; port: number }, first: Buf
   client.on('close', () => out.destroy());
   out.on('connect', () => {
     out.setTimeout(0);
-    connected();
     out.write(first);
     client.pipe(out).pipe(client);
   });
@@ -122,17 +104,18 @@ function lead(client: net.Socket, to: { host: string; port: number }, first: Buf
 // `leadsTo` is told the site once the connection may go there.
 async function passEncrypted(client: net.Socket, guest: Guest, leadsTo: (site: string) => void): Promise<void> {
   let said = Buffer.alloc(0);
-  let hear!: (chunk: Buffer) => void;
   const giveUp = () => client.destroy();
   client.setTimeout(HELLO_MS, giveUp);
   const named = await new Promise<string>((resolve, reject) => {
-    // It is listened to for as long as it waits: only so is it noticed when the program gives up.
-    hear = (chunk) => {
+    const hear = (chunk: Buffer) => {
       said = Buffer.concat([said, chunk]);
       if (said.length > HELLO_MAX) return giveUp();
       try {
         const site = siteInHello(said);
-        if (site !== undefined) resolve(site);
+        if (site === undefined) return;
+        // What it says from now on waits until it is led on.
+        client.off('data', hear).off('end', giveUp).pause();
+        resolve(site);
       } catch (e) { reject(e); }
     };
     client.on('data', hear).on('end', giveUp).on('close', () => reject(new Error('The program went away.')));
@@ -140,12 +123,11 @@ async function passEncrypted(client: net.Socket, guest: Guest, leadsTo: (site: s
   client.setTimeout(0);
   const site = siteName(named);
   const isOwn = !!site && isEntered(guest, site, 443);
-  if (!site || (!isOwn && ((isOfBrowser(said) && isKeptFromBrowser(guest, site)) || await refusal(guest, site)))) return refuse(client, ACCESS_DENIED);
+  if (!site || !(isOwn || mayReach(guest.boxId, site))) return refuse(client, ACCESS_DENIED);
   if (!isOwn) leadsTo(site);
   const host = isOwn ? site : await addressOf(site).catch(() => undefined);
   if (!host) return refuse(client, UNRECOGNIZED_NAME);
-  if (client.destroyed) return;
-  lead(client, { host, port: 443 }, said, () => client.off('data', hear).off('end', giveUp));
+  if (!client.destroyed) lead(client, { host, port: 443 }, said);
 }
 
 // A request that is not encrypted. The hub passes on each one by itself: on the connection of another
@@ -161,9 +143,7 @@ async function passRequest(req: http.IncomingMessage, res: http.ServerResponse, 
   // A box reaches the hub in the same way as a site (CN-2, AI-2).
   if (site === HUB_NAME) return hub(req, res);
   const isOwn = isEntered(guest, site, 80);
-  const isBrowser = /\bChrome\//.test(req.headers['user-agent'] ?? '');
-  const why = isOwn ? undefined : isBrowser && isKeptFromBrowser(guest, site) ? `${site} is not open yet, and nobody is asked for a browser.` : await refusal(guest, site);
-  if (why) return say(403, why);
+  if (!isOwn && !mayReach(guest.boxId, site)) return say(403, `${site} is not open to this box. The command hub ask sites asks the admin for it.`);
   if (!isOwn) leadsTo(site);
   try {
     // A connection to a site serves one request, so that none is shared between containers.
@@ -217,7 +197,7 @@ export async function openDoor(own: string, guest: Guest, hub: http.RequestListe
   const encrypted = net.createServer({ allowHalfOpen: true }, (client) => { if (letIn(client)) passEncrypted(client, guest, leads(client)).catch(() => client.destroy()); });
   const plain = http.createServer((req, res) => { passRequest(req, res, guest, hub, leads(req.socket)).catch(() => res.destroy()); });
   plain.on('connection', letIn);
-  // Something large may take long to send, and a request may wait for approval.
+  // Something large may take long to send.
   plain.requestTimeout = 0;
   // Whatever is spoken at an address that the admin has entered. At these two ports the site says which it is.
   const entered = (guest.ways ?? []).filter(({ port }) => port !== 443 && port !== 80)

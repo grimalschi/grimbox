@@ -280,9 +280,10 @@ hub.
 - **OF-5 Publishing.** What the file says takes effect with the command `hub publish`, all of it or
   nothing. With a mistake in it the hub says where, and what was published before goes on. Otherwise
   it says of every entry how it was understood and how it stands: it works, waits for the admin, or
-  is due when. An entry that is no longer in the file is off; its connections stay until the admin
-  removes them, so that a mistake costs nothing. When Claude ends its work in a chat with changes
-  that are not published, the hub reminds it.
+  is due when. A server that did not work is tried again, although nothing is new: a site that it
+  needs may be open by now. An entry that is no longer in the file is off; its connections stay
+  until the admin removes them, so that a mistake costs nothing. When Claude ends its work in a chat
+  with changes that are not published, the hub reminds it.
 - **OF-6 It works at once.** What is published works from then on, and nobody has to agree: a slot
   with more tools or fewer restrictions too, and a new version of any program. A new slot lets
   nobody in until the admin connects somebody, and a new webhook nobody until its address is handed
@@ -612,7 +613,8 @@ hub.
 
   ```
   hub                                      what the box offers and how that stands, what it is connected
-                                           to, which sites are open and what waits for the admin
+                                           to, which sites are open and which were refused, and what
+                                           waits for the admin
   hub publish                              makes what box.yaml says take effect (OF-5)
   hub call <connection>.<tool> ['<JSON>']  calls a tool of a connection, as Claude would
   hub ask sites <site>… [--for <time>] --why "<what for>"
@@ -630,11 +632,15 @@ hub.
   asks, for what, and in one line of at most 200 characters what Claude says that it is for. The hub
   waits up to 20 seconds with its answer: whoever is at the screen decides within that time, and
   Claude goes on. Otherwise Claude can tell people what it waits for and end its work. What it has
-  asked goes on also while the box sleeps. When it is decided, the hub says so in the chat in which
-  it was asked (CH-14). A program that asks where there is no chat is told to ask again.
+  asked waits until it is decided, also while the box sleeps. Then the hub says so in the chat in
+  which it was asked (CH-14). Whoever asks where there is no chat is told to ask again.
 - **HB-5 Who may what.** The hub recognises the container from which the command is called. In a
-  copy of the box it says how things stand and calls tools, but does not publish or ask. In the
+  copy of the box it says how things stand, calls tools and asks, but does not publish. In the
   container of a server with values it does nothing.
+- **HB-6 Claude knows what it is allowed.** What Claude is told at the start of every conversation
+  has it in one place: which sites are open and what a refusal looks like, how calls wait for
+  approval and beyond a limit, how it asks and how it hears what was decided, that programs which
+  run without it are not asked about, and what only the admin can add.
 
 ## 14. Browser
 
@@ -729,8 +735,8 @@ hub.
 ## 17. Sites
 
 - **ST-1 A list for each box.** A box is kept to a list of sites from the start. The list is empty,
-  and it asks for approval, so a box reaches nothing that nobody has allowed. The admin can fill the
-  list or take it away in the settings of the box. An entry is a site, such as `example.com`, or
+  so a box reaches nothing that nobody has allowed. The admin can fill the list or take it away in
+  the settings of the box. An entry is a site, such as `example.com`, or
   `*.example.com` for every name below it, or `*` for every site. The list holds for all containers
   of the box but the browser of the admin (BR-2).
 - **ST-2 How it is kept.** A container is on a Docker network of its own without a way out, which is
@@ -748,23 +754,20 @@ hub.
   3. A change of the list holds at once. Connections to a site that is taken off it are ended. When
      a list is given or taken away, the container is started anew.
   4. A container has at most 1000 connections at a time.
-- **ST-3 The first attempt asks.** When a program wants to reach a site that is not on the list, a
-  request for approval is made (AP-6). The admin can choose to have such sites refused instead. A
-  program is told what became of it: an encrypted connection ends with the alert “access denied”,
-  and a request over HTTP receives status 403 with the reason.
-- **ST-4 Asking by name.** Claude is told which sites are open and how to ask for others: by their
-  names, for all that it needs at once, with `hub ask sites`, which makes one request. With `--for
-  2h` it asks for a time, after which the site is closed again. What was asked for by its name and
-  allowed is open to the next container of the box too, if the box sleeps meanwhile.
-- **ST-5 Browsers do not ask.** Nobody is asked about what a browser wants. A page loads from dozens
-  of other sites, most of them for advertising. So the hub refuses a browser in the container at
-  once each site that is not open. `hub` says which these were, and Claude asks for those that the
-  page needs. The hub recognises a browser of the Chrome family by the way in which it begins a
-  connection.
-- **ST-6 Quiet programs.** Claude Code is told to wait for a page as long as it can be made to,
-  which is two minutes, and not to look for updates or plugins and not to report on itself, so that
-  nobody is asked for sites that the box does not need.
-- **ST-7 What the list is not about.** Claude searches the web for the box, and the slots to which
+- **ST-3 Others are refused at once.** Whatever wants to reach a site that is not open is refused,
+  and nobody is asked by that: an encrypted connection ends with the alert “access denied”, and a
+  request over HTTP receives status 403 with the reason. For an hour `hub` says which sites were
+  refused, those that the browser wanted for a page too. When a task, a call or a webhook fails, the
+  journal names the sites that were refused to the box meanwhile, and so does a connection whose
+  server does not start.
+- **ST-4 Claude asks.** Claude asks for sites by their names, for all that it needs at once, with
+  `hub ask sites`, which makes one request (AP-6). With `--for 2h` it asks for a time, after which
+  the site is closed again. Claude is told for how long each of them is open. What was allowed is
+  open to all containers of the box, and to its next one if the box sleeps meanwhile.
+- **ST-5 Quiet programs.** Claude Code and the command that drives the browser are told not to look
+  for updates or plugins and not to report on themselves, so that what was refused says what the box
+  needs. npm is told not to wait a minute before it tries again.
+- **ST-6 What the list is not about.** Claude searches the web for the box, and the slots to which
   it is connected reach what their own servers reach.
 
 ## 18. Approvals
@@ -779,30 +782,28 @@ There is one mechanism.
 - **AP-2 The call waits.** The call does not return until somebody has decided. If it is approved,
   the call is passed on and its result is returned. If it is rejected, the caller receives an error
   that says so.
-- **AP-3 For how long.** The waiting time is a setting of the hub, 15 minutes until the admin
-  changes it. When it is over, the call fails. When the hub stops, what waits is cancelled.
+- **AP-3 For how long.** The waiting time of a call is a setting of the hub, 15 minutes until the
+  admin changes it. When it is over, the call fails. What a box has asked for with `hub ask` holds
+  nothing up, so it waits until it is decided (HB-4). When the hub stops, what waits is cancelled.
 - **AP-4 Nobody waits any more.** When the caller gives up, by cancelling the call or by closing the
   connection, the request is cancelled and the call is not made. That reaches only this one call,
   although several chats of a box number their calls alike.
 - **AP-5 Still in progress.** While a call waits, the hub sends a progress notification every 15
   seconds, if the caller asked for progress. This keeps waiting those that count the time since the
   last sign of life.
-- **AP-6 Sites.** A request for sites (ST-3, ST-4) names them, what Claude says that it needs them
-  for, and for how long, if it was asked in this way. Some things are different:
-  1. A decision holds for a site and not for one connection to it: until the container is stopped,
-     or for the time that was asked for. What was rejected is refused at once from then on, unless
-     it is asked for by its name again.
+- **AP-6 Sites.** A request for sites (ST-4) names them, what Claude says that it needs them for,
+  and for how long, if it was asked in this way. Some things are different:
+  1. What is allowed is open until the container is stopped, or for the time that was asked for.
+     What was rejected can be asked for again.
   2. There is one more choice: to approve sites for good, which puts them on the list as well. The
      buttons are “Allow”, “Allow always” and “Reject”.
-  3. All sites that one box waits for stand together in the corner and are decided together. Each of
-     several can be taken out first: it is rejected while the others are allowed.
+  3. The sites of one request are decided together. Each of several can be taken out first: it is
+     rejected while the others are allowed.
   4. When the sites of a request come on the list in another way, the request is approved. When a
      site is taken off the list, no earlier approval keeps it open.
-  5. A connection waits for the decision. Many programs give up after some seconds, so the request
-     does not end with them: the next attempt finds it decided, or waits for the same decision. When
-     nobody has decided in time, the next attempt asks again. When the container is stopped, its
-     requests are cancelled, but for those that were asked in a chat.
-  6. At most 50 sites are asked for at the same time for one box. Others are refused.
+  5. When the container is stopped, its requests are cancelled, but for those that were asked in a
+     chat.
+  6. At most 50 sites are asked for at the same time for one box.
 - **AP-7 Where it is decided.** What waits comes up in the corner of whatever page of the hub is
   open, the one that has waited longest first. It does not take the keyboard from whoever is typing.
   What is put off stays in the section Approvals. How a request ended is in the journal. The hub
@@ -1104,13 +1105,14 @@ remote servers.
   is being built the box says so; one that cannot start shows the reason until it is corrected.
   After the idle time its container is gone. Removing a box whose image is being built ends the
   build.
-- **A-17 Sites.** A box with an empty list reaches nothing. It asks for several sites by their
-  names, which make one request, with its reason in one line whatever it wrote; it is told in its
-  chat which of them were allowed, for which it is woken. A site that was allowed for a time is
-  closed after it. Neither a connection that names another site than it asked for, nor a second
-  request on it, nor a site whose name leads back inside gets past the list. A site that is allowed
-  always stands on the list; one that is taken off it loses its open connections. What begins a
-  connection as Chrome does is refused at once without a request.
+- **A-17 Sites.** A box with an empty list reaches nothing, and an attempt asks nobody. It asks for
+  several sites by their names, which make one request, with its reason in one line whatever it
+  wrote; it is told in its chat which of them were allowed, for which it is woken. A copy of the box
+  asks too. A site that was allowed for a time is closed after it. Neither a connection that names
+  another site than it asked for, nor a second request on it, nor a site whose name leads back
+  inside gets past the list. A site that is allowed always stands on the list; one that is taken off
+  it loses its open connections. A task, a call and a webhook that fail because a site is closed
+  name it in the journal, and a server that did not start for that works once the site is open.
 - **A-18 Browser.** A box is signed in to a site in its browser, where it is still signed in after a
   sleep. In a real browser the admin opens the browser of the box, types and pastes a password, and
   the site sees a browser that no program drives; after a save the box is signed in, after a reset

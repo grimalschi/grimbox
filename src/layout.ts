@@ -395,4 +395,7 @@ CREATE INDEX allowances_connection ON allowances (connection_id);
 ALTER TABLE journal ADD COLUMN went INTEGER;
 DROP INDEX journal_use;
 CREATE INDEX journal_use ON journal (connection_id, tool, went, called_id) WHERE went IS NOT NULL;
+`, `
+-- What is not on the list of a box is always refused, and Claude always may ask for it (ST-3, ST-4).
+ALTER TABLE boxes DROP COLUMN sites_approval;
 `];

@@ -238,12 +238,14 @@ A new box reaches no site that you have not allowed: it is kept to a list, and t
 `example.com` is one site, `*.example.com` is every name below it, and `*` is every site, which still
 leaves out the machine of the hub and its network. Without a list a box reaches all of that too.
 
-When it wants to reach another site, you are asked. *Allow* holds until the container is stopped, *Allow
-always* puts the site on the list. Claude asks before it goes anywhere, for all the sites that it needs at
-once, and says in a few words what it needs them for. That proves nothing: Claude may have been deceived.
-You can take single sites out. The box may sleep while it waits: once you have decided, the hub tells
-Claude in the chat, and it goes on. What a page wants besides in the browser of a box, for advertising
-mostly, is refused without asking you.
+Every other site is refused at once. Claude asks you for those that it needs, all at once, and says in a few
+words what for. That proves nothing: Claude may have been deceived. You can take single sites out. *Allow*
+holds until the container is stopped, *Allow always* puts the sites on the list. You need not hurry: once you
+have decided, the hub tells Claude in the chat, wakes it if need be, and it goes on.
+
+A program that works without Claude, such as one for a task in the night, asks nobody. When it fails because a
+site is closed, the journal names the site. Then put it on the list in the settings of the box, or have Claude
+ask for it.
 
 - There is nothing to set up on the machine: the hub makes a network for each container and removes it
   again. If the hub was killed and Docker then does not find such a network, start it with

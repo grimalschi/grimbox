@@ -67,34 +67,27 @@ function Variables({ box, env, onChange }: { box: number; env: Box['env']; onCha
   );
 }
 
-// Which sites the box reaches, and whether the admin is asked when it wants another one. `stored` is the list as the
-// hub has it.
-function Sites({ rules, stored, onChange }: { rules: Pick<Box, 'sites' | 'sites_approval'>; stored: string[] | null; onChange: (patch: Partial<Box>) => void }) {
+// Which sites the box reaches. `stored` is the list as the hub has it.
+function Sites({ sites, stored, onChange }: { sites: string[] | null; stored: string[] | null; onChange: (patch: Partial<Box>) => void }) {
   // A site that is allowed always while the form is open comes into it, so that saving does not take it off again.
   const before = useRef(stored);
   useEffect(() => {
-    const written = rules.sites?.map((site) => site.toLowerCase().replace(/^https?:\/\/|\/$/g, ''));
+    const written = sites?.map((site) => site.toLowerCase().replace(/^https?:\/\/|\/$/g, ''));
     const added = (stored ?? []).filter((site) => !before.current?.includes(site) && !written?.includes(site));
     before.current = stored;
-    if (rules.sites && added.length) onChange({ sites: [...rules.sites, ...added] });
+    if (sites && added.length) onChange({ sites: [...sites, ...added] });
   }, [stored]);
   return (
-    <Section title="Sites" description="Without a list the box reaches everything: the internet, this machine and its network. With one it reaches the sites on the list and nothing else.">
+    <Section title="Sites" description="Without a list the box reaches everything: the internet, this machine and its network. With one it reaches the sites on the list and nothing else, and Claude asks you for those that it needs.">
       <div className="flex max-w-[720px] flex-col gap-4">
         <label className="flex w-fit items-center gap-2.5 text-[13px]">
-          <Checkbox name="sites-listed" checked={rules.sites !== null} onCheckedChange={(on) => onChange({ sites: on ? [] : null })} />
+          <Checkbox name="sites-listed" checked={sites !== null} onCheckedChange={(on) => onChange({ sites: on ? [] : null })} />
           Only the sites on a list
         </label>
-        {rules.sites && (
-          <>
-            <Field label="Sites" hint={<>One in each line: <code>example.com</code>, <code>*.example.com</code> for every name below it, or <code>*</code> for every site. They are reached over HTTP and HTTPS; SSH, databases and mail are not.</>}>
-              <ListInput name="sites" placeholder="example.com" value={rules.sites} onChange={(sites) => onChange({ sites })} />
-            </Field>
-            <label className="flex w-fit items-center gap-2.5 text-[13px]">
-              <Checkbox name="sites-approval" checked={rules.sites_approval} onCheckedChange={(on) => onChange({ sites_approval: !!on })} />
-              Ask for approval when it wants to reach another site
-            </label>
-          </>
+        {sites && (
+          <Field label="Sites" hint={<>One in each line: <code>example.com</code>, <code>*.example.com</code> for every name below it, or <code>*</code> for every site. They are reached over HTTP and HTTPS; SSH, databases and mail are not.</>}>
+            <ListInput name="sites" placeholder="example.com" value={sites} onChange={(sites) => onChange({ sites })} />
+          </Field>
         )}
       </div>
     </Section>
@@ -160,8 +153,8 @@ export function BoxSettingsPage() {
   const save = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
-    const { name, container, files, env, idle_s, sites, sites_approval } = form;
-    await run('box_update', { id, name, container, ...(container === 'own' && { files }), env, idle_s, sites, sites_approval }, 'Box saved');
+    const { name, container, files, env, idle_s, sites } = form;
+    await run('box_update', { id, name, container, ...(container === 'own' && { files }), env, idle_s, sites }, 'Box saved');
     setBusy(false);
   };
   const remove = async () => {
@@ -191,7 +184,7 @@ export function BoxSettingsPage() {
           </Field>
         </Section>
 
-        <Sites rules={form} stored={data.sites} onChange={set} />
+        <Sites sites={form.sites} stored={data.sites} onChange={set} />
 
         <Section title="Environment variables" description="What the box needs to know. Everything in it can read them, Claude too: a password that it is not to see belongs into a connection.">
           <Variables box={id} env={form.env} onChange={(env) => set({ env })} />

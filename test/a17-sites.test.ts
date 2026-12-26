@@ -1,4 +1,4 @@
-// A-17 Sites: containers that are kept to a list of sites, and approval for others. The hub runs in a
+// A-17 Sites: containers that are kept to a list of sites, and asking for others. The hub runs in a
 // container itself. The internet is a Docker network with one stand-in for all its sites.
 import { test, after, before } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,9 +17,10 @@ const SITES = ['allowed.test', 'other.test', 'typed.test', 'late.test', 'a.wild.
 const model = await startModel(dockerHostAddress(), await port());
 let internet: ReturnType<typeof madeUpInternet>;
 let hub: Awaited<ReturnType<typeof startHub>>;
-// A box whose programs visit sites.
+// A box whose programs visit sites, and how it asks for some.
 let visitor: number;
 let box: string;
+let ask: Awaited<ReturnType<typeof askingBox>>['ask'];
 
 before(async () => {
   buildInterface();
@@ -30,7 +31,7 @@ before(async () => {
   hub = await startHub('a17', { network: internet.network, env: { NODE_EXTRA_CA_CERTS: internet.certificate } });
   docker('network', 'connect', home, `${hub.prefix}hub`);
   await hub.signIn();
-  ({ id: visitor, container: box } = await askingBox('Visitor', ['allowed.test', '*.wild.test', ' https://Typed.test/ ', 'inside.test'], { sites_approval: false }));
+  ({ id: visitor, container: box, ask } = await askingBox('Visitor', ['allowed.test', '*.wild.test', ' https://Typed.test/ ', 'inside.test']));
 });
 after(async () => {
   model.close();
@@ -47,6 +48,7 @@ const inside = async (container: string, script: string, ...args: string[]): Pro
 const visit = (url: string, container = box) => inside(container, VISIT, url);
 const reached = (name: string, encrypted = true) => new RegExp(`^200 \\{"encrypted":${encrypted}(?:,"name":"${name}")?,"host":"${name}"`);
 const DENIED = /^failed .*ACCESS_DENIED/;
+const UNTIL_STOPPED = 'open until your container is stopped';
 const change = (what: object) => hub.op('box_update', { id: visitor, ...what });
 
 // A small box with this list, how it visits a site, and how it asks for some with the command that boxes have.
@@ -76,8 +78,10 @@ test('A-17: a box reaches the sites on its list and nothing else', async () => {
   for (const name of ['allowed.test', 'typed.test', 'a.wild.test']) assert.match(await visit(`https://${name}/a?b=c`), reached(name));
   assert.match(await visit('http://allowed.test/plain'), reached('allowed.test', false));
   for (const name of ['other.test', 'wild.test', 'no-such-site.test']) assert.match(await visit(`https://${name}/`), DENIED);
-  assert.equal(await visit('http://other.test/'), '403 other.test is not on the list of sites that this box reaches.');
-  assert.deepEqual(await waiting(), [], 'nobody is asked');
+  assert.equal(await visit('http://other.test/'), '403 other.test is not open to this box. The command hub ask sites asks the admin for it.');
+  // Nobody is asked by that. The box can see what was refused, the last one first.
+  assert.deepEqual(await waiting(), []);
+  assert.match((await inBox(hub, visitor, ['hub'])).out, /Sites:\nOpen for good: allowed\.test, \*\.wild\.test, typed\.test, inside\.test\nRefused within the last hour, the last ones first: other\.test, no-such-site\.test, wild\.test$/m);
 
   // Not past the hub either: neither to an address, nor to the machine and what is on its networks.
   const machine = http.createServer((_, res) => res.end('the machine')).listen(0, '0.0.0.0');
@@ -109,7 +113,7 @@ test('A-17: no trick leads to another site', async () => {
     s.on('data', (d) => said.push(d)).on('error', () => {}).on('close', () => console.log(Buffer.concat(said).toString())); setTimeout(() => s.destroy(), 1500);`);
   // The second request on a connection names another site than the first, and one names it in place of its path.
   const both = await connection(80, `s.write('GET /1 HTTP/1.1\\r\\nHost: allowed.test\\r\\n\\r\\n'); setTimeout(() => s.write('GET /2 HTTP/1.1\\r\\nHost: other.test\\r\\n\\r\\n'), 400);`);
-  assert.match(both, /^HTTP\/1.1 200[\s\S]*"url":"\/1"[\s\S]*HTTP\/1.1 403[\s\S]*other\.test is not on the list/);
+  assert.match(both, /^HTTP\/1.1 200[\s\S]*"url":"\/1"[\s\S]*HTTP\/1.1 403[\s\S]*other\.test is not open to this box/);
   say(400, await connection(80, `s.write('GET http://other.test/ HTTP/1.1\\r\\nHost: allowed.test\\r\\nConnection: close\\r\\n\\r\\n');`));
   // An encrypted connection that asked for one site and means another, one that does not say, and one that is none.
   const tls = (options: string) => inside(box, `require('tls').connect({ host: 'allowed.test', port: 443, ${options} }, () => { console.log('open'); process.exit(); }).on('error', (e) => console.log(e.code))`);
@@ -133,31 +137,14 @@ test('A-17: no trick leads to another site', async () => {
   }
 });
 
-test('A-17: another site waits for approval and stays open until the container is stopped', async () => {
+test('A-17: a site that is allowed stays open until the container is stopped', async () => {
   const container = docker('inspect', '-f', '{{.Id}}', `${hub.prefix}${box}`);
-  await change({ sites_approval: true });
-  const visits = Promise.all([visit('https://asked.test/'), visit('http://asked.test/')]);
-  const asked = await request('asked.test');
-  assert.deepEqual(asked.request, { who: 'Visitor', sites: ['asked.test'] });
-  // Two that want the same make one request.
-  await sleep(700);
-  assert.equal((await waiting()).length, 1);
-  assert.deepEqual(await decide('asked.test', 'approve'), { status: 'approved' });
-  assert.match((await visits)[0], reached('asked.test'));
-  assert.match((await visits)[1], reached('asked.test', false));
+  const asking = ask('asked.test no.test');
+  await hub.op('approval_decide', { id: (await request('asked.test')).id, decision: 'approve', sites: ['asked.test'] });
+  assert.equal(await asking, `asked.test: ${UNTIL_STOPPED}\nno.test: not allowed`);
   assert.match(await visit('https://asked.test/'), reached('asked.test'));
-
-  // What was rejected is refused at once from then on.
-  const no = visit('https://no.test/');
-  await decide('no.test', 'reject');
-  assert.match(await no, DENIED);
-  assert.equal(await visit('http://no.test/'), '403 no.test was asked for and not approved.');
-  assert.deepEqual([await waiting(), await ended('no.test'), await ended('asked.test')], [[], ['rejected'], ['approved']]);
-
-  // A program that gives up leaves the request waiting, and finds it decided when it comes again.
-  assert.match(await inside(box, `fetch('https://twice.test/', { signal: AbortSignal.timeout(500) }).catch((e) => console.log(e.name))`), /TimeoutError/);
-  await decide('twice.test', 'approve');
-  assert.match(await visit('https://twice.test/'), reached('twice.test'));
+  assert.match(await visit('http://asked.test/'), reached('asked.test', false));
+  assert.match(await visit('https://no.test/'), DENIED);
 
   // A site that comes on the list is reached at once, by the same container.
   await change({ sites: ['allowed.test', 'late.test'] });
@@ -169,9 +156,9 @@ test('A-17: another site waits for approval and stays open until the container i
   await change({ sites: ['allowed.test'] });
   assert.equal(await long, 'open\nclosed');
 
-  // What was approved held for this container only, and what it still asked for ends with it. While the
+  // What was allowed held for this container only, and what it still asked for ends with it. While the
   // hub leaves one network and joins another, it goes on answering everybody else.
-  void visit('https://left.test/').catch(() => {});
+  void ask('left.test').catch(() => {});
   await request('left.test');
   let restarting = true;
   const answers = (async () => { const all = new Set<number>(); while (restarting) all.add((await fetch(`${hub.url}/api/session`)).status); return [...all]; })();
@@ -180,77 +167,78 @@ test('A-17: another site waits for approval and stays open until the container i
   restarting = false;
   assert.deepEqual(await answers, [200]);
   assert.deepEqual([await waiting(), await ended('left.test')], [[], ['cancelled']]);
-  const again = visit('https://asked.test/');
-  await decide('asked.test', 'approve');
-  assert.match(await again, reached('asked.test'));
+  assert.match(await visit('https://asked.test/'), DENIED);
 });
 
 test('A-17: a site is allowed always: it comes on the list and stays open', async () => {
   await change({ sites: ['allowed.test'] });
-  const always = visit('https://always.test/');
+  const always = ask('always.test');
   await decide('always.test', 'always');
-  assert.match(await always, reached('always.test'));
+  assert.equal(await always, 'always.test: open for good');
+  assert.match(await visit('https://always.test/'), reached('always.test'));
   assert.deepEqual((await hub.op('box_get', { id: visitor })).sites, ['allowed.test', 'always.test']);
   assert.deepEqual(await ended('always.test'), ['approved']);
 
-  // Another container finds it open. Taken off the list, it is closed at once, and asked for again.
+  // Another container finds it open. Taken off the list, it is closed at once.
   await hub.op('box_restart', { id: visitor });
   await isUp(hub, visitor);
   assert.match(await visit('https://always.test/'), reached('always.test'));
   await change({ sites: ['allowed.test'] });
-  const again = visit('https://always.test/');
-  await decide('always.test', 'reject');
-  assert.match(await again, DENIED);
+  assert.match(await visit('https://always.test/'), DENIED);
 
-  // One that comes on the list by hand needs no decision any more, and the program that waits goes on.
-  const byHand = visit('https://a.hand.test/');
+  // One that comes on the list by hand needs no decision any more, and whoever has asked goes on.
+  const byHand = ask('a.hand.test');
   await request('a.hand.test');
   await change({ sites: ['allowed.test', '*.hand.test'] });
-  assert.match(await byHand, reached('a.hand.test'));
+  assert.equal(await byHand, 'a.hand.test: open for good');
   assert.deepEqual(await waiting(), []);
   // What was allowed for now, and then stood on the list, is closed when it is taken off.
-  const kept = visit('https://kept.test/');
+  const kept = ask('kept.test');
   await decide('kept.test', 'approve');
-  assert.match(await kept, reached('kept.test'));
+  assert.equal(await kept, `kept.test: ${UNTIL_STOPPED}`);
   await change({ sites: ['kept.test'] });
   await change({ sites: ['allowed.test'] });
-  const closed = visit('https://kept.test/');
-  await decide('kept.test', 'reject');
-  assert.match(await closed, DENIED);
+  assert.match(await visit('https://kept.test/'), DENIED);
 });
 
-test('A-17: a request that nobody decides ends, and there are never too many of them', async () => {
-  await change({ sites: ['allowed.test'] });
-  await hub.op('settings_update', { approval_wait_s: 2 });
-  assert.match(await visit('https://nobody.test/'), DENIED);
-  assert.equal(await visit('http://nobody.test/'), '403 nobody.test was asked for, and nobody approved it in time.');
-  assert.deepEqual(await ended('nobody.test'), ['timed out', 'timed out'], 'the second attempt asked again');
+test('A-17: a request waits until it is decided, and there are never too many of them', async () => {
+  // Calls do not wait any longer than this. A request for sites holds nothing up.
+  await hub.op('settings_update', { approval_wait_s: 1 });
+  const patient = ask('nobody.test');
+  await request('nobody.test');
+  await sleep(2500);
+  await decide('nobody.test', 'approve');
+  assert.equal(await patient, `nobody.test: ${UNTIL_STOPPED}`);
   await hub.op('settings_update', { approval_wait_s: 900 });
 
-  const many = inside(box, `Promise.all(Array.from({ length: 55 }, (_, i) => fetch('http://many' + i + '.test/', { signal: AbortSignal.timeout(6000) }).then((r) => r.text(), () => ''))).then((all) => console.log(all.filter((t) => t.includes('too many')).length))`);
-  await waitFor('the requests', async () => (await waiting()).length === 50);
-  assert.equal(await many, '5');
+  const many = ask(Array.from({ length: 55 }, (_, i) => `many${i}.test`).join(' '));
+  assert.equal((await request('many0.test')).request.sites.length, 50);
   await hub.op('box_restart', { id: visitor });
   await isUp(hub, visitor);
   assert.deepEqual(await waiting(), []);
+  await many.catch(() => {});
+  void ask(Array.from({ length: 50 }, (_, i) => `many${i}.test`).join(' ')).catch(() => {});
+  await request('many0.test');
+  assert.equal(await ask('other.test'), 'other.test: not asked for, because too many others wait');
+  await decide('many0.test', 'reject');
 });
 
 test('A-17: a box is told what it is kept to, and has Claude all the same', async () => {
   const { id, container } = await askingBox('Careful', ['allowed.test']);
   const told = async () => (await inBox(hub, id, ['cat', '/etc/claude-code/CLAUDE.md'])).out;
-  assert.match(await told(), /only these sites, over HTTP and HTTPS: `allowed\.test`\. Nothing else[^]*`hub ask sites <site> <site> --why "<what for>"`/);
+  assert.match(await told(), /\*\*Sites\.\*\* Open to you, over HTTP and HTTPS: `allowed\.test`\. Every other site is refused at once[^]*`hub ask sites <site> <site> --why "<what for>"`[^]*\*\*What runs without you\*\*/);
   // Claude is reached through the hub.
   const chat = await openChat(hub, id);
   assert.equal((await chat.say('Is Claude here?')).at(-1)!.text, 'You said: Is Claude here?');
   chat.close();
   // A change of the list does not interrupt it. Without a list it is where the others are.
-  await hub.op('box_update', { id, sites: ['late.test'], sites_approval: false });
+  await hub.op('box_update', { id, sites: ['late.test'] });
   assert.match(await visit('https://late.test/', container), reached('late.test'));
   assert.match(await visit('https://allowed.test/', container), DENIED);
   await hub.op('box_update', { id, sites: null });
   await isUp(hub, id);
   assert.equal(docker('inspect', '-f', '{{json .NetworkSettings.Networks}}', `${hub.prefix}${container}`).match(/^\{"([^"]+)"/)![1], 'bridge');
-  assert.doesNotMatch(await told(), /Which sites you reach/);
+  assert.match(await told(), /\*\*Sites\.\*\* You reach every site\.\n- \*\*Tools/);
   await hub.op('box_remove', { id });
 });
 
@@ -261,7 +249,7 @@ test('A-17: a box asks for several sites at once, with its reason, and hears how
   assert.deepEqual((await request('twice.test')).request, { who: 'Asking', sites: ['twice.test'], why: 'A short look', time: '1 minute' });
   await decide('twice.test', 'approve');
   const openUntil = Date.now() + 60_000;
-  assert.equal(await short, 'twice.test: open');
+  assert.match(await short, /^twice\.test: open until \w{3}, \w{3} \d+, \d{4}, \d\d:\d\d UTC$/);
   assert.match(await visit('https://twice.test/', container), reached('twice.test'));
 
   // Somebody decides at once, about each of them differently.
@@ -271,7 +259,7 @@ test('A-17: a box asks for several sites at once, with its reason, and hears how
   const why = `To compare <b>prices</b> ,${' and'.repeat(100)}`.slice(0, 199) + '…';
   assert.deepEqual(both.request, { who: 'Asking', sites: ['asked.test', 'other.test'], why });
   await hub.op('approval_decide', { id: both.id, decision: 'approve', sites: ['other.test'] });
-  assert.equal(await quick, 'not/a/site: this is not the name of a site\nasked.test: not allowed\nother.test: open\nallowed.test: open');
+  assert.equal(await quick, `not/a/site: this is not the name of a site\nasked.test: not allowed\nother.test: ${UNTIL_STOPPED}\nallowed.test: open for good`);
   assert.match(await visit('https://other.test/', container), reached('other.test'));
   assert.match(await visit('https://asked.test/', container), DENIED);
   const [{ id: entry, caller, called, approval, arguments: args }] = await requests('other.test');
@@ -286,14 +274,17 @@ test('A-17: a box asks for several sites at once, with its reason, and hears how
   const never = ask('asked.test');
   await decide('asked.test', 'reject');
   assert.equal(await never, 'asked.test: not allowed');
-  assert.equal(await standing(), 'Open: allowed.test, twice.test, other.test\nNot allowed: asked.test');
+  const now = await standing();
+  assert.match(now, /^Open until [^\n]+: twice\.test$/m);
+  const others = 'Open for good: allowed.test\nOpen until your container is stopped: other.test\nNot allowed: asked.test';
+  assert.equal(now.replace(/^Open until \w{3},.*\n/m, ''), others);
   await sleep(openUntil - Date.now() + 500);
-  assert.equal(await standing(), 'Open: allowed.test, other.test\nNot allowed: asked.test');
+  assert.equal(await standing(), others);
   await hub.op('box_remove', { id });
 });
 
 test('A-17: a box goes on when it is told in its chat what was decided, for which it is woken', async () => {
-  const { id, container, state, standing } = await askingBox('Waiting', ['allowed.test'], { idle_s: 3 });
+  const { id, container, state, standing, ask } = await askingBox('Waiting', ['allowed.test'], { idle_s: 3 });
   const chat = await openChat(hub, id);
   const asking = chat.say('run: hub ask sites late.test asked.test --why Prices');
   const { id: second, request: its } = await request('late.test');
@@ -306,66 +297,106 @@ test('A-17: a box goes on when it is told in its chat what was decided, for whic
   await hub.op('approval_decide', { id: second, decision: 'approve', sites: ['late.test'] });
   await waitFor('the box to be told', async () => (await chat.items()).at(-1)?.text?.startsWith('You said: '), 60_000);
   const told = (await chat.items()).at(-1)!.text!;
-  assert.match(told, /<grimbox>\s*The admin has allowed late\.test, but not asked\.test\.\s*<\/grimbox>/);
+  assert.match(told, /<grimbox>\s*The admin has allowed late\.test until your container is stopped, but not asked\.test\.\s*<\/grimbox>/);
   assert.match(await visit('https://late.test/', container), reached('late.test'));
   assert.match(await visit('https://asked.test/', container), DENIED);
-  assert.match(await standing(), /^Open: allowed\.test, late\.test\n/);
+  assert.match(await standing(), /^Open for good: allowed\.test\nOpen until your container is stopped: late\.test\n/);
   chat.close();
 
   // What was allowed ends with the container. What still waits ends with the box.
   await waitFor('the box to sleep again', async () => (await state()) === 'asleep', 30_000);
   await hub.op('box_restart', { id });
   await isUp(hub, id);
-  void visit('https://late.test/', container).catch(() => {});
+  assert.match(await visit('https://late.test/', container), DENIED);
+  void ask('late.test').catch(() => {});
   await request('late.test');
   await hub.op('box_remove', { id });
   assert.deepEqual([await waiting(), (await ended('late.test'))[0]], [[], 'cancelled']);
 });
 
 test('A-17: what runs for a box is kept to its list, wherever it works', async () => {
-  const { id, container } = await askingBox('Working', ['allowed.test']);
+  const { id, container, ask } = await askingBox('Working', ['allowed.test']);
   const program = `process.stdin.once('data', async (line) => {
       const { site } = JSON.parse(line);
       const said = await fetch('https://' + site + '/').then((r) => r.text(), (e) => 'failed ' + (e.cause?.code ?? e.message));
       const past = await fetch('http://${dockerHostAddress()}:${hub.port}/').then(() => 'reached', (e) => e.cause?.code);
       console.log(said + ' | ' + past);
     });`;
-  // The server of a connection with a password is one more container.
+  // The server of a connection with a password is one more container. This one needs a site to start when it is told so.
   const server = `import readline from 'node:readline';
+    if (process.argv[2]) await fetch(process.argv[2]).catch((e) => { console.error('It cannot be loaded.'); process.exit(1); });
     const visits = { name: 'visit', inputSchema: { type: 'object', properties: { site: { type: 'string' } } } };
     for await (const line of readline.createInterface({ input: process.stdin })) {
       const { id, method, params } = JSON.parse(line);
       const say = (result) => console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
       if (method === 'initialize') say({ protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'x', version: '1' } });
       if (method === 'tools/list') say({ tools: [visits] });
-      if (method === 'tools/call') say({ content: [{ type: 'text', text: await fetch('https://' + params.arguments.site + '/').then((r) => r.text(), (e) => 'failed ' + (e.cause?.code ?? e.message)) + ' | ENETUNREACH' }] });
+      if (method === 'tools/call') {
+        const [text, isError] = await fetch('https://' + params.arguments.site + '/').then(async (r) => [await r.text()], (e) => ['failed ' + (e.cause?.code ?? e.message), true]);
+        say({ content: [{ type: 'text', text: text + ' | ENETUNREACH' }], isError });
+      }
     }`;
-  await put(hub, id, { 'programs/visit.cjs': program, 'programs/server.mjs': server });
+  await put(hub, id, { 'programs/visit.cjs': program, 'programs/server.mjs': server, 'programs/late.mjs': `await fetch('https://late.test/');` });
   const visits = { title: 'Visits a site', run: 'node programs/visit.cjs', input: { site: { type: 'string', maxLength: 50 } } };
-  await publish(hub, id, { slots: { own: visits, copy: { ...visits, ephemeral: true }, server: { title: 'A server', mcp: 'node programs/server.mjs', needs: { PASSWORD: 'secret' }, tools: { visit: null } } } });
+  const behind = (mcp: string) => ({ title: 'A server', mcp, needs: { PASSWORD: 'secret' }, tools: { visit: null } });
+  const offered = await publish(hub, id, {
+    slots: {
+      own: visits, copy: { ...visits, ephemeral: true }, server: behind('node programs/server.mjs'), starting: behind('node programs/server.mjs https://late.test/'),
+      asking: { title: 'Asks for a site', run: 'hub ask sites third.test --why "For somebody else"', ephemeral: true },
+    },
+    tasks: { nightly: { title: 'At night', when: '0 3 1 1 *', run: 'node programs/late.mjs' } },
+    webhooks: { notice: { title: 'A notice', run: 'node programs/late.mjs' } },
+  });
+  assert.match(offered, /tasks\.nightly/);
   const caller = await makeBox(hub, 'Caller');
   const TOOLS = { own: 'ask', copy: 'ask', server: 'visit' };
   type Name = keyof typeof TOOLS;
   const names = Object.keys(TOOLS) as Name[];
-  for (const name of names) assert.equal((await connect(hub, caller, await slotOf(hub, id, name), name === 'server' ? { PASSWORD: 'x' } : {})).error, null);
-  const ask = async (name: Name, site: string) => { const { out, err } = await inBox(hub, caller, ['hub', 'call', `${name}.${TOOLS[name]}`, JSON.stringify({ site })]); return out + err; };
-  for (const name of names) assert.match(await ask(name, 'allowed.test'), /"host":"allowed\.test".* \| ENETUNREACH$/, name);
-  const asked = ask('copy', 'other.test');
-  assert.equal((await request('other.test')).request.who, 'Working');
-  await decide('other.test', 'reject');
-  assert.match(await asked, /ACCESS_DENIED/);
+  const join = async (name: string, values = {}) => (await connect(hub, caller, await slotOf(hub, id, name), values)).error;
+  for (const name of names) assert.equal(await join(name, name === 'server' ? { PASSWORD: 'x' } : {}), null);
+  const call = async (tool: string, args = {}) => { const { out, err } = await inBox(hub, caller, ['hub', 'call', tool, JSON.stringify(args)]); return out + err; };
+  const go = (name: Name, site: string) => call(`${name}.${TOOLS[name]}`, { site });
+  for (const name of names) assert.match(await go(name, 'allowed.test'), /"host":"allowed\.test".* \| ENETUNREACH$/, name);
+
+  // Nobody is asked by any of them. What was refused stands in the journal with what was done.
+  const last = async (tool: string) => { const [{ id }] = (await hub.op('journal_read', { q: tool })).filter((e: any) => e.tool === tool); return hub.op('journal_get', { id }); };
+  for (const name of ['copy', 'server'] as const) {
+    assert.match(await go(name, 'other.test'), /ACCESS_DENIED/);
+    assert.equal((await last(TOOLS[name])).work.split('\n').at(-1), 'Not open to Working, and refused meanwhile: other.test.', name);
+  }
+  await hub.op('task_do', { box_id: id, name: 'nightly' });
+  const why = 'Its program ended with 1. Not open to Working, and refused meanwhile: late.test.';
+  await waitFor('the task to fail', async () => (await hub.op('box_get', { id })).tasks[0].error === why);
+  assert.equal((await last('tasks.nightly')).reason, why);
+  const { value: address } = await hub.op('secret_show', { kind: 'webhook_address', id: (await hub.op('box_get', { id })).webhooks[0].id });
+  const answer = await fetch(address, { method: 'POST' });
+  assert.deepEqual([answer.status, await answer.text()], [502, '{"error":"The box could not answer."}'], 'a stranger is not told why');
+  assert.match((await last('webhooks.notice')).work, /late\.test\.$/);
+  assert.deepEqual(await waiting(), []);
+
+  // A server that does not start for that says which site it is, and works once the site is open.
+  assert.match((await join('starting', { PASSWORD: 'x' }))!, /^MCP error[^\n]*\nNot open to Working, and refused meanwhile: late\.test\.\nServer output:\n[^]*It cannot be loaded\.$/);
+  const asking = ask('late.test asked.test');
+  await decide('late.test', 'approve');
+  assert.equal(await asking, `late.test: ${UNTIL_STOPPED}\nasked.test: ${UNTIL_STOPPED}`);
+  assert.match((await inBox(hub, id, ['hub'])).out, /for Caller its server does NOT work/);
+  assert.doesNotMatch((await inBox(hub, id, ['hub', 'publish'])).out, /does NOT work/);
+  assert.match(await call('starting.visit', { site: 'asked.test' }), /"host":"asked\.test"/);
   // What is allowed is allowed for all containers of the box, also when one of them has gone.
-  const again = ask('server', 'asked.test');
-  await decide('asked.test', 'approve');
-  assert.match(await again, /"host":"asked\.test"/);
-  assert.match(await ask('copy', 'asked.test'), /"host":"asked\.test"/);
+  for (const name of names) assert.match(await go(name, 'asked.test'), /"host":"asked\.test"/, name);
   assert.match(await visit('https://asked.test/', container), reached('asked.test'));
+  // A copy of the box can ask like the box itself.
+  assert.equal(await join('asking'), null);
+  const third = call('asking.ask', { question: 'x' });
+  assert.deepEqual((await request('third.test')).request, { who: 'Working', sites: ['third.test'], why: 'For somebody else' });
+  await decide('third.test', 'approve');
+  assert.equal(await third, `third.test: ${UNTIL_STOPPED}`);
   await waitFor('the networks of the calls to go', () => networks().every((name) => !name.includes('-run-')), 20_000);
   for (const it of [id, caller]) await hub.op('box_remove', { id: it });
 });
 
 test('MS-4: a remote server is no way around the list', async () => {
-  const { id, says } = await askingBox('Shop', []);
+  const { id, says, ask } = await askingBox('Shop', []);
   const offer = (address: string, needs = {}) => publish(hub, id, { slots: { prices: { title: 'Prices', mcp: address, ...needs, tools: { who: null } } } });
   const key = { needs: { KEY: 'secret' }, headers: { 'X-Key': '${KEY}' } };
   await offer('https://server.test/mcp', key);
@@ -374,44 +405,19 @@ test('MS-4: a remote server is no way around the list', async () => {
   const how = async () => { const { missing, error } = await hub.op('connection_get', { id: connection }); return [missing, error]; };
   const who = async () => JSON.parse((await hub.op('connection_call', { id: connection, tool: 'who' })).answer);
   assert.deepEqual([error, await who()], [null, { host: 'server.test', hasKey: true }]);
-  // The box names another server. It is not told the key, and the admin decides whether it is reached.
+  // The box names another server. It is not told the key, and it is reached once the admin has allowed that.
   await offer('https://moved.test/mcp', key);
   assert.deepEqual(await how(), [['KEY'], 'The admin has not entered KEY.']);
-  const asked = offer('https://third.test/mcp');
-  await decide('third.test', 'approve');
-  assert.match(await asked, /used by Visitor\./);
+  assert.match(await offer('https://third.test/mcp'), /for Visitor its server does NOT work: third\.test is not open to Shop\./);
+  const allow = async (site: string) => { const asked = ask(site); await decide(site, 'approve'); assert.equal(await asked, `${site}: ${UNTIL_STOPPED}`); };
+  await allow('third.test');
+  assert.match(await says('publish'), /used by Visitor\./);
   assert.deepEqual(await who(), { host: 'third.test', hasKey: false });
   // Neither the machine and its networks nor other ports are reached, whoever decides.
+  await allow('inside.test');
   for (const [address, why] of [['https://inside.test/mcp', /inside\.test is not on the internet/], ['http://127.0.0.1:8080/mcp', /127\.0\.0\.1 is not a site/], ['https://third.test:8443/mcp', /third\.test:8443 is not a site at its usual port/]] as const) {
-    const said = offer(address);
-    if (address.includes('inside')) await decide('inside.test', 'approve');
-    assert.match(await said, why);
+    assert.match(await offer(address), why);
   }
-  await hub.op('box_update', { id, sites_approval: false });
-  assert.match(await offer('https://moved.test/mcp'), /moved\.test is not on the list of sites that this box reaches/);
-  assert.match((await says()), /does NOT work/);
-  await hub.op('box_remove', { id });
-});
-
-test('A-17: nobody is asked about what the browser of a box wants', async () => {
-  const { id, container, standing } = await askingBox('Browsing', ['allowed.test']);
-  // The beginning of an encrypted connection, with the ciphers that a program offers. It is told the first bytes of the answer.
-  const begin = (site: string, ciphers: number[]) => {
-    const part = (size: number, ...content: (Buffer | number[])[]) => { const body = Buffer.concat(content.map((c) => Buffer.from(c))); const length = Buffer.alloc(size); length.writeUIntBE(body.length, 0, size); return Buffer.concat([length, body]); };
-    const name = part(2, [0, 0], part(2, part(2, [0], part(2, Buffer.from(site)))));
-    const hello = Buffer.concat([Buffer.from([22, 3, 1]), part(2, [1], part(3, [3, 3], Buffer.alloc(32), [0], part(2, ciphers), [1, 0], name))]);
-    return inside(container, `const s = require('net').connect(443, 'allowed.test', () => s.write(Buffer.from('${hello.toString('hex')}', 'hex'))); s.on('data', (d) => { console.log(d.subarray(0, 7).toString('hex')); process.exit(); }).on('error', () => {}); setTimeout(() => { console.log('nothing'); process.exit(); }, 2000)`);
-  };
-  const [CHROME, OTHERS] = [[0x3a, 0x3a, 0x13, 0x01], [0x13, 0x01]];
-  assert.equal(await begin('other.test', CHROME), '15030300020231', 'access denied');
-  assert.equal(await inside(container, `fetch('http://asked.test/', { headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36' } }).then((r) => r.text()).then(console.log)`), 'asked.test is not open yet, and nobody is asked for a browser.');
-  assert.deepEqual(await waiting(), []);
-  assert.equal(await standing(), 'Open: allowed.test\nKept from the browser without asking, the last ones first: asked.test, other.test');
-  // What is open is open to it as well, and about other programs somebody is asked.
-  assert.doesNotMatch(await begin('allowed.test', CHROME), /^(15030300020231|nothing)$/);
-  assert.equal(await begin('other.test', OTHERS), 'nothing');
-  await decide('other.test', 'approve');
-  assert.doesNotMatch(await begin('other.test', CHROME), /^(15030300020231|nothing)$/);
   await hub.op('box_remove', { id });
 });
 
@@ -427,17 +433,17 @@ test('A-17: in the web interface the admin gives a list, and decides about sites
   await page.getByRole('button', { name: 'Save box' }).click();
   await waitFor('the list to be saved', async () => (await sites()) === 'allowed.test,*.page.test');
 
-  const asked = visit('https://page.test/');
+  const asked = ask('page.test');
   const corner = page.getByRole('region', { name: 'Approval request' });
   await corner.getByText('page.test').waitFor();
-  assert.match(await corner.innerText(), /Visitor wants to reach\s+page\.test\s+Allow holds until the container is stopped/);
+  assert.match(await corner.innerText(), /Visitor wants to reach\s+“Prices”\s+page\.test\s+Allow holds until the container is stopped/);
   await corner.getByRole('button', { name: 'Allow', exact: true }).click();
-  assert.match(await asked, reached('page.test'));
+  assert.equal(await asked, `page.test: ${UNTIL_STOPPED}`);
   // Allowed always, a site comes into the open form too, so that saving it does not take it off again.
-  const always = visit('https://always.test/');
+  const always = ask('always.test');
   await corner.getByText('always.test').waitFor();
   await corner.getByRole('button', { name: 'Allow always' }).click();
-  assert.match(await always, reached('always.test'));
+  assert.equal(await always, 'always.test: open for good');
   const list = page.locator('textarea[name=sites]');
   await waitFor('the site to come into the form', async () => (await list.inputValue()) === 'allowed.test\n*.page.test\nalways.test');
   await list.press('Control+End');
@@ -445,27 +451,30 @@ test('A-17: in the web interface the admin gives a list, and decides about sites
   await page.getByRole('button', { name: 'Save box' }).click();
   await waitFor('the list to be saved', async () => (await sites()) === 'allowed.test,*.page.test,always.test,other.test');
 
-  // Several that come up are decided together, and one of them can be taken out.
-  const [first, second] = [visit('https://asked.test/'), visit('https://twice.test/')];
+  // Several are decided together, and one of them can be taken out.
+  const both = ask('asked.test twice.test');
   await corner.getByText('wants to reach 2 sites').waitFor();
   const site = (name: string) => corner.getByRole('button', { name, exact: true });
   await site('twice.test').click();
   assert.deepEqual([await site('twice.test').getAttribute('aria-pressed'), await site('asked.test').isDisabled()], ['false', true], 'the last one stays');
   await corner.getByRole('button', { name: 'Allow', exact: true }).click();
-  assert.match(await first, reached('asked.test'));
-  assert.match(await second, DENIED);
+  assert.equal(await both, `asked.test: ${UNTIL_STOPPED}\ntwice.test: not allowed`);
   await corner.waitFor({ state: 'detached' });
-  // A new box has an empty list, and says beside the sites what it needs them for.
-  const { id, ask } = await askingBox('Asking');
-  const made = await hub.op('box_get', { id });
-  assert.deepEqual([made.sites, made.sites_approval], [[], true]);
-  const answer = ask('late.test nobody.test', 'To compare prices');
+  // A new box has an empty list. Two requests come up one after the other, the older one first.
+  const { id, ask: askNew } = await askingBox('Asking');
+  assert.deepEqual((await hub.op('box_get', { id })).sites, []);
+  const older = ask('late.test', 'To read it');
+  await corner.getByText('“To read it”', { exact: true }).waitFor();
+  const answer = askNew('late.test nobody.test', 'To compare prices');
+  await corner.getByText('1 more').waitFor();
+  await corner.getByRole('button', { name: 'Reject' }).click();
+  assert.equal(await older, 'late.test: not allowed');
   await corner.getByText('“To compare prices”', { exact: true }).waitFor();
   // The page that lists what waits has it too, and nothing in the corner.
   await page.getByRole('link', { name: /^Approvals/ }).click();
   await corner.waitFor({ state: 'detached' });
   await page.getByTestId('approval').getByRole('button', { name: 'Allow', exact: true }).click();
-  assert.equal(await answer, 'late.test: open\nnobody.test: open');
+  assert.equal(await answer, `late.test: ${UNTIL_STOPPED}\nnobody.test: ${UNTIL_STOPPED}`);
   await hub.op('box_remove', { id });
 
   // How they ended is in the journal.

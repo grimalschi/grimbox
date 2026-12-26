@@ -3,9 +3,9 @@
 help() {
   cat <<'HELP'
 hub                                      what you offer and how that stands, what you are connected to, which sites
-                                         are open and what waits for the admin
+                                         are open and which were refused, and what waits for the admin
 hub publish                              makes what /workspace/box.yaml says take effect, with the programs as they
-                                         are now, and says how every entry was understood
+                                         are now, tries again what did not work, and says how every entry stands
 hub call <connection>.<tool> ['<JSON>']  calls a tool of a connection and prints what it answers. When it cannot be
                                          called or reports an error, that is printed as an error and the command fails
 hub ask sites <site>... [--for <time>] --why "<what for>"

@@ -80,10 +80,10 @@ function takeEffect(boxId: number, says: Partial<Pick<BoxFile, Section>>, versio
   lookAgain();
 }
 
-// The servers of whoever is connected start again with the version that holds now. After that nobody needs the oldest
-// ones, nor those from which the admin went back.
-async function startAgain(boxId: number): Promise<void> {
-  const connections = connectedToBox(boxId);
+// The servers of whoever is connected start again with the version that holds now, or only `which` of them. After that nobody
+// needs the oldest versions, nor those from which the admin went back.
+async function startAgain(boxId: number, which: (connection: Connection) => boolean = () => true): Promise<void> {
+  const connections = connectedToBox(boxId).filter(which);
   for (const user of new Set(connections.map(({ box_id }) => box_id))) tellConnections(user);
   let timer: NodeJS.Timeout | undefined;
   await Promise.race([Promise.all(connections.map(({ id }) => runners.of(id).tryOut())), new Promise((resolve) => { timer = setTimeout(resolve, TRY_MS); })]);
@@ -118,7 +118,8 @@ export const publish = (boxId: number, isQuiet = false): Promise<string> => alon
   let version: number | undefined;
   if (isNew) try { version = await makeVersion(boxId, file); } catch (e: any) { throw new NotPublished(`NOTHING is published: ${e.message}.`); }
   takeEffect(boxId, { ...(isNew && { slots, webhooks }), tasks }, version);
-  if (isNew && !isQuiet) await startAgain(boxId);
+  // What did not work is tried again, although nothing is new: a site that it needs may be open now.
+  if (!isQuiet) await startAgain(boxId, ({ error }) => isNew || !!error);
 
   const now = offeredBy(boxId);
   const off = before.filter((name) => !now.some((entry) => nameOf(entry) === name));

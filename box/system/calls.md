@@ -35,3 +35,5 @@ like this, nor those of the hub itself.
 ```sh
 hub ask calls '{ "tool": "payments.query", "limit": "300 per hour", "why": "The yearly report goes over all orders" }'
 ```
+
+The admin lets that many through within an hour from then on, or makes it your limit for good.

@@ -23,7 +23,7 @@ import { ContainerChoice, type Kind } from '@/pages/box-settings.tsx';
 
 export type Box = {
   id: number; name: string; state: string; error: string | null; needs_signin: boolean; container: Kind; files: { path: string; content: string }[]; env: { name: string; value: string; secret: boolean }[]; idle_s: number;
-  sites: string[] | null; sites_approval: boolean; mailboxes: { id: number; name: string; address: string; emails: number; last_at: number | null }[];
+  sites: string[] | null; mailboxes: { id: number; name: string; address: string; emails: number; last_at: number | null }[];
   published_at: number | null; can_go_back: boolean; connections: Used[]; slots: Slot[]; webhooks: Webhook[]; tasks: Task[];
 };
 

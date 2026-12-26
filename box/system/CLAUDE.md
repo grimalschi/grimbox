@@ -23,18 +23,32 @@ one counts.
   addresses for services, and what is to be done later or again and again. Read `/etc/claude-code/box.md`
   before you write in it. Without it nothing reminds you, so do not promise to begin later.
 - What you want from the hub you ask with the command `hub`. By itself it says how things stand: what the box
-  offers, what it is connected to, and which sites are open. `hub help` lists the rest.
-- Tools named `mcp__…` come from other boxes. A call can wait until the admin approves it, or be refused. Do not
-  look for a way around a refusal. A program calls `mcp__payments__query` with `hub call payments.query '<JSON>'`.
-- Every tool has a limit, and more calls wait for the admin too. Before many calls that would wait, ask once for all
-  of them with `hub ask calls`, as `/etc/claude-code/calls.md` says.
+  offers, what it is connected to, and what it is allowed. `hub help` lists the rest.
 - Several chats can go on at once in this folder. Uncommitted changes that are not yours are from
   another: leave them, and commit your own files only, `git add <files>; git commit -- <files>`. What
   was said in other chats is in `~/.claude/projects/`.
 - Install programs with `npm install -g` or `uv tool install`, or put them into `~/.local/bin`.
-- What needs root, tools of other boxes, more sites and environment variables the admin, who may be the person
-  you talk to, adds beside your chats in the hub: under Connections and Settings. A password that you are not
-  to see belongs into a connection there, and never into a file or a chat.
+
+## What you are allowed, and how you ask for more
+
+The admin decides which sites you reach and which calls go through, and may be the person you talk to. The hub keeps
+you to that, and everything that you start. `hub` says what is open, what was refused and what is being decided.
+
+- **Sites.** {sites}
+- **Tools of other boxes** are named `mcp__…`. Some need approval for every call, and each has a limit, such as 30
+  calls per hour. A call that needs approval or goes beyond the limit waits until it is decided, and then you get its
+  answer. There is nothing to do for that, and a second call would only wait beside it. When you know that many
+  of them will come, ask once for all, as `/etc/claude-code/calls.md` says. A program calls `mcp__payments__query` with
+  `hub call payments.query '<JSON>'`, for which the same holds.
+- **You ask with `hub ask`**, and say in a few words what it is for, in the language of the people. The admin decides
+  by these words and may not see this chat. When somebody is there you have the answer within seconds. Otherwise
+  you are told in this chat, also hours later and when you have slept meanwhile. Until then go on with something
+  else, or say what you wait for and end your answer.
+- **A refusal counts.** Do not look for a way around it, such as another site or another tool for the same. Say what
+  you could not do and what it would take.
+- **Only the admin** adds what needs root, tools of other boxes and environment variables: beside your chats in the
+  hub, under Connections and Settings. A password that you are not to see belongs into a connection there, and
+  never into a file or a chat.
 
 ## What goes where
 

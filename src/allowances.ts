@@ -96,8 +96,9 @@ function meanwhileOf(connectionId: number, tool: string): Meanwhile {
 const moreAsked = (connectionId: number, tool: string): More | undefined => meanwhile.get(`${connectionId} ${tool}`)?.asked;
 
 // Lets those in line go that may, the first one first. The others wait for the admin, who is asked once for all of them, or
-// until the limit lets the next one through, which one per minute soon does.
-function moveOn(connection: Connection, tool: string, ended?: 'rejected' | 'timed out'): void {
+// until the limit lets the next one through, which one per minute soon does. All of them hear how that has `ended`, and
+// `late` that it has waited long enough.
+function moveOn(connection: Connection, tool: string, ended?: 'rejected' | 'timed out', late?: InLine): void {
   const now = meanwhileOf(connection.id, tool);
   const { line } = now;
   const limit = limitOf(connection, tool);
@@ -112,18 +113,22 @@ function moveOn(connection: Connection, tool: string, ended?: 'rejected' | 'time
     end();
   }
   clearTimeout(now.timer);
-  const [first] = line;
-  if (!first) return;
+  if (!line.size) return;
   const { went } = get<{ went: number }>(`SELECT went ${WENT} ORDER BY went LIMIT 1 OFFSET ?`, connection.id, tool, begin, made - limit.count)!;
   const ms = went - begin;
   const how = ended ?? (!now.asked && (now.closed ?? 0) > Date.now() ? 'refused' : undefined);
-  if (how) return [...line].forEach(({ end }) => end({ how, limit, seconds: Math.ceil(ms / 1000) }));
+  for (const one of [...line]) {
+    const its = how ?? (one === late ? 'timed out' : undefined);
+    if (its) one.end({ how: its, limit, seconds: Math.ceil(ms / 1000) });
+  }
+  const [first] = line;
+  if (!first) return;
   if (!now.asked) askForMore(connection, tool, first.journalId, first.who);
   now.timer = setTimeout(() => again(connection.id, tool), ms).unref();
 }
-function again(connectionId: number, tool: string, ended?: 'rejected' | 'timed out'): void {
+function again(connectionId: number, tool: string, ended?: 'rejected' | 'timed out', late?: InLine): void {
   const connection = getConnection(connectionId);
-  if (connection) moveOn(connection, tool, ended);
+  if (connection) moveOn(connection, tool, ended, late);
 }
 
 // Lets a call through that stays within the limit, and has every other wait. Returns why it does not go, if so.
@@ -131,11 +136,13 @@ export function pass({ connection, tool, who, journalId, signal }: { connection:
   const { line } = meanwhileOf(connection.id, tool);
   return new Promise((resolve) => {
     let isWaiting = false;
+    let timer: NodeJS.Timeout | undefined;
     const leave = () => one.end({ how: 'cancelled' });
     const one: InLine = {
       who, journalId,
       end: (held) => {
         line.delete(one);
+        clearTimeout(timer);
         signal.removeEventListener('abort', leave);
         if (isWaiting) keepHow(journalId, !held ? 'approved' : held.how === 'refused' ? 'rejected' : held.how);
         resolve(held);
@@ -146,6 +153,8 @@ export function pass({ connection, tool, who, journalId, signal }: { connection:
     if (!line.has(one)) return;
     isWaiting = true;
     keepHow(journalId, 'waiting');
+    // What the box itself has asked for can wait longer than a call (AP-3).
+    timer = setTimeout(() => again(connection.id, tool, undefined, one), getSettings().approval_wait_s * 1000);
     if (signal.aborted) leave(); else signal.addEventListener('abort', leave);
   });
 }
@@ -173,7 +182,7 @@ function askForMore(connection: Connection, tool: string, journalId: number, who
   const before = now.asked;
   const ended = ask(journalId, {
     who, slot: calledOf(connection).label, tool, limit: limitText(limit), always, ...(wanted ? { why: wanted.why } : { made, calls: lastOf(made, connectionId, tool) }),
-  }, { boxId, always: () => { isForGood = true; } }).then((how) => {
+  }, { boxId, always: () => { isForGood = true; }, isPatient: !!wanted }).then((how) => {
     // Another has taken its place.
     if (now.asked?.id !== journalId) return how;
     now.asked = undefined;
@@ -279,7 +288,7 @@ function askForLimit(it: Wanted, given: unknown): Asked | string {
     say: (how) => {
       const now = limitOf(connection, name);
       if (how === 'approved') return `The admin has allowed more calls of ${label}: ${now.count > before.count ? `${now.count} per ${period} from now on` : `${meanwhileOf(connection.id, name).more?.left ?? 0} within one ${period} from now`}.`;
-      return `${{ rejected: `The admin has not allowed more calls of ${label}. `, 'timed out': `Nobody has decided in time about more calls of ${label}. `, cancelled: '' }[how]}The limit of ${label} is ${limitText(now)}.`;
+      return `${how === 'rejected' ? `The admin has not allowed more calls of ${label}. ` : ''}The limit of ${label} is ${limitText(now)}.`;
     },
   };
 }
@@ -298,7 +307,7 @@ function askForForm(it: Wanted, form: Form): Asked | string {
   if (!alike.has(key)) {
     if ([...alike.values()].filter((one) => one.boxId === boxId).length >= ASKED_MAX) wrong(`${ASKED_MAX} other requests of yours wait for the admin already`);
     record(it, form, (id) => {
-      const ended = ask(id, { who: getBox(boxId)!.name, slot: calledOf(connection).label, tool: tool.name, ...seen, why }, { boxId, always: () => {} }).then((how) => {
+      const ended = ask(id, { who: getBox(boxId)!.name, slot: calledOf(connection).label, tool: tool.name, ...seen, why }, { boxId, always: () => {}, isPatient: true }).then((how) => {
         alike.delete(key);
         if (how === 'approved') keep(connection.id, tool.name, { ...form, why });
         return how;
@@ -312,7 +321,7 @@ function askForForm(it: Wanted, form: Form): Asked | string {
     ended,
     chats,
     say: (how) => (how === 'approved' ? `The admin has allowed such calls of ${label}: from now on they go through at once.`
-      : `${{ rejected: 'The admin has not allowed', 'timed out': 'Nobody has decided in time about', cancelled: `Something else is behind ${connection.name} than when you asked about` }[how]} such calls of ${label}. Each of them waits for approval as before.`),
+      : `${how === 'rejected' ? 'The admin has not allowed' : `Something else is behind ${connection.name} than when you asked about`} such calls of ${label}. Each of them waits for approval as before.`),
   };
 }
 

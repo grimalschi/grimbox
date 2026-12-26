@@ -18,7 +18,7 @@ said with the same word in every section:
   box is connected to with `hub call`.
   A program is given a line of JSON on its standard input, and then the input ends. What it prints is its answer, as
   JSON or as a text. What it says on standard error is for the admin. When it cannot do what is asked, it prints why and
-  ends with another code than 0.
+  ends with another code than 0. It reaches the sites that are open to you, and is refused others without a question.
 - `claude`: a text. You do it, and are told this.
 - `ephemeral: true`: it works in a copy of the box that is thrown away afterwards. Without it, it works in this box
   itself, and what it changes stays. Slots and webhooks can say so: for whatever only looks something up.
@@ -79,7 +79,7 @@ slots:
 
 You cannot see the values, so you cannot try a server with them yourself. Ask the admin to connect this box to its
 own slot, best with values that are for trying: then its tools are yours too, and `hub` says what is wrong when the
-server does not start.
+server does not start. When you have put that right, or a site that it needs is open, `hub publish` tries it again.
 
 ## webhooks
 
