@@ -1,142 +1,104 @@
-// The server of a connection: an MCP session over a container's standard input and output, or with a
-// remote server, opened by the first call and closed after the idle time (sections 5, 6 and 12).
+// The server behind a slot, as one connection uses it (sections 8 and 9): an MCP session with a program in a
+// container or with a remote server, opened by the first call and closed after the idle time.
 import type { Duplex } from 'node:stream';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { OAuthError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
-import { ReadBuffer, serializeMessage } from '@modelcontextprotocol/sdk/shared/stdio.js';
+import { deserializeMessage, serializeMessage } from '@modelcontextprotocol/sdk/shared/stdio.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
+import type { Behind } from './box-file.ts';
+import { Sleeper, Sleepers, unlessStopped, type SleepState } from './containers.ts';
+import { getBox, getConnection, run, type Connection, type ToolDef } from './db.ts';
 import * as docker from './docker.ts';
-import { Sleeper, Sleepers, ensureImage, startContainer, stopContainer, type ContainerSpec, type ImageSource, type Running, type SleepState } from './containers.ts';
-import { Terminal } from './terminal.ts';
-import { run, getConnection, getServer, getSettings, type Server, type Connection } from './db.ts';
-import { refreshTools, toDefinition } from './tools.ts';
+import { fetchSite } from './door.ts';
+import type { Entry } from './entries.ts';
+import { LARGE_BODY } from './http.ts';
+import { Lines } from './lines.ts';
+import { mask, maskAll, secretsOf } from './mask.ts';
 import { oauthProvider } from './oauth-client.ts';
-import { mask } from './mask.ts';
+import { Output } from './output.ts';
+import { lasting, startServer, type Run } from './runs.ts';
+import { refusal, siteName } from './sites.ts';
+import { slotOf } from './slots.ts';
+import { Terminal } from './terminal.ts';
 
 export type RunState = SleepState | 'signing in';
+// Why a server cannot be had, for the admin.
+export class StartError extends Error {}
 
-// ---------- values (SRV-6, SRV-7) ----------
+// The server behind the slot of a connection. The hub itself, Claude and a program that answers have none.
+export const behindOf = (conn: Connection | undefined): Behind | undefined => conn && slotOf(conn)?.says?.server;
 
-export function fieldValues(server: Server, conn: Connection): Record<string, string> {
-  const v: Record<string, string> = {};
-  for (const f of server.fields) {
-    const given = conn.vals[f.name];
-    if (given !== undefined && given !== '') v[f.name] = given;
-    else if (f.default !== undefined && f.default !== '') v[f.name] = f.default;
-  }
-  return v;
+// ---------- values (CN-3, CN-5) ----------
+
+// The values of a connection that its server needs now, and those that are missing.
+const valuesFor = ({ needs }: Behind, { vals }: Connection) => Object.fromEntries(Object.keys(needs).filter((name) => vals[name]).map((name) => [name, vals[name]]));
+export const missingIn = (behind: Behind, conn: Connection) => Object.keys(behind.needs).filter((name) => !conn.vals[name]);
+
+const substitute = (text: string, values: Record<string, string>) => text.replace(/\$\{(\w+)\}/g, (_, name) => values[name] ?? '');
+
+// ---------- the way to a remote server (MS-4) ----------
+
+// Where the server is, as the box has written it: what stands before the path; '' for one that a command starts.
+export const serverAt = ({ url = '' }: Behind): string => url.split('/', 3).join('/');
+
+// The address of the remote server behind the slot of a connection, and what the hub asks it with. To where the admin has
+// connected it the way is open. When the box names another server later, that is a site to the box like any other, and so
+// is whatever a server leads to, such as the one at which one signs in.
+export async function wayTo(conn: Connection, stopped: AbortSignal): Promise<{ address: URL; fetch: (url: string | URL, init?: RequestInit) => Promise<Response> }> {
+  const { box_id: boxId, says } = slotOf(conn)!;
+  const behind = says!.server!;
+  const address = new URL(substitute(behind.url!, valuesFor(behind, conn)));
+  if (!getBox(boxId)!.sites) return { address, fetch };
+  const isConnected = conn.address === serverAt(behind);
+  const site = siteName(address.hostname);
+  const why = isConnected ? undefined : site ? await unlessStopped(refusal({ boxId, gone: stopped }, site), stopped) : `${address.hostname} is not a site, and the box is kept to a list of sites.`;
+  if (why) throw new StartError(why);
+  return { address, fetch: (url, init) => (isConnected && new URL(url).origin === address.origin ? fetch(url, init) : fetchSite(url, init)) };
 }
 
-const PLACEHOLDER = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
-
-export function substitute(text: string, values: Record<string, string>): string {
-  return text.replace(PLACEHOLDER, (_, name) => values[name] ?? '');
-}
-
-// CON-2: text the hub keeps or passes on where an agent may read it has the secrets of the
-// connection replaced by a mask, also when it quotes what the server printed.
-export function scrub(text: string, connectionId: number): string {
+// What a server prints and answers, and what is said of it, has these secrets replaced by a mask where a box may read
+// it: those of the connection, and those of its own box, which it finds among its variables.
+function secretsIn(connectionId: number): string[] {
   const conn = getConnection(connectionId);
-  const server = conn?.server_id === null || !conn ? undefined : getServer(conn.server_id);
-  if (!conn || !server) return text;
-  const values = fieldValues(server, conn);
-  return mask(text, [
-    ...server.fields.filter((f) => f.secret).map((f) => values[f.name]),
-    conn.oauth.tokens?.access_token, conn.oauth.tokens?.refresh_token, conn.oauth.client?.client_secret,
-  ]);
+  const slot = conn && slotOf(conn);
+  if (!slot?.says?.server) return [];
+  const { tokens, client } = conn!.oauth;
+  const own = Object.entries(slot.says.server.needs).filter(([, { kind }]) => kind === 'secret').map(([name]) => conn!.vals[name]);
+  return [...own, tokens?.access_token, tokens?.refresh_token, client?.client_secret, ...secretsOf(getBox(slot.box_id))].filter(Boolean);
 }
+export const scrub = (text: string, connectionId: number): string => mask(text, secretsIn(connectionId));
+export const scrubAll = <T>(value: T, connectionId: number): T => maskAll(value, secretsIn(connectionId));
 
-function placeholdersIn(texts: string[]): Set<string> {
-  const names = new Set<string>();
-  for (const t of texts) for (const m of t.matchAll(PLACEHOLDER)) names.add(m[1]);
-  return names;
-}
+// ---------- MCP over the input and output of a program (C-3) ----------
 
-function missingRequired(server: Server, values: Record<string, string>): string[] {
-  return server.fields.filter((f) => f.required && !(f.name in values)).map((f) => f.name);
-}
-
-function containerEnv(server: Server, values: Record<string, string>): string[] {
-  const env = server.env.map((e) => `${e.name}=${substitute(e.value, values)}`);
-  const named = placeholdersIn([...server.env.map((e) => e.value), ...server.command, ...server.entrypoint, ...server.signin]);
-  const declared = new Set(server.env.map((e) => e.name));
-  for (const [name, value] of Object.entries(values)) {
-    if (!named.has(name) && !declared.has(name)) env.push(`${name}=${value}`);
-  }
-  return env;
-}
-
-// ---------- the container of a connection ----------
-
-// Where the image of a container server comes from.
-export function imageSource(server: Server): ImageSource {
-  return server.kind === 'image' ? { image: server.image } : { files: server.files, owner: `server-${server.id}` };
-}
-
-// The sub-folder of the hub's data that belongs to a connection (CON-5, CON-7).
-export function connectionData(connectionId: number): string {
-  return `connections/${connectionId}`;
-}
-
-// The container that runs the server, or the sign-in command in its place (SI-3).
-async function containerSpec(server: Server, conn: Connection, io: 'stdio' | 'terminal', stopped?: AbortSignal): Promise<ContainerSpec> {
-  const values = fieldValues(server, conn);
-  const filled = (items: string[]) => items.map((x) => substitute(x, values));
-  const spec: ContainerSpec = {
-    name: `conn-${conn.id}`,
-    image: await ensureImage(imageSource(server), stopped),
-    env: containerEnv(server, values),
-    folders: { '/data': connectionData(conn.id) },
-    guest: conn.sites ? { what: 'connection', id: conn.id } : undefined,
-    io,
-  };
-  if (io === 'terminal') {
-    spec.entrypoint = filled(server.signin);
-    spec.command = [];
-  } else {
-    if (server.entrypoint.length) spec.entrypoint = filled(server.entrypoint);
-    if (server.command.length) spec.command = filled(server.command);
-  }
-  return spec;
-}
-
-// ---------- MCP over a container's stdio (C-4) ----------
-
-class ContainerTransport implements Transport {
+class ProgramTransport implements Transport {
   onclose?: () => void;
   onerror?: (e: Error) => void;
   onmessage?: (m: JSONRPCMessage) => void;
-  private stream: Duplex;
-  private buffer = new ReadBuffer();
-  stderr = '';
+  private readonly stream: Duplex;
+  private readonly complain: (text: string) => void;
   private closed = false;
 
-  constructor(stream: Duplex) {
+  // `complain` hears what the program prints besides.
+  constructor(stream: Duplex, complain: (text: string) => void) {
     this.stream = stream;
+    this.complain = complain;
   }
 
   async start(): Promise<void> {
-    docker.demux(this.stream, (chunk) => {
-      try {
-        this.buffer.append(chunk);
-      } catch (e: any) {
-        // The server sent more than the buffer takes without ending a message: give up on it.
-        this.onerror?.(e);
-        this.stream.destroy();
-        return;
+    const lines = new Lines();
+    docker.demux(this.stream, (text) => {
+      for (const line of lines.add(text)) {
+        let message: JSONRPCMessage;
+        try { message = deserializeMessage(line); } catch { continue; } // It printed something else.
+        this.onmessage?.(message);
       }
-      for (;;) {
-        let msg: JSONRPCMessage | null;
-        try { msg = this.buffer.readMessage(); } catch { continue; } // not a JSON-RPC line: ignore
-        if (!msg) break;
-        this.onmessage?.(msg);
-      }
-    }, (chunk) => {
-      this.stderr = (this.stderr + chunk.toString('utf8')).slice(-4000);
-    });
+      // A message without an end is waited for no longer.
+      if (lines.length > LARGE_BODY) this.stream.destroy();
+    }, this.complain);
     const end = () => {
       if (this.closed) return;
       this.closed = true;
@@ -158,34 +120,41 @@ class ContainerTransport implements Transport {
 
 // ---------- one runner per connection ----------
 
-export class StartError extends Error {}
+// What a server answers is looked at where it is used. Here its patterns could keep the hub busy.
+const UNCHECKED = { getValidator: () => (data: any) => ({ valid: true as const, data, errorMessage: undefined }) };
 
-// What is open while the server runs: the MCP client, and the container behind it unless it is remote.
-type Session = { client: Client; container?: string };
+// How long calls that go on may take when a server is started anew.
+const FINISH_MS = 20_000;
+
+// What is open while the server runs: the MCP client, and the program behind it unless it is remote.
+type Session = { client: Client; run?: Run };
 
 class Runner {
   readonly id: number;
-  // Runs the sign-in command in place of the server (SI-2, SI-3).
+  // Runs the sign-in command in place of the server (CN-8).
   readonly signIn: Terminal;
+  // What the server has printed since it was started last (MS-5).
+  output: Output;
   private readonly sleeper: Sleeper<Session>;
 
   constructor(id: number) {
     this.id = id;
+    this.output = new Output(() => secretsIn(id));
     this.sleeper = new Sleeper<Session>({
-      open: () => this.open(),
+      open: (stopped) => this.open(stopped),
       close: (session) => this.close(session),
-      idleSeconds: () => this.server()?.idle_s ?? getSettings().idle_s,
+      idleSeconds: () => {
+        const conn = getConnection(id);
+        return getBox((conn && slotOf(conn)?.box_id) ?? 0)?.idle_s ?? 0;
+      },
     });
     this.signIn = new Terminal({
       what: 'sign-in',
-      instead: (fn) => this.sleeper.instead(fn),
-      container: (stopped) => {
-        const conn = getConnection(this.id);
-        const server = this.server();
-        if (!conn || !server?.signin.length) throw new Error('This server has no sign-in command.');
-        return containerSpec(server, conn, 'terminal', stopped);
-      },
-      stop: (container) => this.stopContainer(container),
+      run: (work) => this.sleeper.instead(async () => {
+        const { conn, slot, behind } = this.its();
+        if (!behind.signin) throw new Error('This server has no sign-in command.');
+        await lasting(await startServer(conn, slot, valuesFor(behind, conn), true), work);
+      }),
     });
   }
 
@@ -198,51 +167,65 @@ class Runner {
     return this.sleeper.use((session) => fn(session.client));
   }
 
-  // Starts the server (if not running) and reads its tools (TL-1).
+  // Starts the server (if not running) and reads its tools.
   start(): Promise<void> {
     return this.sleeper.start();
   }
 
-  // Stops the server: the stop signal first, a kill after the stop time (RUN-3). A sign-in is ended too.
+  // Stops the server: the stop signal first, a kill after the stop time. A sign-in is ended too.
   stop(): Promise<void> {
     this.signIn.end();
     return this.sleeper.stop();
   }
 
-  // The connection is being removed (CON-9).
+  // Its idle time begins again.
+  touch(): void {
+    this.sleeper.touch();
+  }
+
+  // Starts it anew, if there is one behind the slot, to see what it says and whether it starts at all. The reason is
+  // kept with the connection when it does not. Whoever waits for an answer still gets it.
+  async tryOut(): Promise<void> {
+    await this.sleeper.unused(FINISH_MS);
+    await this.stop();
+    if (behindOf(getConnection(this.id))) await this.start().catch(() => {});
+  }
+
+  // The connection is being removed (CN-10).
   remove(): Promise<void> {
     this.signIn.end();
     return this.sleeper.remove();
   }
 
-  private server(): Server | undefined {
+  private its(): { conn: Connection; slot: Entry<'slots'>; behind: Behind } {
     const conn = getConnection(this.id);
-    return conn && conn.server_id !== null ? getServer(conn.server_id) : undefined;
+    const slot = conn && slotOf(conn);
+    if (!conn || !slot?.says?.server) throw new StartError(conn ? 'The slot is not offered any more.' : 'The connection no longer exists.');
+    return { conn, slot, behind: slot.says.server };
   }
 
-  private async open(): Promise<Session> {
-    const conn = getConnection(this.id);
-    const server = this.server();
-    if (!conn || !server) throw new StartError('The connection no longer exists.');
-    let container: Running | undefined;
-    let transport: ContainerTransport | StreamableHTTPClientTransport | undefined;
+  private async open(stopped: AbortSignal): Promise<Session> {
+    let started: Run | undefined;
+    let transport: ProgramTransport | StreamableHTTPClientTransport | undefined;
+    const output = this.output = new Output(() => secretsIn(this.id));
     try {
-      const values = fieldValues(server, conn);
-      const missing = missingRequired(server, values);
-      if (missing.length) throw new StartError(`Required values are missing: ${missing.join(', ')}.`);
-      const client = new Client({ name: 'grimbox', version: '1.0.0' });
-      if (server.kind === 'remote') {
-        const headers: Record<string, string> = {};
-        for (const h of server.headers) headers[h.name] = substitute(h.value, values);
-        transport = new StreamableHTTPClientTransport(new URL(substitute(server.url, values)), {
-          requestInit: { headers },
+      const { conn, slot, behind } = this.its();
+      const missing = missingIn(behind, conn);
+      if (missing.length) throw new StartError(`The admin has not entered ${missing.join(', ')}.`);
+      const values = valuesFor(behind, conn);
+      const client = new Client({ name: 'grimbox', version: '1.0.0' }, { jsonSchemaValidator: UNCHECKED });
+      if (behind.url) {
+        const { address, fetch } = await wayTo(conn, stopped);
+        transport = new StreamableHTTPClientTransport(address, {
+          fetch,
+          requestInit: { headers: Object.fromEntries(Object.entries(behind.headers).map(([name, value]) => [name, substitute(value, values)])) },
           authProvider: oauthProvider(this.id),
         });
       } else {
-        container = await startContainer(await containerSpec(server, conn, 'stdio'));
-        transport = new ContainerTransport(container.stream);
+        started = await startServer(conn, slot, values);
+        transport = new ProgramTransport(started.stream, (text) => output.add(text));
       }
-      const session: Session = { client, container: container?.id };
+      const session: Session = { client, run: started };
       // The server went away on its own (crash, exit): clean up.
       client.onclose = () => this.sleeper.lost(session);
       await client.connect(transport, { timeout: 120_000 });
@@ -256,43 +239,36 @@ class Runner {
         tools.push(...page.tools);
         cursor = page.nextCursor;
       } while (cursor);
-      refreshTools(this.id, tools.map(toDefinition));
-      run('UPDATE connections SET error = NULL WHERE id = ?', this.id);
+      // It is kept what the server says that it has, for as long as it sleeps. The slot says what of it is shown.
+      const definitions: ToolDef[] = tools.map(({ name, title, description, inputSchema = { type: 'object' }, outputSchema, annotations }) => ({ name, title, description, inputSchema, outputSchema, annotations }));
+      run('UPDATE connections SET error = NULL, tools = ? WHERE id = ?', JSON.stringify(definitions), this.id);
       return session;
     } catch (e: any) {
-      const reason = scrub(this.describeFailure(e, transport), this.id).slice(-4000);
+      const printed = output.text(15).trim();
+      const reason = `${scrub(this.describeFailure(e), this.id)}${printed ? `\nServer output:\n${printed}` : ''}`.slice(-4000);
       run('UPDATE connections SET error = ? WHERE id = ?', reason, this.id);
       await transport?.close().catch(() => {});
-      if (container) await this.stopContainer(container.id);
+      started?.end();
+      await started?.gone;
       throw new StartError(reason);
     }
   }
 
+  // The program is stopped first, so that it sees the stop signal and not a closed input.
   private async close(session: Session): Promise<void> {
-    // Stop the container first so the server sees the stop signal, not a closed input.
-    if (session.container) await this.stopContainer(session.container);
+    session.run?.end();
+    await session.run?.gone;
     await session.client.close().catch(() => {});
   }
 
-  private async stopContainer(id: string): Promise<void> {
-    const seconds = this.server()?.stop_s ?? getSettings().stop_s;
-    await stopContainer(id, seconds).catch((e) => console.error(`Could not stop the container of connection ${this.id}: ${e.message}`));
-  }
-
-  private describeFailure(e: any, transport: unknown): string {
-    // OA-1: the server asked for authorization and has OAuth metadata, so the connection asks the admin to sign in.
-    if (e instanceof UnauthorizedError && getConnection(this.id)?.oauth.needed) {
-      return 'The remote server requires sign-in. Sign in on the page of this connection.';
-    }
-    let reason = String(e?.message ?? e);
+  private describeFailure(e: any): string {
+    // The server asked for authorization and has OAuth metadata, so the connection asks the admin to sign in.
+    if (e instanceof UnauthorizedError && getConnection(this.id)?.oauth.needed) return 'The remote server requires sign-in. Sign in with this connection.';
     if (e instanceof OAuthError || e instanceof UnauthorizedError) {
-      reason = `The remote server refused access, and OAuth sign-in could not be started (${e.constructor.name}${e.message ? `: ${e.message}` : ''}). ` +
+      return `The remote server refused access, and OAuth sign-in could not be started (${e.constructor.name}${e.message ? `: ${e.message}` : ''}). ` +
         'Check the address, the headers and their values; for OAuth without automatic registration, enter a client ID.';
     }
-    if (transport instanceof ContainerTransport && transport.stderr.trim()) {
-      reason += `\nServer output:\n${transport.stderr.trim().split('\n').slice(-15).join('\n')}`;
-    }
-    return reason;
+    return String(e?.message ?? e);
   }
 }
 

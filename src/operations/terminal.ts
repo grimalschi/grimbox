@@ -1,11 +1,9 @@
-// The operations of the terminals: the sign-in of a connection (section 13), and the terminal of a
-// hosted agent (HA-13). Both are started, read, typed into, resized and ended in the same way.
-import { getServer } from '../db.ts';
-import { agentRunners } from '../agents.ts';
-import { runners } from '../runtime.ts';
+// The operations of the terminals: the sign-in of a connection (CN-8), and the terminal of a box (BX-10). Both are
+// started, read, typed into, resized and ended in the same way.
+import { terminalOf } from '../runs.ts';
+import { behindOf, runners } from '../runtime.ts';
 import type { Terminal } from '../terminal.ts';
-import { existingAgent } from './agents.ts';
-import { existingConnection } from './connections.ts';
+import { existingBox, existingConnection } from './existing.ts';
 import { operation, conflict, MASK, id, text } from './registry.ts';
 
 // What a terminal refuses is a state the caller can see, not a fault of the hub.
@@ -65,13 +63,12 @@ terminalOperations(
   'the sign-in command', 'The server starts again with the next call.',
   (b) => {
     const c = existingConnection(b.connection_id);
-    if (c.server_id === null) throw conflict('The hub itself has no sign-in.');
-    if (!getServer(c.server_id)?.signin.length) throw conflict('This server has no sign-in command.');
+    if (!behindOf(c)?.signin) throw conflict('This slot names no command that signs in.');
   },
 );
 
 terminalOperations(
-  'agent_terminal', { id }, (b) => agentRunners.of(existingAgent(b.id).id).terminal,
-  'Opens a terminal in the container of a hosted agent, in place of its interface: Claude Code in the folder of the agent, and a shell when Claude Code has ended. It is for repairing an agent whose interface does not work. The chats of the agent end meanwhile.',
-  'the terminal of a hosted agent', 'The interface starts again with the next use of the agent.',
+  'box_terminal', { id }, (b) => terminalOf(existingBox(b.id).id),
+  'Opens a terminal in the container of a box: Claude Code in the folder of the box, and a shell when Claude Code has ended. It runs beside everything else that goes on in the box.',
+  'the terminal of a box', 'Everything else in the box goes on.',
 );

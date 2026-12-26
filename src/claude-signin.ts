@@ -1,16 +1,14 @@
-// Signing the hub in to Claude (HA-14). For a sign-in that lasts a year Claude Code has a command, which
+// Signing the hub in to Claude (AI-1). For a sign-in that lasts a year Claude Code has a command, which
 // is made for a person at a terminal: it shows an address to open and waits for the code that is shown
 // there. It runs in a container of its own, where the hub reads and types.
 // https://code.claude.com/docs/en/authentication#generate-a-long-lived-token
-import fs from 'node:fs';
-import { newAgentFiles } from './agents.ts';
+import { BUSYBOX } from './places.ts';
+import { plainContainer } from './boxes.ts';
 import { keepSignIn } from './claude.ts';
-import { dataFolder, ensureImage, removeBuiltImage, stopContainer } from './containers.ts';
+import { startContainer, stopContainer } from './containers.ts';
+import * as docker from './docker.ts';
 import { Terminal } from './terminal.ts';
 
-// The Claude Code that a new agent gets, and nothing else that an agent has.
-const [CLAUDE_CODE] = /@anthropic-ai\/claude-code@[\d.]+/.exec(newAgentFiles[0].content)!;
-const IMAGE = { owner: 'claude', files: [{ path: 'Dockerfile', content: `FROM node:24-slim\nRUN npm install -g ${CLAUDE_CODE} && npm cache clean --force\n` }] };
 // It breaks its lines where the terminal ends, also in the middle of an address.
 const COMMAND = 'stty cols 1000 && exec claude setup-token';
 // How long it may take to say something, how long nothing comes when it has said it, and how long it may
@@ -22,23 +20,17 @@ const ECHO_MS = 2000;
 let last: Promise<void> = Promise.resolve();
 const terminal = new Terminal({
   what: 'sign-in',
-  // One after another.
-  instead: (fn) => {
-    const next = last.then(fn);
+  // One after another. Of a box it has nothing but its container and Claude Code.
+  run: (work, stopped) => {
+    const next = last.then(async () => {
+      const plain = await plainContainer(stopped);
+      // There is no browser that it could open.
+      const { id, stream } = await startContainer({ ...plain, name: 'claude', env: [...plain.env, 'BROWSER=true', 'TERM=xterm'], command: [BUSYBOX, 'sh', '-c', COMMAND], folders: {}, isTerminal: true });
+      try { await work({ stream, resize: (columns, rows) => void docker.resizeContainer(id, rows, columns) }); } finally { await stopContainer(id, 0); }
+    });
     last = next.catch(() => {});
     return next;
   },
-  container: async (stopped) => ({
-    name: 'claude',
-    image: await ensureImage(IMAGE, stopped),
-    // There is no browser that it could open.
-    env: ['BROWSER=true', 'TERM=xterm'],
-    entrypoint: ['sh', '-c', COMMAND],
-    command: [],
-    folders: {},
-    io: 'terminal',
-  }),
-  stop: (container) => stopContainer(container, 0),
 });
 
 // The sign-in that is going on: its number, and what the command has printed.
@@ -64,8 +56,8 @@ async function until(s: NonNullable<typeof going>, sign: RegExp): Promise<string
 
 // Begins a sign-in, in place of one that is going on, and returns the address that a person has to open.
 export async function startSignIn(): Promise<string> {
-  // The first time the image has to be built.
-  await ensureImage(IMAGE);
+  // The first time it has to be built.
+  await plainContainer();
   going = { id: terminal.start(), printed: '' };
   const address = /https:\/\/\S+\/oauth\/authorize\?\S+(?=\s)/;
   return address.exec(await until(going, address))![0];
@@ -100,10 +92,7 @@ export async function finishSignIn(code: string): Promise<void> {
   }
   going = undefined;
   keepSignIn(token);
-  // It takes the place of the one that hubs before this one kept in a folder of all agents.
-  await fs.promises.rm(dataFolder('agents/sign-in'), { recursive: true, force: true }).catch((e) => console.error(`The old sign-in to Claude could not be deleted: ${e.message}`));
-  // Nobody needs it for a year.
-  void endSignIn().then(() => removeBuiltImage(IMAGE.owner, IMAGE.files));
+  void endSignIn();
 }
 
 export function endSignIn(): Promise<void> {

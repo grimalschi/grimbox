@@ -1,6 +1,5 @@
-// Mail (section 17): the hub takes emails for its mailboxes and keeps each of them as a folder, which
-// the agents that may read the mailbox find in their containers. It only receives: nobody can send
-// anything through it.
+// Mail (section 19): the hub takes emails for the mailboxes of the boxes and keeps each of them as a folder, which
+// the box finds in its container. It only receives: nobody can send anything through it.
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -13,17 +12,13 @@ import { SMTPServer, type SMTPServerSession } from 'smtp-server';
 import { config } from './config.ts';
 import { dataFolder, isDoor } from './containers.ts';
 import { all, get, run, tx } from './db.ts';
-import type { Delivery, Known } from './email.ts';
+import type { Delivery } from './email.ts';
+import { mailData } from './places.ts';
 
-export type Mailbox = {
-  id: number;
-  name: string;
-  // What stands before the domain.
-  address: string;
-  created_at: number;
-};
+// `address` is what stands before the domain.
+export type Mailbox = { id: number; box_id: number; name: string; address: string };
 // `folder` is the name of its folder in the one of the mailbox.
-export type Email = Known & { id: number; mailbox_id: number; at: number; folder: string };
+type Email = { id: number; mailbox_id: number; folder: string };
 
 // How large an email may be: what most others take.
 const LARGEST = 25 * 1024 * 1024;
@@ -34,7 +29,8 @@ const DRAFT = 'draft-';
 // ---------- mailboxes (ML-1, ML-2) ----------
 
 const ROOT = 'mail';
-export const mailboxData = (mailboxId: number) => `${ROOT}/${mailboxId}`;
+// Where a mailbox is in the data of the hub. The box finds it under its name in /mail.
+export const mailboxData = ({ box_id, name }: Pick<Mailbox, 'box_id' | 'name'>) => `${mailData(box_id)}/${name}`;
 
 export const addressOf = ({ address }: Pick<Mailbox, 'address'>) => (config.mailDomain ? `${address}@${config.mailDomain}` : address);
 
@@ -44,38 +40,33 @@ export const mailRecord = () => ({ type: 'MX', name: config.mailDomain || null, 
 // Letters and digits that are not taken for each other.
 const LETTERS = 'abcdefghijkmnpqrstuvwxyz23456789';
 
-export function createMailbox(name: string): number {
+export function createMailbox(boxId: number, name: string): Mailbox {
   const address = `${name}-${Array.from(crypto.randomBytes(8), (byte) => LETTERS[byte % LETTERS.length]).join('')}`;
-  const { id } = run('INSERT INTO mailboxes (name, address, created_at) VALUES (?, ?, ?)', name, address, Date.now());
-  makeFolder(id);
-  return id;
+  const { id } = run('INSERT INTO mailboxes (box_id, name, address) VALUES (?, ?, ?)', boxId, name, address);
+  const mailbox = get<Mailbox>('SELECT * FROM mailboxes WHERE id = ?', id)!;
+  makeFolder(mailboxData(mailbox));
+  return mailbox;
 }
 
-// Whatever user the container of an agent has must be able to read it.
-export function makeFolder(mailboxId: number): void {
-  const folder = dataFolder(mailboxData(mailboxId));
-  fs.mkdirSync(folder, { recursive: true });
-  fs.chmodSync(folder, 0o755);
+// Whatever user the container of a box has must be able to read it.
+export function makeFolder(sub: string): string {
+  fs.mkdirSync(dataFolder(sub), { recursive: true });
+  fs.chmodSync(dataFolder(sub), 0o755);
+  return sub;
 }
 
-export function removeMailbox(id: number): void {
-  run('DELETE FROM mailboxes WHERE id = ?', id);
-  fs.rmSync(dataFolder(mailboxData(id)), { recursive: true, force: true });
+export function removeMailbox(mailbox: Mailbox): void {
+  run('DELETE FROM mailboxes WHERE id = ?', mailbox.id);
+  fs.rmSync(dataFolder(mailboxData(mailbox)), { recursive: true, force: true });
 }
 
-// The mailboxes that an agent can read, by name (ML-6).
-export const mailboxesOf = (agentId: number) => all<Mailbox>('SELECT m.* FROM agent_mailboxes a JOIN mailboxes m ON m.id = a.mailbox_id WHERE a.agent_id = ? ORDER BY m.name', agentId);
-
-// Whether something came to one of these mailboxes of the agent after this email (ML-7).
-export const hasNewEmail = (agentId: number, names: string[], after: number) => !!get(
-  `SELECT 1 FROM emails e JOIN mailboxes m ON m.id = e.mailbox_id JOIN agent_mailboxes a ON a.mailbox_id = m.id
-   WHERE a.agent_id = ? AND e.id > ? AND m.name IN (${names.map(() => '?')}) LIMIT 1`, agentId, after, ...names);
+export const mailboxesOf = (boxId: number) => all<Mailbox>('SELECT * FROM mailboxes WHERE box_id = ? ORDER BY name', boxId);
 
 const mailboxAt = (address: string) => {
   const at = address.lastIndexOf('@');
   return domainToASCII(address.slice(at + 1)) === config.mailDomain ? get<Mailbox>('SELECT * FROM mailboxes WHERE address = ?', address.slice(0, at).toLowerCase()) : undefined;
 };
-const placeOf = ({ mailbox_id, folder }: Pick<Email, 'mailbox_id' | 'folder'>) => path.join(dataFolder(mailboxData(mailbox_id)), folder);
+const placeOf = ({ mailbox_id, folder }: Pick<Email, 'mailbox_id' | 'folder'>) => path.join(dataFolder(mailboxData(get<Mailbox>('SELECT * FROM mailboxes WHERE id = ?', mailbox_id)!)), folder);
 
 // ---------- taking an email (ML-3) ----------
 
@@ -96,7 +87,7 @@ function memoryOf(pid?: number): number {
 let reading = 0;
 const queue: (() => void)[] = [];
 
-async function read(raw: Buffer, folder: string, at: Date, delivery: Delivery): Promise<Known> {
+async function read(raw: Buffer, folder: string, at: Date, delivery: Delivery): Promise<string> {
   if (reading >= AT_ONCE) await new Promise<void>((resolve) => queue.push(resolve));
   reading++;
   try {
@@ -118,26 +109,26 @@ async function read(raw: Buffer, folder: string, at: Date, delivery: Delivery): 
     console.error(`An email could not be read and is kept as it came: ${String(e.message).split('\n')[0]}`);
     fs.rmSync(folder, { recursive: true, force: true });
     fs.mkdirSync(folder, { recursive: true });
-    const known: Known = { sender: delivery.envelope || 'unknown', subject: '(could not be read)', confirmed: null, attachments: [{ name: 'email.eml', size: raw.length }] };
+    const sender = (delivery.envelope || 'unknown').replace(/\s+/g, ' ');
     fs.writeFileSync(path.join(folder, 'email.eml'), raw);
-    fs.writeFileSync(path.join(folder, 'email.md'), `From: ${known.sender.replace(/\s+/g, ' ')}\nSender: NOT CONFIRMED, anybody can have written this email\nSubject: ${known.subject}\nReceived: ${at.toISOString()}\n\nThe hub could not read this email. It is in email.eml as it came.\n`);
-    return known;
+    fs.writeFileSync(path.join(folder, 'email.md'), `From: ${sender}\nSender: NOT CONFIRMED, anybody can have written this email\nSubject: (could not be read)\nReceived: ${at.toISOString()}\n\nThe hub could not read this email. It is in email.eml as it came.\n`);
+    return '';
   } finally {
     reading--;
     queue.shift()?.();
   }
 }
 
-// Puts an email that was read into `folder` into a mailbox. It is copied to where no agent looks and
+// Puts an email that was read into `folder` into a mailbox. It is copied to where no box looks and
 // then renamed, so that nobody sees a part. Its number is taken for good before that: the numbers grow
-// in the order in which agents can see the emails, and none stands for two.
-function keep(mailbox: Mailbox, folder: string, at: Date, hash: string, { sender, subject, confirmed, attachments }: Known): void {
+// in the order in which boxes can see the emails, and none stands for two.
+function keep(mailbox: Mailbox, folder: string, at: Date, hash: string, subject: string): void {
   const copy = `${folder}-${mailbox.id}`;
   try {
     fs.cpSync(folder, copy, { recursive: true });
     const about = [...subject.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-')].slice(0, 50).join('').replace(/^-|-$/g, '');
     const [id, name] = tx(() => {
-      const { id } = run('INSERT INTO emails (mailbox_id, at, sender, subject, confirmed, attachments, hash) VALUES (?, ?, ?, ?, ?, ?, ?)', mailbox.id, at.getTime(), sender, subject, confirmed, JSON.stringify(attachments), hash);
+      const { id } = run('INSERT INTO emails (mailbox_id, at, hash) VALUES (?, ?, ?)', mailbox.id, at.getTime(), hash);
       const name = [String(id).padStart(6, '0'), at.toISOString().slice(0, 10), about].filter(Boolean).join('-');
       run('UPDATE emails SET folder = ? WHERE id = ?', name, id);
       return [id, name] as const;
@@ -198,9 +189,9 @@ async function store(raw: Buffer, { envelope, remoteAddress, hostNameAppearsAs }
   const folder = dataFolder(`${ROOT}/${DRAFT}${crypto.randomUUID()}`);
   const at = new Date();
   try {
-    const known = await read(raw, folder, at, { ip: remoteAddress, helo: hostNameAppearsAs, envelope: envelope.mailFrom ? envelope.mailFrom.address : '' });
+    const subject = await read(raw, folder, at, { ip: remoteAddress, helo: hostNameAppearsAs, envelope: envelope.mailFrom ? envelope.mailFrom.address : '' });
     // Meanwhile the same may have come over another connection, or a mailbox may be gone.
-    for (const mailbox of missing()) keep(mailbox, folder, at, hash, known);
+    for (const mailbox of missing()) keep(mailbox, folder, at, hash, subject);
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
   }
@@ -300,14 +291,6 @@ export function stopMail(): void {
 }
 
 // ---------- what is kept (ML-8) ----------
-
-export function parseEmail(row: any): Email {
-  const { hash, attachments, ...email } = row;
-  return { ...email, attachments: JSON.parse(attachments) };
-}
-
-// A file of an email: its text, or one that was attached.
-export const readEmail = (email: Email, file = 'email.md') => fs.readFileSync(path.join(placeOf(email), file));
 
 export function removeEmailsBefore(time: number): void {
   for (const email of all<Email>('SELECT id, mailbox_id, folder FROM emails WHERE at < ?', time)) {

@@ -1,62 +1,64 @@
 // Settings of the whole hub.
 import { useEffect, useState, type FormEvent } from 'react';
-import { run, useOp } from '@/lib/api.ts';
+import { LogOut } from 'lucide-react';
+import { run, signOut, useOp } from '@/lib/api.ts';
+import { SignInState } from '@/components/claude.tsx';
+import { Copyable, Field } from '@/components/fields.tsx';
+import { Loading, Note, Page, Section } from '@/components/page.tsx';
 import { Button } from '@/components/ui/button.tsx';
 import { Input } from '@/components/ui/input.tsx';
-import { SignInState } from '@/components/claude.tsx';
-import { Field } from '@/components/fields.tsx';
-import { Loading, Note, Page, Section } from '@/components/page.tsx';
 
-type Settings = { approval_wait_s: number; idle_s: number; stop_s: number; journal_days: number };
+// What a hub that does not know its own name can go by: the name at which it was opened.
+const opened = location.hostname.includes('.') && !/^[\d.]+$/.test(location.hostname) ? location.hostname : 'grimbox.example.com';
+
+// Whether the hub takes emails, and what has to stand in the DNS so that they find it.
+function Mail() {
+  const { data } = useOp<{ domain: string | null; error: string | null; dns: { type: string; name: string | null; value: string | null; priority: number } }>('mail_get');
+  if (!data) return <Loading />;
+  const { domain, error, dns } = data;
+  const rows = [['Type', dns.type], ['Name', dns.name ?? `in.${opened}`], ['Value', dns.value ?? opened], ['Priority', String(dns.priority)]];
+  return (
+    <div className="flex flex-col gap-3 text-[13px]">
+      {error && <Note kind="bad">{error}</Note>}
+      {domain ? <p>It takes emails for <code>{domain}</code>. A box gets its addresses in its settings.</p> : <Note>The hub does not know its own name, so it takes no emails. Start it with <Copyable text={`GRIMBOX_PUBLIC_URL=https://${opened}`} /></Note>}
+      <p className="text-muted-foreground">Emails find it by this record, which you add where your domain is managed. Port 25 of the server has to be open.</p>
+      <dl className="grid w-fit grid-cols-[auto_1fr] items-center gap-x-6 gap-y-1.5" data-testid="dns">
+        {rows.map(([name, value]) => <div key={name} className="contents"><dt className="text-muted-foreground">{name}</dt><dd><Copyable text={value} /></dd></div>)}
+      </dl>
+    </div>
+  );
+}
 
 export function SettingsPage() {
-  const { data, error } = useOp<Settings>('settings_get');
-  const [s, setS] = useState<Record<string, string> | null>(null);
-  useEffect(() => {
-    if (data && !s) setS({ wait_min: String(data.approval_wait_s / 60), idle_s: String(data.idle_s), stop_s: String(data.stop_s), journal_days: String(data.journal_days) });
-  }, [data]);
-  const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement>) => setS({ ...s!, [k]: e.target.value });
-  const save = (changes: () => Partial<Settings>, done: string) => (e: FormEvent) => {
+  const { data, error } = useOp<{ approval_wait_s: number; journal_days: number }>('settings_get');
+  const [form, setForm] = useState<{ minutes: string; days: string }>();
+  useEffect(() => { if (data && !form) setForm({ minutes: String(data.approval_wait_s / 60), days: String(data.journal_days) }); }, [data]);
+  const save = (e: FormEvent) => {
     e.preventDefault();
-    run('settings_update', changes(), done);
+    void run('settings_update', { approval_wait_s: Math.round(Number(form!.minutes) * 60), journal_days: Number(form!.days) }, 'Settings saved');
   };
   return (
-    <Page crumbs={[{ label: 'Settings' }]} title="Settings" description="Settings of the whole hub.">
+    <Page title="Settings" actions={<Button size="sm" variant="outline" onClick={() => signOut()}><LogOut />Sign out</Button>}>
       {error && <Note kind="bad">{error.message}</Note>}
-      {!s ? !error && <Loading /> : (
-        <div className="max-w-[560px]">
-          <Section title="Approvals">
-            <form className="flex flex-col gap-4" onSubmit={save(() => ({ approval_wait_s: Math.round(Number(s.wait_min) * 60) }), 'Waiting time saved')}>
-              <Field label="A request waits, in minutes" hint="After this the call fails and the agent receives an error.">
-                <Input type="number" min={0.1} step="any" name="approval-wait" className="max-w-[160px]" value={s.wait_min} onChange={set('wait_min')} />
+      <div className="max-w-[620px]">
+        <Section title="Claude" description="All boxes use this sign-in, and none of them gets to see it. A box that has a token or a key among its variables signs in with that.">
+          <SignInState />
+        </Section>
+        <Section title="Mail"><Mail /></Section>
+        {form && (
+          <Section title="Times">
+            <form className="flex flex-col gap-4" onSubmit={save}>
+              <Field label="What needs approval waits, in minutes" hint="After that the call fails, and Claude is told so.">
+                <Input type="number" min={0.1} step="any" name="approval-wait" className="max-w-[160px]" value={form.minutes} onChange={(e) => setForm({ ...form, minutes: e.target.value })} />
+              </Field>
+              <Field label="The journal is kept, in days" hint="Older entries are deleted, and emails with them.">
+                <Input type="number" min={1} name="retention" className="max-w-[160px]" value={form.days} onChange={(e) => setForm({ ...form, days: e.target.value })} />
               </Field>
               <div><Button type="submit" variant="outline">Save</Button></div>
             </form>
           </Section>
-          <Section title="Claude" description="All agents use this sign-in, and none of them gets to see it. An agent that has a token or a key among its variables signs in with that.">
-            <SignInState />
-          </Section>
-          <Section title="Containers">
-            <form className="flex flex-col gap-4" onSubmit={save(() => ({ idle_s: Number(s.idle_s), stop_s: Number(s.stop_s) }), 'Defaults saved')}>
-              <Field label="Idle time, seconds" hint="A server, a function or an agent sleeps after this long without use, unless it sets its own.">
-                <Input type="number" min={1} name="idle" className="max-w-[160px]" value={s.idle_s} onChange={set('idle_s')} />
-              </Field>
-              <Field label="Stop time, seconds" hint="Time to save state when stopped, before a kill.">
-                <Input type="number" min={0} name="stop" className="max-w-[160px]" value={s.stop_s} onChange={set('stop_s')} />
-              </Field>
-              <div><Button type="submit" variant="outline">Save</Button></div>
-            </form>
-          </Section>
-          <Section title="Journal">
-            <form className="flex flex-col gap-4" onSubmit={save(() => ({ journal_days: Number(s.journal_days) }), 'Retention saved')}>
-              <Field label="Keep entries, days" hint="Older entries are deleted, and ended approval requests and emails with them.">
-                <Input type="number" min={1} name="retention" className="max-w-[160px]" value={s.journal_days} onChange={set('journal_days')} />
-              </Field>
-              <div><Button type="submit" variant="outline">Save</Button></div>
-            </form>
-          </Section>
-        </div>
-      )}
+        )}
+      </div>
     </Page>
   );
 }

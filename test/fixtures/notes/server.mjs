@@ -28,6 +28,7 @@ const tools = [
     name: 'send_message',
     description: 'Sends a message to a channel. Returns what it received.',
     inputSchema: {
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
       type: 'object',
       properties: { channel: { type: 'string' }, text: { type: 'string' }, urgent: { type: 'boolean' } },
       required: ['channel', 'text'],
@@ -37,6 +38,17 @@ const tools = [
     name: 'token_status',
     description: 'Tells whether the NOTES_TOKEN value is set, without revealing it.',
     inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'set_limit',
+    description: 'Says nothing of what amount has to be. Returns what it received.',
+    inputSchema: { type: 'object', properties: { amount: { description: 'How much' } } },
+  },
+  {
+    name: 'slow_answer',
+    description: 'Describes its answer in a way that keeps busy whoever looks whether it is like that.',
+    inputSchema: { type: 'object', properties: {} },
+    outputSchema: { type: 'object', properties: { said: { type: 'string', pattern: '^(a+)+$' } } },
   },
   {
     name: 'fail',
@@ -57,6 +69,9 @@ function call(name, args) {
       return text(`Saved note ${notes.length}.`);
     case 'list_notes':
       return { content: [{ type: 'text', text: JSON.stringify({ notes }) }], structuredContent: { notes } };
+    case 'slow_answer':
+      return { ...text('See there.'), structuredContent: { said: `${'a'.repeat(40)}!` } };
+    case 'set_limit':
     case 'send_message':
       return text(JSON.stringify({ received: args }));
     case 'token_status': {

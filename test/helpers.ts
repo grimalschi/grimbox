@@ -1,11 +1,15 @@
 // Shared test helpers: start a real hub process, call its operations, connect a real MCP client.
+import crypto from 'node:crypto';
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { dump } from 'js-yaml';
 import nodemailer from 'nodemailer';
+import { WebSocket } from 'ws';
+import type { Item } from '../src/chat-item.ts';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const PASSWORD = 'test-password';
@@ -20,7 +24,7 @@ export function port(): number {
   return nextPort++;
 }
 
-// The files of test/fixtures/<dir>, as the files of a files server or of a function.
+// The files of test/fixtures/<dir>, as the files of a container.
 export function exampleFiles(dir: string): { path: string; content: string }[] {
   const base = path.join(ROOT, 'test', 'fixtures', dir);
   return fs.readdirSync(base).map((f) => ({ path: f, content: fs.readFileSync(path.join(base, f), 'utf8') }));
@@ -60,7 +64,7 @@ export function dockerHostAddress(): string {
 
 // With `network` the hub runs in a container on this Docker network and keeps its data in a volume, as
 // Docker Compose runs it, but from the present source and with the runtime of the test.
-export async function startHub(name: string, opts: { port?: number; dataDir?: string; prefix?: string; password?: string; host?: string; network?: string; env?: Record<string, string> } = {}) {
+export async function startHub(name: string, opts: { port?: number; dataDir?: string; prefix?: string; password?: string; host?: string; network?: string; env?: Record<string, string>; brokenOffAt?: string } = {}) {
   const p = opts.port ?? port();
   const dataDir = opts.dataDir ?? path.join(ROOT, '.test-data', `${name}-${Date.now()}`);
   const prefix = opts.prefix ?? `${process.env.GRIMBOX_DOCKER_PREFIX ?? 'grimbox-test-'}${name}-`;
@@ -69,7 +73,7 @@ export async function startHub(name: string, opts: { port?: number; dataDir?: st
   let output = '';
   let password = opts.password ?? PASSWORD;
 
-  async function launch(): Promise<void> {
+  async function launch(until = 'grimbox listening'): Promise<void> {
     const main = path.join(ROOT, 'src/main.ts');
     const env: Record<string, string> = {
       GRIMBOX_ADMIN_PASSWORD: password,
@@ -88,7 +92,18 @@ export async function startHub(name: string, opts: { port?: number; dataDir?: st
       : spawn(process.execPath, [main], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout!.on('data', (d) => { output += d; });
     child.stderr!.on('data', (d) => { output += d; });
-    await waitFor('the hub to listen', () => output.includes('grimbox listening'), 20_000);
+    await waitFor(`the hub to say “${until}”`, () => output.includes(until), 20_000);
+  }
+  // An abrupt end: nothing is cleaned up.
+  async function kill(): Promise<void> {
+    const exited = new Promise((r) => child.once('exit', r));
+    child.kill('SIGKILL');
+    await exited;
+  }
+  // The first start can be broken off as soon as the hub says something.
+  if (opts.brokenOffAt) {
+    await launch(opts.brokenOffAt);
+    await kill();
   }
   await launch();
 
@@ -117,6 +132,7 @@ export async function startHub(name: string, opts: { port?: number; dataDir?: st
     dataDir,
     prefix,
     output: () => output,
+    cookie: () => cookie,
     // Calls an operation as the web interface does.
     op: post,
     // Opens the admin's session.
@@ -133,12 +149,7 @@ export async function startHub(name: string, opts: { port?: number; dataDir?: st
       child.kill('SIGTERM');
       await exited;
     },
-    // An abrupt end: nothing is cleaned up.
-    async kill(): Promise<void> {
-      const exited = new Promise((r) => child.once('exit', r));
-      child.kill('SIGKILL');
-      await exited;
-    },
+    kill,
     // Starts the hub again, with another admin password if one is given.
     async start(newPassword?: string): Promise<void> {
       output = '';
@@ -155,6 +166,7 @@ export async function startHub(name: string, opts: { port?: number; dataDir?: st
       for (const c of hub.containers()) docker('rm', '-f', c);
       const images = docker('images', '--format', '{{.Repository}}:{{.Tag}}', '--filter', `reference=${prefix}*`);
       for (const i of images.split('\n').filter(Boolean)) docker('rmi', '-f', i);
+      for (const v of docker('volume', 'ls', '--filter', `label=grimbox.hub=${prefix}`, '--format', '{{.Name}}').split('\n').filter(Boolean)) docker('volume', 'rm', '-f', v);
       if (opts.network) {
         docker('volume', 'rm', '-f', `${prefix}data`);
         for (const n of docker('network', 'ls', '--filter', `label=grimbox.hub=${prefix}`, '--format', '{{.Name}}').split('\n').filter(Boolean)) docker('network', 'rm', n);
@@ -189,93 +201,156 @@ export function madeUpInternet(name: string, sites: string[], env: string[] = []
   return { network, site, certificate, remove };
 }
 
-// Keeps an image that the hub has built, so that the next run finds its layers.
-export function keepImage(image: string, as: string): void {
-  const [kept, before] = [`grimbox-test-cache:${as}`, docker('images', '-q', `grimbox-test-cache:${as}`)];
-  docker('tag', image, kept);
-  // One that something still uses stays.
-  if (before && before !== docker('images', '-q', kept)) try { docker('rmi', before); } catch {}
+// ---------- boxes ----------
+
+// A small container for boxes, which starts sooner than those of the hub.
+export const SMALL = [{ path: 'Dockerfile', content: 'FROM node:24-alpine\nRUN apk add --no-cache git\n' }];
+
+// Runs a command in the container of a box, and says whether it failed and what it printed. It goes on while this
+// process serves others.
+export function inBox(hub: Hub, id: number, command: string[], input = ''): Promise<{ failed: boolean; out: string; err: string }> {
+  const child = spawn('docker', ['exec', '-i', '--user', '1000', `${hub.prefix}box-${id}`, ...command], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const said = { out: '', err: '' };
+  child.stdout.on('data', (d) => { said.out += d; });
+  child.stderr.on('data', (d) => { said.err += d; });
+  child.stdin.on('error', () => {}).end(input);
+  return new Promise((resolve) => child.on('close', (code) => resolve({ failed: code !== 0, out: said.out.trim(), err: said.err.trim() })));
 }
 
-// Gives a template the packages of its interface, as the image of the hub has them.
-export function installPackages(template: string): void {
-  const folder = `agent/templates/${template}/interface`;
-  if (fs.existsSync(path.join(ROOT, folder, 'node_modules'))) return;
-  docker('run', '--rm', '--user', `${process.getuid!()}`, '-e', 'HOME=/tmp', '-v', `${path.join(ROOT, 'agent')}:/agent`, '-w', `/${folder}`,
-    'oven/bun:1-slim', 'bun', 'install', '--frozen-lockfile', '--config=/agent/files/interface/bunfig.toml');
+// Puts files into the folder of a box that runs.
+export async function put(hub: Hub, id: number, files: Record<string, string>): Promise<void> {
+  for (const [name, content] of Object.entries(files)) {
+    const { failed, err } = await inBox(hub, id, ['sh', '-c', 'mkdir -p "$(dirname "$0")" && cat > "$0"', `/workspace/${name}`], content);
+    if (failed) throw new Error(err);
+  }
 }
 
-// Keeps the packages of an interface with its template, where the agents of the next run find them.
-// They are left alone while they are the right ones, because another test may be copying them.
-export function keepPackages(folder: string, template: string): void {
-  const kept = path.join(ROOT, 'agent/templates', template, 'interface/node_modules');
-  const [mark, lock] = [path.join(kept, '.kept'), fs.readFileSync(path.join(folder, 'interface/bun.lock'), 'utf8')];
-  if (fs.existsSync(mark) && fs.readFileSync(mark, 'utf8') === lock) return;
-  fs.rmSync(kept, { recursive: true, force: true });
-  fs.cpSync(path.join(folder, 'interface/node_modules'), kept, { recursive: true, verbatimSymlinks: true });
-  fs.writeFileSync(mark, lock);
+// Waits until a box runs, or says why it does not.
+export async function isUp(hub: Hub, id: number, timeoutMs = 240_000): Promise<void> {
+  await waitFor(`box ${id} to run`, async () => {
+    const { state, error } = await hub.op('box_get', { id });
+    if (error) throw new Error(`The box could not be started: ${error}`);
+    return state === 'running';
+  }, timeoutMs);
 }
 
-export async function mcpClient(endpointUrl: string, key: string): Promise<Client> {
-  const client = new Client({ name: 'test-agent', version: '1.0.0' });
-  await client.connect(new StreamableHTTPClientTransport(new URL(endpointUrl), {
-    requestInit: { headers: { Authorization: `Bearer ${key}` } },
-  }));
+// Wakes a box, which stays awake from then on.
+export async function awake(hub: Hub, id: number): Promise<void> {
+  await hub.op('box_update', { id, idle_s: 300 });
+  if ((await hub.op('box_get', { id })).state !== 'running') await hub.op('box_restart', { id });
+  await isUp(hub, id);
+}
+
+// Makes what a box offers take effect, as Claude in it would, and returns what the box is told.
+export async function publish(hub: Hub, id: number, offers: object | string): Promise<string> {
+  await put(hub, id, { 'box.yaml': typeof offers === 'string' ? offers : dump(offers, { noRefs: true }) });
+  const { out, err } = await inBox(hub, id, ['hub', 'publish']);
+  return out + err;
+}
+
+// Makes a box with these files in its folder, and publishes what it offers. An idle time holds from then on.
+export async function makeBox(hub: Hub, name: string, { files = {}, offers, idle_s, ...more }: { files?: Record<string, string>; offers?: object | string; idle_s?: number; [field: string]: unknown } = {}): Promise<number> {
+  const { id } = await hub.op('box_create', { name, container: 'own', files: SMALL, sites: null, ...more });
+  await isUp(hub, id);
+  await put(hub, id, files);
+  const said = offers && await publish(hub, id, offers);
+  if (said && /^NOTHING/.test(said)) throw new Error(said);
+  if (idle_s) await hub.op('box_update', { id, idle_s });
+  return id;
+}
+
+// The variables with which Claude Code in a box asks a stand-in in place of the model.
+export const askingModel = ({ url }: { url: string }) => Object.entries({ ANTHROPIC_BASE_URL: url, ANTHROPIC_AUTH_TOKEN: 'any' }).map(([name, value]) => ({ name, value }));
+
+// Talks with Claude in a box as the web interface does, in a new chat or in the one that is given.
+export async function openChat(hub: Hub, box: number, chat: string = crypto.randomUUID()) {
+  const socket = new WebSocket(`${hub.url.replace('http', 'ws')}/api/live`, { headers: { Cookie: hub.cookie() } });
+  const heard: any[] = [];
+  socket.on('message', (data) => { heard.push(JSON.parse(String(data))); });
+  await new Promise<void>((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
+  const send = (order: object) => socket.send(JSON.stringify({ box, ...order }));
+  let turn = 0;
+  // All that stands in the chat, as it is now.
+  const items = async (): Promise<Item[]> => {
+    send({ open: chat, turn: ++turn });
+    return (await waitFor('the chat', () => heard.findLast((m) => m.chat?.id === chat && m.turn === turn))).chat.items;
+  };
+  return {
+    id: chat, heard, items, send,
+    // Says something, and returns what was done and said since then once Claude has ended its work.
+    say: async (text: string): Promise<Item[]> => {
+      const from = heard.length;
+      const said = crypto.randomUUID();
+      send({ to: chat, say: { id: said, text }, turn });
+      await waitFor('Claude to end its work', () => {
+        const states = heard.slice(from).filter((m) => m.id === chat && m.state).map((m) => m.state);
+        return states.includes('working') && states.at(-1) === 'idle';
+      }, 120_000);
+      const all = await items();
+      return all.slice(all.findIndex((item) => item.id === said) + 1);
+    },
+    close: () => socket.close(),
+  };
+}
+
+// The slot of a box by its name, and connecting another box to it.
+export const slotOf = async (hub: Hub, box: number, name: string) => (await hub.op('box_get', { id: box })).slots.find((s: any) => s.name === name);
+export async function connect(hub: Hub, box: number, slot: { id: number }, values: Record<string, string> = {}, name?: string): Promise<{ id: number; name: string; error: string | null }> {
+  return hub.op('slot_connect', { box_id: box, slot_id: slot.id, values, ...(name && { name }) });
+}
+
+// One of the connections of a box as Claude Code in it finds it: an MCP server at an address of the hub, with what
+// proves which box it is. The box has to have been started once.
+export function serverOf(hub: Hub, box: number, connection: string): { url: string; headers: Record<string, string> } {
+  return JSON.parse(fs.readFileSync(path.join(hub.dataDir, 'boxes', String(box), 'system', 'managed-mcp.json'), 'utf8')).mcpServers[connection];
+}
+export async function clientOf(hub: Hub, box: number, connection: string): Promise<Client> {
+  const { url, headers } = serverOf(hub, box, connection);
+  const client = new Client({ name: 'test-box', version: '1.0.0' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers } }));
   return client;
 }
 
 export function textOf(result: any): string {
   return (result.content ?? []).map((c: any) => c.text ?? '').join('\n');
 }
-
-// Creates a files server from test/fixtures/notes, a connection, confirms and enables all tools,
-// attaches it to a new endpoint and issues a key.
-export async function setupNotes(hub: Hub, opts: { endpoint?: string; values?: Record<string, string>; idle_s?: number; connection?: string; evalCode?: boolean } = {}) {
-  const server = await hub.op('server_create', {
-    name: `Notes ${Date.now()}`,
-    kind: 'files',
-    files: exampleFiles('notes'),
-    fields: [{ name: 'NOTES_TOKEN', description: 'Token', secret: true, required: false }],
-    idle_s: opts.idle_s ?? null,
-    stop_s: 5,
-  });
-  const conn = await hub.op('connection_create', { name: opts.connection ?? 'notes', server_id: server.id, values: opts.values ?? {} });
-  if (conn.error) throw new Error(`Connection failed: ${conn.error}`);
-  await confirmTools(hub, conn.id);
-  await hub.op('tool_enable', { connection_id: conn.id });
-  const ep = await hub.op('endpoint_create', { name: opts.endpoint ?? 'main' });
-  if (opts.evalCode) await hub.op('endpoint_update', { id: ep.id, eval_code: true });
-  await hub.op('endpoint_attach', { endpoint_id: ep.id, connection_id: conn.id });
-  const key = await hub.op('key_issue', { endpoint_id: ep.id, label: 'test agent' });
-  return { serverId: server.id, connectionId: conn.id, endpointId: ep.id, key: key.key, endpointUrl: `${hub.url}/mcp/${opts.endpoint ?? 'main'}` };
+// What a call returns, or why it was refused.
+export async function call(client: Client, name: string, args: object = {}): Promise<any> {
+  const r = await client.callTool({ name, arguments: args as Record<string, unknown> });
+  return r.isError ? { refused: textOf(r) } : r.structuredContent ?? textOf(r);
 }
 
-// Confirms the definitions of a connection's tools as the admin does: after looking at them (TL-7).
-export async function confirmTools(hub: Hub, connectionId: number, names?: string[]): Promise<void> {
-  const { review } = await hub.op('connection_get', { id: connectionId });
-  await hub.op('tool_confirm', { connection_id: connectionId, review, ...(names ? { names } : {}) });
+// A box with the MCP server of test/fixtures/notes, a slot that shows all of its tools, and another box that is
+// connected to it. `rules` are what restricts the tools, and can be changed with `restrict`.
+const NOTES = ['add_note', 'list_notes', 'send_message', 'set_limit', 'token_status', 'fail', 'count_notes'];
+type Rules = Record<string, object | null>;
+const notesOffer = (rules: Rules, more: object) => ({ slots: { notes: { title: 'Notes', mcp: 'node programs/server.mjs', ephemeral: true, tools: { ...Object.fromEntries(NOTES.map((name) => [name, null])), ...rules }, ...more } } });
+export async function setupNotes(hub: Hub, opts: { user?: string; values?: Record<string, string>; idle_s?: number; rules?: Rules; more?: object } = {}) {
+  const { user = 'User' } = opts;
+  const [{ content }] = exampleFiles('notes').filter(({ path }) => path === 'server.mjs');
+  const more = { ...(opts.values && { needs: Object.fromEntries(Object.keys(opts.values).map((name) => [name, 'secret'])) }), ...opts.more };
+  const [boxId, userId] = await Promise.all([
+    makeBox(hub, `Notes of ${user}`, { files: { 'programs/server.mjs': content }, offers: notesOffer(opts.rules ?? {}, more), ...(opts.idle_s && { idle_s: opts.idle_s }) }), makeBox(hub, user),
+  ]);
+  const slot = await slotOf(hub, boxId, 'notes');
+  const { id: connectionId, error } = await connect(hub, userId, slot, opts.values);
+  if (error) throw new Error(`The connection does not work: ${error}`);
+  return {
+    boxId, userId, slotId: slot.id as number, connectionId, client: () => clientOf(hub, userId, 'notes'),
+    restrict: (rules: Rules, others: object = {}) => publish(hub, boxId, notesOffer(rules, { ...more, ...others })),
+  };
 }
 
-// The two addresses that decide a waiting approval request; the hub hands them out like secrets (AD-11).
-export async function approvalAddresses(hub: Hub, id: number): Promise<{ approve_url: string; reject_url: string }> {
-  const address = async (name: string) => (await hub.op('secret_show', { kind: 'approval_address', id, name })).value;
-  return { approve_url: await address('approve'), reject_url: await address('reject') };
+// The first thing that waits for the admin, and deciding about it.
+export const waiting = (hub: Hub): Promise<any> => waitFor('something to decide', async () => (await hub.op('approval_list'))[0]);
+export async function decide(hub: Hub, decision: 'approve' | 'always' | 'reject'): Promise<any> {
+  const { id, request } = await waiting(hub);
+  await hub.op('approval_decide', { id, decision });
+  return request;
 }
 
 // Sends an email as the server of a service does, encrypted, and returns what the hub answers.
 export function sendEmail(mailPort: number, email: Parameters<ReturnType<typeof nodemailer.createTransport>['sendMail']>[0], options: object = {}): Promise<string> {
   return nodemailer.createTransport({ host: '127.0.0.1', port: mailPort, requireTLS: true, tls: { rejectUnauthorized: false }, ...options })
     .sendMail(email).then(({ response }) => response, (e) => e.response ?? e.message);
-}
-
-// Sets rules on one tool of a connection; what is not given stays as it is.
-export function setRules(hub: Hub, connectionId: number, name: string, rules: Record<string, unknown>): Promise<unknown> {
-  return hub.op('tool_rules_set', { connection_id: connectionId, name, ...rules });
-}
-
-// Creates a function from test/fixtures/function.
-export async function setupFunction(hub: Hub, name: string, env: { name: string; value: string; secret?: boolean }[] = [], more: Record<string, unknown> = {}) {
-  const fn = await hub.op('function_create', { name, kind: 'files', files: exampleFiles('function'), env: [{ name: 'NAME', value: name }, ...env], stop_s: 3, ...more });
-  if (fn.error) throw new Error(`Function failed: ${fn.error}`);
-  return fn.id as number;
 }

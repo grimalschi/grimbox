@@ -1,7 +1,6 @@
 // How times, durations and counts are written.
 
-export function ago(ms: number | null | undefined): string {
-  if (!ms) return 'never';
+export function ago(ms: number): string {
   const s = Math.round((Date.now() - ms) / 1000);
   if (s < 10) return 'just now';
   if (s < 60) return `${s} s ago`;
@@ -24,19 +23,21 @@ export function duration(ms: number | null | undefined): string {
   return `${Math.round(ms / 60_000)} min`;
 }
 
-export function size(bytes: number): string {
-  if (bytes < 1000) return `${bytes} B`;
-  if (bytes < 1_000_000) return `${Math.round(bytes / 1000)} KB`;
-  return `${(bytes / 1_000_000).toFixed(1)} MB`;
+export const clock = (at: number) => new Date(at).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const midnight = (at: number) => new Date(at).setHours(0, 0, 0, 0);
+const daysTo = (at: number) => Math.round((midnight(at) - midnight(Date.now())) / 86_400_000);
+export function dayOf(at: number): string {
+  const days = daysTo(at);
+  return ({ '-1': 'Yesterday', 0: 'Today', 1: 'Tomorrow' } as Record<number, string>)[days] ?? new Date(at).toLocaleDateString('en', { weekday: 'long', day: 'numeric', month: 'long', ...(Math.abs(days) > 300 && { year: 'numeric' }) });
 }
+// When something was, the more roughly the longer it is ago.
+export function spanOf(at: number): string {
+  const days = -daysTo(at);
+  if (days < 2) return days < 1 ? 'Today' : 'Yesterday';
+  return days < 7 ? 'This week' : new Date(at).toLocaleDateString('en', { month: 'long', year: 'numeric' });
+}
+export const moment = (at: number) => `${dayOf(at).replace(/^(Yesterday|Today|Tomorrow)$/, (day) => day.toLowerCase())} at ${clock(at)}`;
 
 export function plural(n: number, word: string, many = `${word}s`): string {
   return `${n} ${n === 1 ? word : many}`;
-}
-
-export function periodText(s: number): string {
-  for (const [n, name] of [[86400, 'day'], [3600, 'hour'], [60, 'minute'], [1, 'second']] as const) {
-    if (s % n === 0) return s / n === 1 ? name : `${s / n} ${name}s`;
-  }
-  return `${s} seconds`;
 }

@@ -1,7 +1,7 @@
-// The agents in their folders: what is seen of them, and where something goes that is moved.
+// The boxes in their folders: what is seen of them, and where something goes that is moved.
 import type { Point } from '@/lib/drag.ts';
 
-export type Entry = { kind: 'agent' | 'folder'; id: number; name: string; holds?: Entry[] };
+export type Entry = { kind: 'box' | 'folder'; id: number; name: string; holds?: Entry[] };
 // A row of the list. `parent` is the row of the folder it stands in. An open folder that holds nothing has
 // a row without an entry below it.
 export type Row = { key: string; entry?: Entry; parent?: Row; index: number; depth: number; isLast: boolean };

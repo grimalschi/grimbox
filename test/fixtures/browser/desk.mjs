@@ -1,4 +1,4 @@
-// A session in the browser of the agent, which is signed in to a bank. Each answer offers what can be
+// A session in the browser of the box, which is signed in to a bank. Each answer offers what can be
 // done on the page that is open. It tells the numbers of the page and not the texts, because payers
 // have written them.
 import { execFileSync } from 'node:child_process';
@@ -23,7 +23,7 @@ const steps = {
   start(asked) {
     order = asked.order;
     browser('open', `${bank}/in?q=${order}`);
-    if (page('location.pathname') === '/login') return { error: 'The agent is not signed in to the bank.' };
+    if (page('location.pathname') === '/login') return { error: 'The box is not signed in to the bank.' };
     if (!page('!!document.querySelector("li a")')) return { error: 'There is no such order.' };
     browser('click', 'li a');
     browser('wait', '#left');

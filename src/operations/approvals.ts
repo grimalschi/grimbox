@@ -1,28 +1,27 @@
-// Operations on approval requests (section 10).
-import { listApprovals, decideById } from '../approvals.ts';
+// Operations on approvals (section 18).
+import { decide, listWaiting } from '../approvals.ts';
 import { operation, missing, id } from './registry.ts';
 
 operation({
   name: 'approval_list',
-  description: 'Lists the approval requests: the waiting ones, and the last hundred that ended with how each ended. Requests sent to an approval function are listed too. The addresses that decide a request are not listed: secret_show returns them.',
-  input: {
-    ended: { type: 'boolean', description: 'Whether to list the ended ones too; they are listed if this is left out' },
-  },
-  run: (b) => listApprovals(b.ended !== false),
+  reads: true,
+  description: 'Lists what waits for the decision of the admin: calls that a slot lets through only with approval, and sites that a box wants to reach. How others ended is in the journal, which journal_read returns with the outcome "approval".',
+  input: {},
+  run: () => listWaiting(),
 });
 
 operation({
   name: 'approval_decide',
-  description: 'Approves or rejects a waiting approval request. It does the same as a POST to the address of the request. A request for sites can also be approved with always: they are then put on the list of their container and stay open for good.',
+  description: 'Approves or rejects what waits. Sites can also be approved with always: they are then put on the list of the box and stay open for good. A box cannot decide about its own request.',
   input: {
     id,
     decision: { enum: ['approve', 'always', 'reject'] },
-    sites: { type: 'array', items: { type: 'string' }, description: 'Of a request for several sites, those that are approved; the others are rejected. All of them if this is left out' },
+    sites: { type: 'array', items: { type: 'string' }, description: 'Of several sites those that are approved; the others are rejected. All of them if this is left out' },
   },
   required: ['id', 'decision'],
   run: (b) => {
-    const result = decideById(b.id, b.decision, b.sites);
-    if (!result) throw missing(b.decision === 'always' || b.sites ? 'There is no such request for sites, and only those can be approved for good or in part.' : 'There is no such approval request.');
+    const result = decide(b.id, b.decision, b.sites);
+    if (!result) throw missing('There is nothing to decide with this identifier, or not in this way: only sites can be approved for good or in part.');
     return result;
   },
 });

@@ -5,14 +5,14 @@
 //   node dev/worktree.ts remove  stops it and deletes everything it has.
 //
 // What the hub of the main checkout is started with stands in the file dev/.env there.
-import { execFile, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { parseEnv, promisify } from 'node:util';
+import { parseEnv } from 'node:util';
 
 const IMAGE = 'node:24-slim';
 const SOCKET = '/var/run/docker.sock';
@@ -98,17 +98,16 @@ function copy({ data: to, prefix }: Settings): void {
   const original = new DatabaseSync(path.join(from, 'grimbox.db'), { readOnly: true });
   original.prepare('VACUUM INTO ?').run(part);
   original.close();
-  // What the other hub has planned or begun it does itself. What renews a sign-in works once, so it stays there.
+  // What the other hub has planned it does itself. What renews a sign-in works once, so it stays there.
   const db = new DatabaseSync(part);
   db.exec(`
-    UPDATE agents SET schedule = '[]';
-    DELETE FROM approvals WHERE status = 'waiting' OR untold;
+    UPDATE entries SET state = json_set(state, '$.isPaused', json('true')) WHERE section = 'tasks';
     UPDATE connections SET oauth = json_remove(oauth, '$.tokens.refresh_token');
   `);
   db.close();
   // With the images of the other hub the containers start at once.
   for (const image of docker('images', '--format', '{{.Repository}}:{{.Tag}}').split('\n')) {
-    const name = image.startsWith(theirs) && /^(?:agent|function|server)-\d+:.+/.exec(image.slice(theirs.length));
+    const name = image.startsWith(theirs) && /^box-\w+:.+/.exec(image.slice(theirs.length));
     if (name) docker('tag', image, prefix + name[0]);
   }
   // Last, because with it the copy counts as made.
@@ -117,17 +116,11 @@ function copy({ data: to, prefix }: Settings): void {
 
 // ---------- the hub ----------
 
-// Installs the packages, if others are wanted than there are, and builds the web interface. New agents are
-// given the packages of their interface as well, as by the image of the hub: they start without fetching any.
-function build(): Promise<unknown> {
+// Installs the packages, if others are wanted than there are, and builds the web interface.
+function build(): void {
   const [installed, wanted] = ['node_modules/.package-lock.json', 'package-lock.json'].map((file) => fs.statSync(path.join(here, file), { throwIfNoEntry: false })?.mtimeMs ?? 0);
-  const install = installed < wanted ? 'npm ci --prefer-offline --no-audit --no-fund --loglevel=error && ' : '';
-  const start = promisify(execFile);
-  return Promise.all([
-    start('sh', ['-c', `${install}npm run build -- --logLevel error`], { cwd: here }),
-    start('docker', ['run', '--rm', '--user', `${process.getuid!()}`, '-e', 'HOME=/tmp', '-v', `${here}/agent:/agent`, 'oven/bun:1-slim', 'sh', '-c',
-      'for folder in /agent/templates/*/interface; do cd $folder && bun install --frozen-lockfile --config=/agent/files/interface/bunfig.toml || exit; done']),
-  ]);
+  if (installed < wanted) run('npm', ['ci', '--prefer-offline', '--no-audit', '--no-fund', '--loglevel=error']);
+  run('npm', ['run', 'build', '--', '--logLevel', 'error']);
 }
 
 function stop(name: string): void {
@@ -139,25 +132,24 @@ function stop(name: string): void {
 async function up(): Promise<void> {
   const settings = isMain ? ofMain() : ofWorktree(ownPort() ?? await takePort());
   const { password, port, address, prefix, data } = settings;
-  const building = build();
+  build();
   fs.mkdirSync(data, { recursive: true });
   if (!isMain) {
     // The tests of several worktrees can run at once.
     fs.writeFileSync(path.join(here, '.env.test'), `GRIMBOX_TEST_PORT=${10_000 + (port - PORTS.first) * 200}\nGRIMBOX_DOCKER_PREFIX=${prefix}\n`);
     if (!fs.existsSync(path.join(data, 'grimbox.db'))) copy(settings);
   }
-  await building;
 
   const name = `${prefix}hub`;
   stop(name);
   const env = {
     GRIMBOX_ADMIN_PASSWORD: password, GRIMBOX_PUBLIC_URL: address, GRIMBOX_DOCKER_PREFIX: prefix, GRIMBOX_DATA: data,
-    GRIMBOX_HOST: '0.0.0.0', GRIMBOX_PORT: '8080', FRONT_PORT: String(port),
+    GRIMBOX_HOST: '0.0.0.0', GRIMBOX_PORT: String(port),
   };
   // In a container, as a hub is meant to be run, but with what is in this folder.
   run('docker', ['run', '-d', '--name', name, '--restart', 'unless-stopped', '--user', `${process.getuid!()}:${fs.statSync(SOCKET).gid}`,
     '-p', `127.0.0.1:${port}:${port}`, '-v', `${here}:${here}:ro`, '-w', here, '-v', `${data}:${data}`, '-v', `${SOCKET}:${SOCKET}`,
-    ...Object.keys(env).flatMap((variable) => ['-e', variable]), IMAGE, 'node', '--import', './dev/front.ts', 'src/main.ts'], env);
+    ...Object.keys(env).flatMap((variable) => ['-e', variable]), IMAGE, 'node', 'src/main.ts'], env);
   for (let tries = 0; tries < 150; tries++) {
     if (await fetch(`http://127.0.0.1:${port}/`).then(({ ok }) => ok, () => false)) return console.log(address);
     if (docker('inspect', '--format', '{{.RestartCount}}', name) !== '0') break;

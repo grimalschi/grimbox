@@ -1,7 +1,7 @@
-// Looks at a request to Claude while it is passed on, for an agent that is kept to a list of sites (HA-23).
+// Looks at a request to Claude while it is passed on, for a box that is kept to a list of sites (AI-4).
 // It stops where the request asks for something that would leave data with a stranger, and what Claude has
-// of it by then is not a whole request. The request is not changed and is nowhere in one piece, because an
-// agent can make it as long as it likes and of anything.
+// of it by then is not a whole request. The request is not changed and is nowhere in one piece, because a
+// box can make it as long as it likes and of anything.
 import { Transform } from 'node:stream';
 import { HttpError } from './http.ts';
 
@@ -13,7 +13,7 @@ const OF_A_TOOL = new Set(['input', 'input_schema', 'input_examples', 'schema'])
 // None of the names here is longer, also with every letter written as \u0000.
 const LONGEST_NAME = 200;
 
-const refused = (what: string) => new HttpError(403, `This agent is kept to a list of sites. So the hub does not pass on what sends Claude to an address (a picture or a document by its URL, the tool web_fetch, mcp_servers), nor a thread, in which that could be from before. This request has ${what}.`);
+const refused = (what: string) => new HttpError(403, `This box is kept to a list of sites. So the hub does not pass on what sends Claude to an address (a picture or a document by its URL, the tool web_fetch, mcp_servers), nor a thread, in which that could be from before. This request has ${what}.`);
 const noJson = () => new HttpError(400, 'The request is not valid JSON.');
 
 export function checkRequest(): Transform {

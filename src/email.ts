@@ -1,6 +1,6 @@
 // Reads one email (ML-4, ML-5). It comes from a stranger and may be made to take forever, so the hub
 // runs this in a process of its own, which it can end: `node email.ts <what is known of it, as JSON>`
-// takes the email on its standard input, puts its text and its files into a folder and prints the rest.
+// takes the email on its standard input, puts its text and its files into a folder and prints its subject.
 import { Resolver } from 'node:dns/promises';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,10 +14,6 @@ import PostalMime, { type Address, type Email } from 'postal-mime';
 
 // The server that delivered it: its address, the name it gave, and the sender it named.
 export type Delivery = { ip: string; helo: string; envelope: string };
-type Attachment = { name: string; size: number };
-// What the hub keeps of an email beside its files. `confirmed` is the domain of the sender, if it
-// stands behind the email.
-export type Known = { sender: string; subject: string; confirmed: string | null; attachments: Attachment[] };
 
 // ---------- what it says ----------
 
@@ -145,30 +141,24 @@ if (import.meta.main) {
   const email = await PostalMime.parse(raw);
   const ask = () => confirmedDomain(raw, email.from?.address ?? '', delivery);
   const found = await Promise.race([ask().catch(() => wait(2000).then(ask)).catch(() => undefined), wait(ASK_MS, undefined)]);
-  const confirmed = found ?? null;
   const taken = new Set(['email.md', 'email.html']);
   const files = email.attachments.slice(0, MOST_FILES).map(({ filename, content }) => ({ name: fileName(filename, taken), content: Buffer.from(content as ArrayBuffer) }));
-  const known: Known = {
-    sender: (email.from && written(email.from)) || 'unknown',
-    subject: oneLine(email.subject) || '(no subject)',
-    confirmed,
-    attachments: files.map(({ name, content }) => ({ name, size: content.length })),
-  };
+  const subject = oneLine(email.subject) || '(no subject)';
   const more = email.attachments.length - files.length;
   const text = [
-    `From: ${known.sender}`,
-    `Sender: ${confirmed ? SENDER.confirmed(confirmed) : found === null ? SENDER.not : SENDER.unknown}`,
+    `From: ${(email.from && written(email.from)) || 'unknown'}`,
+    `Sender: ${found ? SENDER.confirmed(found) : found === null ? SENDER.not : SENDER.unknown}`,
     `To: ${oneLine((email.to ?? []).slice(0, 20).map(written).join(', ')) || 'not said'}`,
-    `Subject: ${known.subject}`,
+    `Subject: ${subject}`,
     `Received: ${received}`,
     ...(files.length ? [`Attachments: ${files.map(({ name }) => name).join(', ')}${more ? `, and ${more} more that were not kept` : ''}`] : []),
     '',
     textOf(email),
     '',
   ].join('\n');
-  // Whatever user the container of an agent has must be able to read it.
+  // Whatever user the container of a box has must be able to read it.
   process.umask(0o022);
   fs.mkdirSync(folder, { recursive: true });
   for (const { name, content } of [{ name: 'email.md', content: text }, ...(email.html ? [{ name: 'email.html', content: email.html }] : []), ...files]) fs.writeFileSync(path.join(folder, name), content);
-  process.stdout.write(JSON.stringify(known), () => process.exit());
+  process.stdout.write(JSON.stringify(subject), () => process.exit());
 }

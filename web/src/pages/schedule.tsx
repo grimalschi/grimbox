@@ -1,49 +1,45 @@
-// What all agents will do later, as each of them tells it. It is changed at the agent.
-import { Link, useNavigate } from 'react-router';
+// What all boxes do by themselves, by the time at which they do it next.
+import { Link } from 'react-router';
 import { useOp } from '@/lib/api.ts';
-import { Empty, Loading, Note, Page, Section, table } from '@/components/page.tsx';
+import { clock, dayOf } from '@/lib/format.ts';
+import { Empty, Loading, Note, Page, Section } from '@/components/page.tsx';
+import { TaskActions, type Task } from '@/components/tasks.tsx';
 
-type Planned = { name: string; when: string; next?: string; mail?: string[]; agent: { id: number; name: string } };
+type Planned = Task & { box: { id: number; name: string } };
 
-const midnight = (at: number) => new Date(at).setHours(0, 0, 0, 0);
-function dayOf({ next, mail }: Planned): string {
-  if (!next) return mail ? 'When an email comes' : 'Paused';
-  const at = Date.parse(next);
-  const days = Math.round((midnight(at) - midnight(Date.now())) / 86_400_000);
-  if (at < Date.now()) return 'Due';
-  if (days < 2) return ['Today', 'Tomorrow'][days];
-  return new Date(at).toLocaleDateString('en', { weekday: 'long', day: 'numeric', month: 'long', ...(days > 300 && { year: 'numeric' }) });
+function groupOf({ next, isPaused, problem, isOnce, isGoing }: Planned): string {
+  if (isGoing) return 'Now';
+  if (problem) return 'Not done';
+  if (isPaused) return 'Paused';
+  if (!next) return isOnce ? 'Done' : 'When an email comes';
+  return next < Date.now() ? 'Due' : dayOf(next);
 }
-
-// By time, then what waits for an email, then what is paused.
-const order = ({ next, mail }: Planned) => next ?? (mail ? '8' : '9');
+// By time, then what waits for something else.
+const LAST = ['When an email comes', 'Paused', 'Not done', 'Done'];
 
 export function SchedulePage() {
-  const { data, error } = useOp<any[]>('agent_list', undefined, { every: 5000 });
-  const navigate = useNavigate();
-  const planned: Planned[] = (data ?? []).flatMap((agent) => agent.schedule.map((it: any) => ({ ...it, agent })))
-    .sort((a: Planned, b: Planned) => order(a).localeCompare(order(b)) || a.name.localeCompare(b.name));
-  const days = new Map<string, Planned[]>();
-  for (const it of planned) days.set(dayOf(it), [...days.get(dayOf(it)) ?? [], it]);
+  const { data, error } = useOp<Planned[]>('task_list', undefined, { every: 5000 });
+  const groups = Object.entries(Object.groupBy(data ?? [], groupOf)).sort(([a], [b]) => LAST.indexOf(a) - LAST.indexOf(b));
   return (
-    <Page crumbs={[{ label: 'Schedule' }]} title="Schedule" description="What the agents will do later, or when an email comes. The hub wakes them for it. To add or change something, ask the agent.">
+    <Page title="Schedule" description="What the boxes do by themselves, and when. To add or change something, tell the box in a chat.">
       {error && <Note kind="bad">{error.message}</Note>}
-      {!data ? !error && <Loading /> : !planned.length ? (
-        <Empty title="Nothing is planned">Ask an agent to remind you of something, or to do something every week.</Empty>
-      ) : [...days].map(([day, all]) => (
-        <Section key={day} title={day}>
-          <table className={table.wrap}>
-            <tbody>
-              {all.map((it, i) => (
-                <tr key={i} className={`${table.row} cursor-pointer`} onClick={() => navigate(`/agents/${it.agent.id}`)}>
-                  <td className={`${table.cell} w-16 tabular-nums`}>{it.next && new Date(it.next).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}</td>
-                  <td className={`${table.cell} font-medium`}>{it.name}</td>
-                  <td className={`${table.cell} w-[30%] text-muted-foreground`}>{it.when}</td>
-                  <td className={`${table.cell} w-[22%]`}><Link to={`/agents/${it.agent.id}`} onClick={(e) => e.stopPropagation()}>{it.agent.name}</Link></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      {!data ? !error && <Loading /> : !groups.length ? (
+        <Empty title="Nothing is planned">Ask a box to remind you of something, or to do something every week.</Empty>
+      ) : groups.map(([group, tasks]) => (
+        <Section key={group} title={group}>
+          <ul className="divide-y border-y">
+            {tasks!.map((it) => (
+              <li key={`${it.box.id} ${it.name}`} className="flex items-center gap-3 py-2 pl-1" data-task={it.name}>
+                <span className="w-11 shrink-0 text-muted-foreground tabular-nums">{it.next && clock(it.next)}</span>
+                <div className="min-w-0 flex-1">
+                  <Link to={`/boxes/${it.box.id}/tasks`} className="font-medium hover:underline">{it.title}</Link>
+                  <span className="ml-2 text-[13px] text-muted-foreground">{it.box.name} · {it.when}</span>
+                  {(it.problem || it.error) && <p className="line-clamp-2 text-[12.5px] text-destructive">{it.problem ?? it.error}</p>}
+                </div>
+                <TaskActions box={it.box.id} task={it} />
+              </li>
+            ))}
+          </ul>
         </Section>
       ))}
     </Page>

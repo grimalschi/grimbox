@@ -1,9 +1,9 @@
-// Operations on the folders in which the admin keeps the hosted agents, and on what stands where in them (HA-32).
+// Operations on the folders in which the admin keeps the boxes, and on what stands where in them (BX-11).
 import { all, get, run, tx } from '../db.ts';
-import { existingAgent } from './agents.ts';
+import { existingBox } from './existing.ts';
 import { operation, conflict, id, invalid, missing, text } from './registry.ts';
 
-type Entry = { kind: 'agent' | 'folder'; id: number; name: string; holds?: Entry[] };
+type Entry = { kind: 'box' | 'folder'; id: number; name: string; holds?: Entry[] };
 type Folder = { id: number; name: string; folder_id: number | null };
 
 function existingFolder(folderId: number): Folder {
@@ -16,13 +16,14 @@ function existingFolder(folderId: number): Folder {
 function inFolder(folderId: number | null): Entry[] {
   return all<Entry>(`
     SELECT kind, id, name FROM (
-      SELECT 'folder' AS kind, id, name, folder_id, position FROM folders UNION ALL SELECT 'agent', id, name, folder_id, position FROM agents
+      SELECT 'folder' AS kind, id, name, folder_id, position FROM folders UNION ALL SELECT 'box', id, name, folder_id, position FROM boxes
     ) WHERE folder_id IS ? ORDER BY position IS NULL, position, name COLLATE NOCASE`, folderId)
     .map((entry) => (entry.kind === 'folder' ? { ...entry, holds: inFolder(entry.id) } : entry));
 }
 
+const TABLES = { box: 'boxes', folder: 'folders' };
 function arrange(folderId: number | null, entries: Pick<Entry, 'kind' | 'id'>[]): void {
-  for (const [position, { kind, id }] of entries.entries()) run(`UPDATE ${kind}s SET folder_id = ?, position = ? WHERE id = ?`, folderId, position, id);
+  for (const [position, { kind, id }] of entries.entries()) run(`UPDATE ${TABLES[kind]} SET folder_id = ?, position = ? WHERE id = ?`, folderId, position, id);
 }
 
 function put(kind: Entry['kind'], entryId: number, folderId: number | null, position = Infinity): void {
@@ -40,19 +41,20 @@ const named = (name: string) => {
 
 const place = {
   folder_id: { type: ['integer', 'null'], description: 'The folder it is put into; null: none, it stands beside the outermost folders' },
-  position: { type: 'integer', minimum: 0, description: 'Its place among the agents and folders there, 0 for the first; the last when not given' },
+  position: { type: 'integer', minimum: 0, description: 'Its place among the boxes and folders there, 0 for the first; the last when not given' },
 };
 
 operation({
   name: 'folder_list',
-  description: 'Lists the hosted agents as the admin has arranged them: in folders, which can hold folders too, each with what it holds, in the order of the web interface. Agents that nobody has moved come last. These folders are for keeping order only: nothing about an agent depends on them, and they are not the folder in which an agent works.',
+  reads: true,
+  description: 'Lists the boxes as the admin has arranged them: in folders, which can hold folders too, each with what it holds, in the order of the web interface. Boxes that nobody has moved come last. These folders are for keeping order only: nothing about a box depends on them, and they are not the folder in which a box works.',
   input: {},
   run: () => inFolder(null),
 });
 
 operation({
   name: 'folder_create',
-  description: 'Creates a folder for hosted agents, which agent_move and folder_move put into it.',
+  description: 'Creates a folder for boxes, which box_move and folder_move put into it.',
   input: { name: text('What it is called'), ...place },
   required: ['name'],
   run: (b) => {
@@ -66,7 +68,7 @@ operation({
 
 operation({
   name: 'folder_rename',
-  description: 'Renames a folder of hosted agents.',
+  description: 'Renames a folder of boxes.',
   input: { id, name: text('The new name') },
   required: ['id', 'name'],
   run: (b) => { run('UPDATE folders SET name = ? WHERE id = ?', named(b.name), existingFolder(b.id).id); },
@@ -74,7 +76,7 @@ operation({
 
 operation({
   name: 'folder_move',
-  description: 'Puts a folder of hosted agents, with everything in it, into another folder or to another place in the one it is in.',
+  description: 'Puts a folder of boxes, with everything in it, into another folder or to another place in the one it is in.',
   input: { id, ...place },
   required: ['id', 'folder_id'],
   run: (b) => put('folder', existingFolder(b.id).id, b.folder_id, b.position),
@@ -82,7 +84,7 @@ operation({
 
 operation({
   name: 'folder_remove',
-  description: 'Removes a folder of hosted agents. What it holds stays and takes its place.',
+  description: 'Removes a folder of boxes. What it holds stays and takes its place.',
   input: { id },
   required: ['id'],
   run: (b) => {
@@ -97,9 +99,9 @@ operation({
 });
 
 operation({
-  name: 'agent_move',
-  description: 'Puts a hosted agent into a folder or to another place in the one it is in. The agent itself notices nothing.',
+  name: 'box_move',
+  description: 'Puts a box into a folder or to another place in the one it is in. The box itself notices nothing.',
   input: { id, ...place },
   required: ['id', 'folder_id'],
-  run: (b) => put('agent', existingAgent(b.id).id, b.folder_id, b.position),
+  run: (b) => put('box', existingBox(b.id).id, b.folder_id, b.position),
 });

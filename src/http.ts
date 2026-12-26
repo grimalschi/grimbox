@@ -1,7 +1,7 @@
 // Small pieces every HTTP route of the hub uses.
-import type http from 'node:http';
+import http from 'node:http';
+import https from 'node:https';
 import type { Transform } from 'node:stream';
-import zlib from 'node:zlib';
 
 // A request the hub answers with this status and message instead of serving it.
 export class HttpError extends Error {
@@ -34,36 +34,91 @@ export async function readJson(req: http.IncomingMessage, limit: number): Promis
   try { return JSON.parse(text); } catch { throw new HttpError(400, 'The request is not valid JSON.'); }
 }
 
-// The body as the fields of an HTML form, which is also how OAuth sends a token request.
-export async function readForm(req: http.IncomingMessage): Promise<Record<string, string>> {
-  return Object.fromEntries(new URLSearchParams(await readText(req, SMALL_BODY)));
-}
+// What files are, by the ends of their names.
+export const TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.json': 'application/json', '.md': 'text/markdown; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8', '.csv': 'text/csv; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.avif': 'image/avif', '.pdf': 'application/pdf',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.wav': 'audio/wav', '.ogg': 'audio/ogg',
+};
 
-// What a page is made of is sent compressed (DEP-8): a proxy in front of the hub may not do it.
-const COMPRESSIBLE = /^(?:text\/(?!event-stream)|application\/(?:javascript|json|manifest\+json|wasm)|image\/svg)/;
-export const accepted = (req: http.IncomingMessage) => /\bgzip\b/.test(String(req.headers['accept-encoding']));
-
-// Changes the headers of an answer to those of the compressed answer and returns what compresses it,
-// or nothing if it is to be sent as it is: it is short, a part, compressed already or of another kind.
-export function compressing(req: http.IncomingMessage, status: number, headers: http.OutgoingHttpHeaders): Transform | undefined {
-  if (!COMPRESSIBLE.test(String(headers['content-type'])) || headers['content-encoding']) return undefined;
-  headers.vary = [headers.vary ?? [], 'Accept-Encoding'].flat().join(', ');
-  if (!accepted(req) || req.method !== 'GET' || status !== 200 || !(Number(headers['content-length']) > 1000)) return undefined;
-  delete headers['content-length'];
-  delete headers['accept-ranges'];
-  headers['content-encoding'] = 'gzip';
-  return zlib.createGzip();
-}
+export const takesGzip = (req: http.IncomingMessage) => /\bgzip\b/.test(String(req.headers['accept-encoding']));
 
 export function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(body));
 }
 
-// A page of the hub in a frame of another could be clicked on by someone who does not see what it is.
-export const UNFRAMED = { 'Content-Security-Policy': "frame-ancestors 'none'" };
+// ---------- strangers on the address of the hub ----------
 
-export function sendHtml(res: http.ServerResponse, status: number, body: string, headers: http.OutgoingHttpHeaders = UNFRAMED): void {
-  res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
-  res.end(body);
+// What a box answers, or has among its files, stands on the address of the hub, so the browser is told to treat it as
+// a stranger there: it has no cookies and no storage, and it cannot reach the hub's own pages.
+const SANDBOX = 'sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads';
+// What an answer may say. Anything else, such as a cookie, would hold for the hub's own pages too. To some
+// proxies, others are orders about files of the machine.
+const ANSWER_HEADERS = /^(?:content-(?!security).*|x-(?!frame-options|accel-|sendfile|lighttpd-).*|accept-ranges|cache-control|etag|expires|last-modified|link|location|retry-after|vary)$/;
+
+export function strangersHeaders(headers: http.IncomingHttpHeaders): http.OutgoingHttpHeaders {
+  return {
+    ...Object.fromEntries(Object.entries(headers).filter(([name]) => ANSWER_HEADERS.test(name))),
+    'Content-Security-Policy': [SANDBOX, ...[headers['content-security-policy'] ?? []].flat()],
+    'Referrer-Policy': 'no-referrer',
+  };
+}
+
+// ---------- passing on ----------
+
+// Headers that belong to one connection and are not passed on, in either direction.
+const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-connection', 'te', 'trailer', 'upgrade']);
+
+export function passedOn(headers: http.IncomingHttpHeaders): http.OutgoingHttpHeaders {
+  const out: http.OutgoingHttpHeaders = {};
+  for (const [k, v] of Object.entries(headers)) if (!HOP_BY_HOP.has(k) && v !== undefined) out[k] = v;
+  return out;
+}
+
+// How long the hub waits for the answer to a request (RUN-10).
+const ANSWER_MS = 3_600_000;
+
+type Pass = {
+  // Looks at what `from` says on its way. An error of it ends the request.
+  through?: Transform;
+  // Takes care of an answer that is not to be passed on as it is; undefined for one that is.
+  instead?: (answer: http.IncomingMessage) => Promise<void> | undefined;
+};
+
+// Sends `from` to an address and the answer to `to`. Resolves when the answer has been passed on.
+export function pipe(from: http.IncomingMessage, to: http.ServerResponse, address: string, path: string, headers: http.OutgoingHttpHeaders, { through, instead }: Pass = {}): Promise<void> {
+  return new Promise((resolve, reject) => {
+    // The caller may have gone away meanwhile.
+    if (to.destroyed) return resolve();
+    let answered = false;
+    const { hostname, port, protocol } = new URL(address);
+    const out = (protocol === 'https:' ? https : http).request({ host: hostname, port, method: from.method, path, headers }, (answer) => {
+      answered = true;
+      const other = instead?.(answer);
+      if (other) return void other.then(resolve, reject);
+      try {
+        // Below 200 it is no answer: something else would follow, which nobody asked for.
+        if (answer.statusCode! < 200) throw new Error(`It answered with status ${answer.statusCode}.`);
+        to.writeHead(answer.statusCode!, passedOn(answer.headers));
+      } catch (e) {
+        out.destroy();
+        return reject(e);
+      }
+      answer.pipe(to);
+      answer.on('end', resolve);
+      answer.on('error', reject);
+    });
+    out.on('error', reject);
+    out.on('close', () => { if (!answered) reject(new Error('It closed the connection without an answer.')); });
+    out.setTimeout(ANSWER_MS, () => out.destroy(new Error('There was no answer in time.')));
+    // The caller went away: stop waiting for the answer.
+    to.on('close', () => {
+      if (!to.writableFinished) out.destroy();
+      resolve();
+    });
+    if (!through) return void from.pipe(out);
+    through.on('error', (e) => { reject(e); out.destroy(); });
+    from.pipe(through).pipe(out);
+  });
 }

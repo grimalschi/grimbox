@@ -1,11 +1,12 @@
 // A small client for the Docker Engine API over its unix socket.
 import http from 'node:http';
 import type { Duplex } from 'node:stream';
+import { StringDecoder } from 'node:string_decoder';
 
 const SOCKET = '/var/run/docker.sock';
 const API = '/v1.45';
 
-export class DockerError extends Error {
+class DockerError extends Error {
   status: number;
   constructor(status: number, message: string) {
     super(message);
@@ -13,11 +14,11 @@ export class DockerError extends Error {
   }
 }
 
-// How long Docker may take to answer: a minute for ordinary requests, half an hour for a pull or a build.
+// How long Docker may take to answer: a minute for ordinary requests, half an hour for a build.
 const QUICK_MS = 60_000;
 const SLOW_MS = 30 * 60_000;
 
-// Docker gives up a pull or a build when the request for it is ended, which `stopped` does.
+// Docker gives up a build when the request for it is ended, which `stopped` does.
 function raw(method: string, path: string, opts: { body?: Buffer | string; headers?: Record<string, string>; timeoutMs?: number; stopped?: AbortSignal } = {}): Promise<{ status: number; body: Buffer }> {
   return new Promise((resolve, reject) => {
     opts.stopped?.throwIfAborted();
@@ -47,18 +48,16 @@ async function call(method: string, path: string, json?: unknown, timeoutMs?: nu
   return text ? JSON.parse(text) : undefined;
 }
 
-// Reads a JSON-lines progress stream (pull, build) and returns its text; throws on an error line.
-function parseProgress(text: string): string {
+// Reads how a build went, which Docker tells in lines of JSON. Fails with the end of it when one of them is an error.
+function checkBuild(text: string): void {
   let log = '';
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let msg: any;
     try { msg = JSON.parse(line); } catch { continue; }
-    // The end of the log is where the reason is.
     if (msg.error) throw new DockerError(500, (log + msg.error).trim().split('\n').slice(-30).join('\n'));
     if (msg.stream) log += msg.stream;
   }
-  return log;
 }
 
 // The runtimes Docker can run a container with, by their names.
@@ -76,17 +75,14 @@ export async function imageExists(ref: string): Promise<boolean> {
   }
 }
 
-export async function pullImage(ref: string, stopped?: AbortSignal): Promise<void> {
-  let name = ref;
-  let tag = 'latest';
-  const at = ref.indexOf('@');
-  const colon = ref.lastIndexOf(':');
-  if (at >= 0) { name = ref.slice(0, at); tag = ref.slice(at + 1); }
-  else if (colon > ref.lastIndexOf('/')) { name = ref.slice(0, colon); tag = ref.slice(colon + 1); }
-  const res = await raw('POST', `/images/create?fromImage=${encodeURIComponent(name)}&tag=${encodeURIComponent(tag)}`, { timeoutMs: SLOW_MS, stopped });
-  const text = res.body.toString('utf8');
-  if (res.status >= 400) throw new DockerError(res.status, safeMessage(text));
-  parseProgress(text);
+// What an image says about its containers.
+export async function configOf(ref: string): Promise<{ Env?: string[]; Entrypoint?: string[]; Cmd?: string[]; WorkingDir?: string; User?: string }> {
+  return (await call('GET', `/images/${encodeURIComponent(ref)}/json`)).Config ?? {};
+}
+
+// Where the programs of a container of this image are looked for.
+export async function pathOf(ref: string): Promise<string> {
+  return (await configOf(ref)).Env?.find((e) => e.startsWith('PATH='))?.slice(5) || '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
 }
 
 function safeMessage(text: string): string {
@@ -120,13 +116,13 @@ export function tar(files: { path: string; content: string }[]): Buffer {
   return Buffer.concat(blocks);
 }
 
-// Builds an image with the classic builder (no BuildKit needed).
-export async function buildImage(files: { path: string; content: string }[], tag: string, stopped?: AbortSignal): Promise<string> {
-  const q = `t=${encodeURIComponent(tag)}&rm=1&forcerm=1`;
+// Builds an image with the classic builder (no BuildKit needed), as far as the stage `target` if one is given.
+export async function buildImage(files: { path: string; content: string }[], tag: string, target?: string, stopped?: AbortSignal): Promise<void> {
+  const q = `t=${encodeURIComponent(tag)}&rm=1&forcerm=1${target ? `&target=${encodeURIComponent(target)}` : ''}`;
   const res = await raw('POST', `/build?${q}`, { body: tar(files), headers: { 'Content-Type': 'application/x-tar' }, timeoutMs: SLOW_MS, stopped });
   const text = res.body.toString('utf8');
   if (res.status >= 400) throw new DockerError(res.status, safeMessage(text));
-  return parseProgress(text);
+  checkBuild(text);
 }
 
 export async function removeImage(ref: string): Promise<void> {
@@ -134,6 +130,29 @@ export async function removeImage(ref: string): Promise<void> {
     if (!(e instanceof DockerError && e.status === 404)) throw e;
   }
 }
+
+// The names of the images that are called like this, whatever follows the colon.
+export async function imagesNamed(name: string): Promise<string[]> {
+  const images: { RepoTags?: string[] }[] = await call('GET', `/images/json?filters=${encodeURIComponent(JSON.stringify({ reference: [name] }))}`);
+  return images.flatMap(({ RepoTags }) => RepoTags ?? []).filter((tag) => tag.startsWith(`${name}:`));
+}
+
+// ---------- volumes ----------
+
+export async function volumesWith(label: string): Promise<string[]> {
+  const { Volumes } = await call('GET', `/volumes?filters=${encodeURIComponent(JSON.stringify({ label: [label] }))}`);
+  return (Volumes ?? []).map(({ Name }: { Name: string }) => Name);
+}
+
+export async function createVolume(name: string, labels: Record<string, string>): Promise<void> {
+  await call('POST', '/volumes/create', { Name: name, Labels: labels });
+}
+
+export async function removeVolume(name: string): Promise<void> {
+  await call('DELETE', `/volumes/${encodeURIComponent(name)}?force=1`);
+}
+
+// ---------- containers ----------
 
 export async function createContainer(name: string, config: unknown): Promise<string> {
   const res = await call('POST', `/containers/create?name=${encodeURIComponent(name)}`, config);
@@ -166,10 +185,9 @@ export async function inspectContainer(id: string): Promise<any> {
   return call('GET', `/containers/${encodeURIComponent(id)}/json`);
 }
 
-// The address of a running container on the given network (the first one it has when none is given).
-export async function containerAddress(id: string, network?: string): Promise<string> {
-  const networks = (await inspectContainer(id)).NetworkSettings?.Networks ?? {};
-  const address = (network ? networks[network] : Object.values<any>(networks)[0])?.IPAddress;
+// The address of a running container on a network.
+export async function containerAddress(id: string, network: string): Promise<string> {
+  const address = (await inspectContainer(id)).NetworkSettings?.Networks?.[network]?.IPAddress;
   if (!address) throw new DockerError(500, 'The container has no network address.');
   return address;
 }
@@ -235,15 +253,39 @@ function openStream(path: string, json?: unknown): Promise<Duplex> {
   });
 }
 
-// Attaches to a created container's output, and to its input when asked.
-export function attachContainer(id: string, stdin: boolean): Promise<Duplex> {
-  return openStream(`/containers/${id}/attach?stream=1&stdin=${stdin ? 1 : 0}&stdout=1&stderr=1`);
+// Attaches to the input and the output of a created container.
+export const attachContainer = (id: string): Promise<Duplex> => openStream(`/containers/${id}/attach?stream=1&stdin=1&stdout=1&stderr=1`);
+
+// One more program in a running container, attached to its input and its output.
+type Exec = { id: string; stream: Duplex };
+
+// Starts one. `asRoot` lets it do whatever root can in there; `isTerminal` gives it a terminal.
+export async function execInContainer(id: string, command: string[], opts: { env?: string[]; workdir?: string; user?: string; asRoot?: boolean; isTerminal?: boolean } = {}): Promise<Exec> {
+  const { env, workdir, user, asRoot, isTerminal = false } = opts;
+  const { Id } = await call('POST', `/containers/${id}/exec`, {
+    AttachStdin: true, AttachStdout: true, AttachStderr: true, Tty: isTerminal, Cmd: command, Env: env, WorkingDir: workdir, User: user, ...(asRoot && { User: '0', Privileged: true }),
+  });
+  return { id: Id, stream: await openStream(`/exec/${Id}/start`, { Detach: false, Tty: isTerminal }) };
 }
 
-// Starts one more program in a running container and attaches to its output and its input.
-export async function execInContainer(id: string, command: string[], opts: { env?: string[]; workdir?: string } = {}): Promise<Duplex> {
-  const { Id } = await call('POST', `/containers/${id}/exec`, { AttachStdin: true, AttachStdout: true, AttachStderr: true, Cmd: command, Env: opts.env, WorkingDir: opts.workdir });
-  return openStream(`/exec/${Id}/start`, { Detach: false, Tty: false });
+// With what a program has ended, once it has.
+export async function exitOf({ id }: Exec): Promise<number | undefined> {
+  return (await call('GET', `/exec/${id}/json`)).ExitCode ?? undefined;
+}
+
+export async function resizeExec({ id }: Exec, columns: number, rows: number): Promise<void> {
+  await call('POST', `/exec/${id}/resize?h=${rows}&w=${columns}`).catch(() => {});
+}
+
+// Waits until a program has ended, but no longer than this, and returns what it has printed.
+export function finished({ stream }: Pick<Exec, 'stream'>, ms: number): Promise<string> {
+  let printed = '';
+  const listen = (text: string) => { printed = (printed + text).slice(-4000); };
+  demux(stream, listen, listen);
+  return new Promise((resolve) => {
+    const limit = setTimeout(() => stream.destroy(), ms);
+    for (const event of ['end', 'close', 'error']) stream.on(event, () => { clearTimeout(limit); resolve(printed); });
+  });
 }
 
 // Holds everything in a container still, and lets it go on.
@@ -259,8 +301,9 @@ export async function waitContainer(id: string): Promise<number> {
   return (await call('POST', `/containers/${id}/wait`, undefined, SLOW_MS)).StatusCode;
 }
 
-// Splits Docker's multiplexed stream (containers without a TTY) into stdout and stderr.
-export function demux(stream: Duplex, onStdout: (b: Buffer) => void, onStderr: (b: Buffer) => void): void {
+// What a program without a terminal prints, on its standard output and its standard error, in the pieces in which Docker
+// sends it over one stream.
+export function pieces(stream: Duplex, take: (piece: Buffer, isError: boolean) => void): void {
   let buf = Buffer.alloc(0);
   stream.on('data', (chunk: Buffer) => {
     buf = Buffer.concat([buf, chunk]);
@@ -268,8 +311,15 @@ export function demux(stream: Duplex, onStdout: (b: Buffer) => void, onStderr: (
       const size = buf.readUInt32BE(4);
       if (buf.length < 8 + size) break;
       const payload = buf.subarray(8, 8 + size);
-      if (buf[0] === 2) onStderr(payload); else onStdout(payload);
+      take(payload, buf[0] === 2);
       buf = buf.subarray(8 + size);
     }
   });
+}
+
+// The same as text.
+export function demux(stream: Duplex, onStdout: (text: string) => void, onStderr: (text: string) => void): void {
+  // A letter can be divided between two pieces.
+  const [out, err] = [new StringDecoder('utf8'), new StringDecoder('utf8')];
+  pieces(stream, (piece, isError) => { if (isError) onStderr(err.write(piece)); else onStdout(out.write(piece)); });
 }

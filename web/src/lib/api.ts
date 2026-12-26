@@ -1,12 +1,15 @@
-// Access to the hub. Everything the interface does is an operation, called by its name.
+// Access to the hub. What administers it is an operation, called by its name. The chats and files of a box have ways of
+// their own.
 import { QueryClient, useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 
-// What the hub returns in place of a secret value or a key.
+// What the hub returns in place of a secret value.
 export const MASK = '********';
 
+// What the hub refuses it refuses again. A request that did not reach it is made once more after a moment.
+const isLost = (error: Error & { status?: number }) => error.status === undefined;
 export const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false, staleTime: 1000 } },
+  defaultOptions: { queries: { retry: (tries, error) => tries < 5 && isLost(error), refetchOnWindowFocus: false, staleTime: 1000 } },
 });
 
 const SESSION = ['session'];
@@ -35,12 +38,6 @@ export function useOp<T = any>(name: string, input?: unknown, options: { every?:
     enabled: options.enabled,
   });
   return { data, error: data === undefined || error?.status === 404 ? error : null };
-}
-
-// Takes down what an operation would return and is known already. Whoever knows it is signed in.
-export function knowOp(name: string, input: unknown, result: unknown): void {
-  queryClient.setQueryData(SESSION, { signed_in: true });
-  queryClient.setQueryData([name, input], result);
 }
 
 // Runs an operation that changes something: says how it went, and has everything shown read again, or only
@@ -72,9 +69,8 @@ export async function signIn(password: string): Promise<void> {
 
 export async function signOut(): Promise<void> {
   await post('/api/logout').catch(() => {});
-  queryClient.setQueryData(SESSION, { signed_in: false });
   // What the admin was shown does not stay for whoever comes next.
-  queryClient.removeQueries(exceptSession);
+  location.assign('/');
 }
 
 export async function copy(text: string): Promise<void> {

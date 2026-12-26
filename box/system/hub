@@ -1,0 +1,59 @@
+#!/opt/grimbox/bin/busybox sh
+# What this box wants from the hub.
+help() {
+  cat <<'HELP'
+hub                                      what you offer and how that stands, what you are connected to, which sites
+                                         are open and what waits for the admin
+hub publish                              makes what /workspace/box.yaml says take effect, with the programs as they
+                                         are now, and says how every entry was understood
+hub call <connection>.<tool> ['<JSON>']  calls a tool of a connection and prints what it answers. When it cannot be
+                                         called or reports an error, that is printed as an error and the command fails
+hub ask sites <site>... [--for <time>] --why "<what for>"
+                                         asks the admin to open sites for you, for a time such as 30m, 2h or 3d, or
+                                         until your container is stopped
+HELP
+}
+wrong() { help >&2; exit 2; }
+
+nl='
+'
+# say <path> [<what is sent with it>]
+say() {
+  at=$1
+  shift
+  [ $# = 0 ] || set -- --post-data "$1"
+  answer=$(/opt/grimbox/bin/busybox wget -q -Y off -T 3700 -O - --header 'Authorization: Bearer {token}' "$@" "{address}/hub/$at") || exit
+  [ "${answer%%"$nl"*}" = yes ] || exec >&2
+  printf '%s\n' "${answer#*"$nl"}"
+  [ "${answer%%"$nl"*}" = yes ]
+}
+
+case "$1" in
+'') say state ;;
+help | --help | -h) help ;;
+publish)
+  [ $# = 1 ] || wrong
+  say publish now
+  ;;
+call)
+  case $# in 2) say "call/$2" '{}' ;; 3) say "call/$2" "$3" ;; *) wrong ;; esac
+  ;;
+ask)
+  [ "$2" = sites ] && [ $# -gt 2 ] || wrong
+  shift 2
+  asked=
+  while [ $# -gt 0 ]; do
+    case $1 in
+    --why | --for)
+      [ $# -gt 1 ] || wrong
+      asked="$asked${1#--} $(printf %s "$2" | tr '\n' ' ')$nl"
+      shift
+      ;;
+    *) asked="${asked}site $1$nl" ;;
+    esac
+    shift
+  done
+  say "ask?chat=$CHAT_ID" "$asked"
+  ;;
+*) wrong ;;
+esac

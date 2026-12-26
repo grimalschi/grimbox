@@ -1,10 +1,11 @@
-// The container layer (C-8, section 12): images, containers, their data folders, and sleeping
-// until used. It knows nothing about MCP or HTTP; servers, functions and hosted agents all use it.
+// The container layer (C-7, section 16): images, containers, their data folders, and sleeping until used. It
+// knows nothing about MCP, chats or slots.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type { Duplex } from 'node:stream';
+import { setTimeout as wait } from 'node:timers/promises';
 import * as docker from './docker.ts';
 import { config } from './config.ts';
 import type { FileEntry } from './db.ts';
@@ -14,8 +15,8 @@ const LABEL = 'grimbox.hub';
 
 // ---------- where the hub itself runs (DEP-2, DEP-4) ----------
 
-// Set when the hub runs in a container: where its data is for the Docker daemon, and its network.
-let place: { volume?: { name: string; base: string }; hostDir?: string; network?: string } = {};
+// Set when the hub runs in a container: where its data is for the Docker daemon, and whether it has a network of its own.
+let place: { volume?: { name: string; base: string }; hostDir?: string; hasNetwork?: boolean } = {};
 
 // Docker's default network. A container under gVisor has to be on it: on any other network Docker
 // answers what a container asks about names in a way that needs the kernel gVisor replaces.
@@ -41,23 +42,23 @@ export async function locateHub(): Promise<void> {
   const networks = Object.keys(me.NetworkSettings?.Networks ?? {});
   // On the network of the machine itself the hub reaches every container without being on its network.
   if (networks.includes('host')) return;
-  place.network = networks.find((n) => n !== DEFAULT_NETWORK) ?? DEFAULT_NETWORK;
+  place.hasNetwork = true;
   // The hub joins the default network at its start: Docker moves the ports a container publishes
   // when it joins one more network, and for that moment nobody would reach the hub.
   if (!networks.includes(DEFAULT_NETWORK)) {
     await docker.connectNetwork(DEFAULT_NETWORK, os.hostname())
-      .catch((e) => console.error(`The hub could not join the network ${DEFAULT_NETWORK}, so it will not reach hosted agents: ${e.message}`));
+      .catch((e) => console.error(`The hub could not join the network ${DEFAULT_NETWORK}, so it will not reach boxes: ${e.message}`));
   }
 }
 
-// The address at which a container on the default network, such as the one of a hosted agent,
-// reaches what the hub listens on there (HA-15): the address of the hub's own container, or the one
+// The address at which a container on the default network, such as the one of a box,
+// reaches what the hub listens on there: the address of the hub's own container, or the one
 // that the machine has on this network.
-export function addressForAgents(): Promise<string> {
-  return place.network ? docker.containerAddress(os.hostname(), DEFAULT_NETWORK) : docker.gatewayAddress(DEFAULT_NETWORK);
+export function addressForBoxes(): Promise<string> {
+  return place.hasNetwork ? docker.containerAddress(os.hostname(), DEFAULT_NETWORK) : docker.gatewayAddress(DEFAULT_NETWORK);
 }
 
-// ---------- data folders (CON-5, CON-6, CON-7, FN-7, HA-4) ----------
+// ---------- data folders (RUN-4, RUN-11) ----------
 
 export function dataFolder(sub: string): string {
   return path.join(config.dataDir, sub);
@@ -92,27 +93,24 @@ function copyMount({ of, changes }: Copy, target: string): unknown {
   return { Type: 'volume', Target: target, VolumeOptions: { DriverConfig: { Name: 'local', Options: { type: 'overlay', device: 'overlay', o } } } };
 }
 
-// ---------- images (SRV-3, FN-2, RUN-6, RUN-8) ----------
+// ---------- images (BX-4, RUN-6, RUN-8) ----------
 
-// An image by reference, or a list of files with a Dockerfile that `owner` (for example "server-3") has.
-export type ImageSource = { image: string } | { files: FileEntry[]; owner: string };
+// An image that is built from a list of files with a Dockerfile, as far as the stage `target` if that is given.
+// `owner` is whose it is, for example "box-3".
+export type Built = { files: FileEntry[]; owner: string; target?: string };
 
 // The name of the image built from these files; other files give another name.
-export function builtImageName(owner: string, files: FileEntry[]): string {
+export function builtImageName({ owner, files }: Built): string {
   const hash = crypto.createHash('sha256').update(JSON.stringify(files)).digest('hex').slice(0, 12);
   return `${config.dockerPrefix}${owner}:${hash}`;
 }
 
-// Pulls or builds the image if it is not there, and returns its name. `stopped` gives up waiting for it.
-export async function ensureImage(source: ImageSource, stopped?: AbortSignal): Promise<string> {
-  if ('image' in source) {
-    if (!(await docker.imageExists(source.image))) await docker.pullImage(source.image, stopped);
-    return source.image;
-  }
-  const name = builtImageName(source.owner, source.files);
+// Builds the image if it is not there, and returns its name. `stopped` gives up waiting for it.
+export async function ensureImage(source: Built, stopped?: AbortSignal): Promise<string> {
+  const name = builtImageName(source);
   if (!(await docker.imageExists(name))) {
     if (!source.files.some((f) => f.path === 'Dockerfile')) throw new Error('The file list has no Dockerfile.');
-    await build(name, source.files, stopped);
+    await build(name, source, stopped);
   }
   return name;
 }
@@ -121,11 +119,11 @@ export async function ensureImage(source: ImageSource, stopped?: AbortSignal): P
 // for the same build, which goes on as long as somebody waits for it.
 const builds = new Map<string, { done: Promise<unknown>; waiting: number; end: AbortController }>();
 
-async function build(name: string, files: FileEntry[], stopped?: AbortSignal): Promise<void> {
+async function build(name: string, { files, target }: Built, stopped?: AbortSignal): Promise<void> {
   let b = builds.get(name);
   if (!b) {
     const end = new AbortController();
-    b = { done: docker.buildImage(files, name, end.signal), waiting: 0, end };
+    b = { done: docker.buildImage(files, name, target, end.signal), waiting: 0, end };
     builds.set(name, b);
   }
   b.waiting++;
@@ -148,45 +146,88 @@ export function unlessStopped<T>(work: Promise<T>, stopped?: AbortSignal): Promi
   })]);
 }
 
-// Removes an image the hub built. An image somebody still uses stays, which is not an error.
-export async function removeBuiltImage(owner: string, files: FileEntry[]): Promise<void> {
-  await docker.removeImage(builtImageName(owner, files)).catch((e) => console.error(`Could not remove a built image: ${e.message}`));
+// Removes all images of an owner, or those that it had before this one. One that somebody still uses stays.
+export async function removeImagesOf(owner: string, but?: Built): Promise<void> {
+  for (const image of await docker.imagesNamed(config.dockerPrefix + owner)) {
+    if (!but || image !== builtImageName(but)) await docker.removeImage(image).catch((e) => console.error(`Could not remove the image ${image}: ${e.message}`));
+  }
+}
+
+// ---------- programs for any container (BX-5) ----------
+
+// Makes a volume that holds what an image has at the place `at`, and returns its name. Containers of other
+// images are given it there. Docker fills a new volume with that when a container is made with it, which need
+// not be started. The image is of no use any more then, and neither are the volumes of earlier versions.
+const lending = new Map<string, Promise<string>>();
+export function lend(built: Built, at: string): Promise<string> {
+  const volume = builtImageName(built).replace(':', '-');
+  let made = lending.get(volume);
+  if (!made) {
+    made = makeVolume(volume, built, at);
+    lending.set(volume, made);
+    made.catch(() => lending.delete(volume));
+  }
+  return made;
+}
+
+async function makeVolume(volume: string, built: Built, at: string): Promise<string> {
+  const mine = await docker.volumesWith(`${LABEL}=${config.dockerPrefix}`);
+  if (mine.includes(volume)) return volume;
+  const image = await ensureImage(built);
+  await docker.createVolume(volume, { [LABEL]: config.dockerPrefix });
+  try {
+    const id = await docker.createContainer(`${config.dockerPrefix}lend-${crypto.randomUUID()}`, {
+      Image: image, Cmd: ['none'], Labels: { [LABEL]: config.dockerPrefix }, HostConfig: { Mounts: [{ Type: 'volume', Source: volume, Target: at }] },
+    });
+    await docker.removeContainer(id);
+  } catch (e) {
+    await docker.removeVolume(volume).catch(() => {});
+    throw e;
+  }
+  await removeImagesOf(built.owner);
+  // One that a container still uses goes the next time.
+  for (const old of mine) if (old.startsWith(`${config.dockerPrefix}${built.owner}-`)) await docker.removeVolume(old).catch(() => {});
+  return volume;
 }
 
 // ---------- containers (RUN-3, RUN-7, RUN-8, RUN-9) ----------
+
+const lentMounts = (lent: Record<string, string> = {}) => Object.entries(lent).map(([target, volume]) => ({ Type: 'volume', Source: volume, Target: target, ReadOnly: true }));
 
 export type ContainerSpec = {
   name: string;              // without the hub's prefix, for example "conn-12"
   image: string;
   env: string[];
-  entrypoint?: string[];
-  command?: string[];
-  workdir?: string;          // the one of the image when not given
+  command: string[];
+  workdir?: string;          // the one of the image when not given, like its user
+  user?: string;
   folders: Record<string, string>; // sub-folders of the hub's data, by where the container sees them
   copies?: Record<string, Copy>;   // the same for those of which it gets a copy that is thrown away
   readOnly?: Record<string, string>; // the same for those it may only read, which are there already
-  // How its owner talks to it: over standard input and output, through a terminal, or over HTTP on a port.
-  io: 'stdio' | 'terminal' | { port: number };
-  // Runs it under gVisor, which stands between the container and the kernel of the machine (HA-3).
-  gvisor?: boolean;
-  // Keeps it to a list of sites: the one of this agent, function or connection (RUN-11).
-  guest?: Pick<Guest, 'what' | 'id'>;
-  stopSignal?: string;       // the one of the image when not given (RUN-3)
-  processors?: number;       // 1 when not given (RUN-9)
-  memoryGb?: number;         // 2 when not given
+  lent?: Record<string, string>;   // volumes from `lend`, by where the container sees them
+  // Whoever started it talks to it over its input and output, with this through a terminal.
+  isTerminal?: boolean;
+  // Keeps it to the list of sites of this box (ST-2).
+  guest?: Pick<Guest, 'boxId' | 'ways'>;
 };
 
-// The name under which Docker knows gVisor.
+// What a container may take of the machine (RUN-9), and how long what runs in it is given to save its state when it is
+// stopped, before it is killed (RUN-3).
+const PROCESSORS = 2;
+const MEMORY_GB = 4;
+export const STOP_S = 10;
+
+// The name under which Docker knows gVisor, which stands between every container and the kernel of the machine (BX-3).
 const GVISOR = 'runsc';
 
 // Fails when Docker cannot run a container under gVisor, with what to do about it.
 export async function requireGvisor(): Promise<void> {
   if ((await docker.runtimes()).includes(GVISOR)) return;
-  throw new Error('Agents run under gVisor, and Docker on this machine does not know it. Install it (https://gvisor.dev/docs/user_guide/install/), add it to Docker with `sudo runsc install && sudo systemctl reload docker`, then restart the agent.');
+  throw new Error('Boxes run under gVisor, and Docker on this machine does not know it. Install it (https://gvisor.dev/docs/user_guide/install/), add it to Docker with `sudo runsc install && sudo systemctl reload docker`, then start this again.');
 }
 
-// A started container: its output (and input, unless it is reached over HTTP), and its HTTP address if it has one.
-export type Running = { id: string; stream: Duplex; address?: string };
+// A started container, with its input and output.
+export type Running = { id: string; stream: Duplex };
 
 // What is started after the hub has begun to stop would be left behind.
 let isStopping = false;
@@ -197,41 +238,39 @@ export function startNothingMore(): void {
 export async function startContainer(spec: ContainerSpec): Promise<Running> {
   if (isStopping) throw new Error('The hub is stopping.');
   const name = config.dockerPrefix + spec.name;
-  const http = typeof spec.io === 'object';
   const cfg: any = {
     Image: spec.image,
+    Entrypoint: spec.command,
+    Cmd: [],
     Env: spec.env,
-    OpenStdin: !http,
+    OpenStdin: true,
     StdinOnce: false,
-    AttachStdin: !http,
+    AttachStdin: true,
     AttachStdout: true,
     AttachStderr: true,
-    Tty: spec.io === 'terminal',
+    Tty: !!spec.isTerminal,
     Labels: { [LABEL]: config.dockerPrefix },
     HostConfig: {
+      Runtime: GVISOR,
+      // Docker's filter of system calls is there for the kernel of the machine, which gVisor guards with filters of its
+      // own. Inside it would keep the browser from having its sandbox (BR-1).
+      SecurityOpt: ['seccomp=unconfined'],
       // An init process passes the stop signal on, so a program that does not handle it stops at once.
       Init: true,
-      NanoCpus: (spec.processors ?? 1) * 1_000_000_000,
-      Memory: (spec.memoryGb ?? 2) * 1024 * 1024 * 1024,
+      NanoCpus: PROCESSORS * 1_000_000_000,
+      Memory: MEMORY_GB * 1024 * 1024 * 1024,
       // What a container prints without end must not fill the disk of the machine.
       LogConfig: { Type: 'json-file', Config: { 'max-size': '10m', 'max-file': '1' } },
       Mounts: [
         ...Object.entries(spec.folders).map(([target, sub]) => dataMount(sub, target)),
         ...Object.entries(spec.copies ?? {}).map(([target, copy]) => copyMount(copy, target)),
         ...Object.entries(spec.readOnly ?? {}).map(([target, sub]) => dataMount(sub, target, true)),
+        ...lentMounts(spec.lent),
       ],
     },
   };
-  if (spec.entrypoint) cfg.Entrypoint = spec.entrypoint;
-  if (spec.command) cfg.Cmd = spec.command;
   if (spec.workdir) cfg.WorkingDir = spec.workdir;
-  if (spec.stopSignal) cfg.StopSignal = spec.stopSignal;
-  if (spec.gvisor) {
-    cfg.HostConfig.Runtime = GVISOR;
-    // Docker's filter of system calls is there for the kernel of the machine, which gVisor guards with
-    // filters of its own. Inside it would keep the browser from having its sandbox (HA-22).
-    cfg.HostConfig.SecurityOpt = ['seccomp=unconfined'];
-  }
+  if (spec.user) cfg.User = spec.user;
   // A container of an interrupted run may still hold the name. One the hub did not start stays (RUN-8).
   const holder = await docker.inspectContainer(name).catch(() => undefined);
   if (holder) {
@@ -239,10 +278,8 @@ export async function startContainer(spec: ContainerSpec): Promise<Running> {
     await docker.removeContainer(name);
   }
   const room = spec.guest && await makeRoom(spec.name, spec.guest);
-  // The hub reaches a port over a network it shares with the container.
-  const network = room?.network ?? (spec.gvisor ? DEFAULT_NETWORK : place.network);
-  if ((http || room) && network) cfg.HostConfig.NetworkMode = network;
   if (room) {
+    cfg.HostConfig.NetworkMode = room.network;
     cfg.HostConfig.Mounts.push({ Type: 'bind', Source: room.names, Target: '/etc/resolv.conf', ReadOnly: true });
     // Docker has a service for names of its own in the container. What it does not know it asks here.
     cfg.HostConfig.Dns = [room.address];
@@ -253,10 +290,9 @@ export async function startContainer(spec: ContainerSpec): Promise<Running> {
   try {
     id = await docker.createContainer(name, cfg);
     if (room) rooms.set(id, room);
-    const stream = await docker.attachContainer(id, !http);
+    const stream = await docker.attachContainer(id);
     await docker.startContainer(id);
-    const address = typeof spec.io === 'object' ? `http://${await docker.containerAddress(id, network)}:${spec.io.port}` : undefined;
-    return { id, stream, address };
+    return { id, stream };
   } catch (e) {
     if (id) await docker.removeContainer(id);
     rooms.delete(id ?? '');
@@ -294,11 +330,11 @@ export async function removeLeftovers(): Promise<number> {
 
 // Runs a command as root in a container of `image` that sees nothing but one sub-folder of the
 // hub's data, at /data: for files that belong to whoever a container runs as, or to the kernel, of
-// which a hub that is not root itself cannot dispose.
-export async function asRoot(image: string, sub: string, command: string[]): Promise<void> {
+// which a hub that is not root itself cannot dispose. `lent` are volumes from `lend`.
+export async function asRoot(image: string, sub: string, command: string[], lent: Record<string, string> = {}): Promise<void> {
   const id = await docker.createContainer(`${config.dockerPrefix}root-${crypto.randomUUID()}`, {
     Image: image, User: '0', Entrypoint: command, Cmd: [], WorkingDir: '/data', Labels: { [LABEL]: config.dockerPrefix },
-    HostConfig: { NetworkMode: 'none', Runtime: GVISOR, Mounts: [dataMount(sub, '/data')] },
+    HostConfig: { NetworkMode: 'none', Runtime: GVISOR, Mounts: [dataMount(sub, '/data'), ...lentMounts(lent)] },
   });
   try {
     await docker.startContainer(id);
@@ -309,13 +345,16 @@ export async function asRoot(image: string, sub: string, command: string[]): Pro
   }
 }
 
-// ---------- a list of sites (RUN-11) ----------
+// ---------- a list of sites (ST-2) ----------
 
 // A container that is kept to a list of sites is alone with the hub on a network that leads nowhere.
 // What it may reach it reaches through the hub, which opens a door for it at its own address there.
 type Room = { network: string; address: string; names: string; leave: () => void; end: () => Promise<void> };
-// Whose container it is, and a signal that it goes.
-export type Guest = { what: 'agent' | 'function' | 'connection'; id: number; gone: AbortSignal };
+// An address that the admin has entered for a container (CN-4): what it reaches at `port` of the hub is at
+// `host`, at the port `to`.
+export type Way = { port: number; host: string; to: number };
+// The box whose container it is, and a signal that it goes. Besides the sites on its list it has these ways.
+export type Guest = { boxId: number; gone: AbortSignal; ways?: Way[] };
 
 // By the identifier of the container.
 const rooms = new Map<string, Room>();
@@ -331,7 +370,7 @@ const doors = new Set<string>();
 export const isDoor = (address: string | undefined) => doors.has(address?.replace(/^::ffff:/, '') ?? '');
 
 // Whether this hub can be on such a network. It has to run in a container for that.
-export const hasRooms = () => !!place.network;
+export const hasRooms = () => !!place.hasNetwork;
 
 // Fails when it cannot, with the reason.
 export function requireRooms(): void {
@@ -341,7 +380,7 @@ export function requireRooms(): void {
 // The files that tell the containers to ask the hub about names, in the hub's data.
 const ROOMS = 'rooms';
 
-async function makeRoom(name: string, guest: Pick<Guest, 'what' | 'id'>): Promise<Room> {
+async function makeRoom(name: string, guest: Pick<Guest, 'boxId' | 'ways'>): Promise<Room> {
   requireRooms();
   const network = config.dockerPrefix + name;
   const file = path.join(ROOMS, `${name}.conf`);
@@ -392,7 +431,7 @@ async function makeClosedNetwork(network: string): Promise<void> {
   }
 }
 
-// ---------- sleeping until used (RUN-1, RUN-2, RUN-5) ----------
+// ---------- sleeping until used (RUN-1, RUN-2) ----------
 
 export type SleepState = 'asleep' | 'starting' | 'running' | 'stopping';
 
@@ -464,6 +503,11 @@ export class Sleeper<R> {
     return this.exclusive(() => fn(this.current));
   }
 
+  // Resolves as soon as nobody uses it, or when that takes too long.
+  async unused(ms: number): Promise<void> {
+    for (const until = Date.now() + ms; this.uses > 0 && Date.now() < until;) await wait(100);
+  }
+
   // The resource if it is open, for a look at it that is no use of it.
   get current(): R | undefined {
     return this.state === 'running' ? this.resource : undefined;
@@ -472,7 +516,7 @@ export class Sleeper<R> {
   // A sign of use that has no beginning and end of its own: the idle time starts again.
   touch(): void {
     this.used++;
-    this.idleTimer?.refresh();
+    this.armIdle();
   }
 
   // Opens the resource without using it; it closes again after the idle time.
@@ -556,7 +600,7 @@ export class Sleeper<R> {
   }
 }
 
-// What sleeps for the owners of one kind (connections, functions, agents), by the identifier of the owner.
+// What sleeps for the owners of one kind (boxes, connections), by the identifier of the owner.
 export class Sleepers<S extends { state: string; stop(): Promise<void>; remove(): Promise<void> }> {
   private readonly made = new Map<number, S>();
   private readonly make: (id: number) => S;
@@ -579,15 +623,10 @@ export class Sleepers<S extends { state: string; stop(): Promise<void>; remove()
     return this.made.get(id)?.state ?? 'asleep';
   }
 
-  // Removes an owner: stops what runs for it and never starts it again, deletes its data folder,
-  // and with `rest` everything else. What a container left there may be beyond the hub's rights.
-  async remove(id: number, data: string, rest: () => unknown): Promise<void> {
+  // Stops what runs for an owner that is being removed, and never starts it again.
+  async remove(id: number): Promise<void> {
     await this.of(id).remove();
-    const folder = dataFolder(data);
-    const failure = await fs.promises.rm(folder, { recursive: true, force: true }).then(() => undefined, (e) => e);
-    await rest();
     this.made.delete(id);
-    if (failure) throw new Error(`It is removed, but its folder ${folder} has to be deleted by hand: ${failure.message}`);
   }
 
   // RUN-7: when the hub stops it stops the containers it started.

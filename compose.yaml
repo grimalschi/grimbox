@@ -6,10 +6,8 @@ services:
     environment:
       # The admin's password; the hub does not start without one.
       GRIMBOX_ADMIN_PASSWORD: ${GRIMBOX_ADMIN_PASSWORD:?set the admin password}
-      # The address agents and browsers use to reach the hub, e.g. https://grimbox.example.com
+      # The address at which people, and services outside, reach the hub, e.g. https://grimbox.example.com
       GRIMBOX_PUBLIC_URL: ${GRIMBOX_PUBLIC_URL:-http://localhost:8080}
-      # Optional: a domain below which every agent gets a name of its own, e.g. grimbox.example.com
-      GRIMBOX_AGENT_DOMAIN: ${GRIMBOX_AGENT_DOMAIN:-}
       # Optional: another domain for the addresses of mailboxes than in.<name of the hub>
       GRIMBOX_MAIL_DOMAIN: ${GRIMBOX_MAIL_DOMAIN:-}
     volumes:

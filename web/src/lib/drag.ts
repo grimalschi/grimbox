@@ -1,6 +1,5 @@
 // Dragging things of a list with the pointer.
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from 'react';
-import { takeKeyboard } from '@/lib/keyboard.ts';
 
 export type Point = { x: number; y: number };
 
@@ -16,8 +15,6 @@ const EDGE = 28;
 // `press` belongs to the things that can be dragged, `ghost` to what follows the pointer. `placeAt` says
 // where something would go that is let go at a point, and is asked again all the time, because the list can
 // change under a pointer that stands still. Escape puts back what is held.
-//
-// Meanwhile the keyboard is taken from the agent in the frame, if it has it: Escape would stop its work.
 export function useDrag<T, P>(list: RefObject<HTMLElement | null>, { placeAt, drop }: { placeAt: (held: T, at: Point) => P | undefined; drop: (held: T, place: P) => void }) {
   const [held, setHeld] = useState<T>();
   const [place, setPlace] = useState<P>();
@@ -42,7 +39,6 @@ export function useDrag<T, P>(list: RefObject<HTMLElement | null>, { placeAt, dr
     let wasHeld = false;
     let isAway = false;
     let frame = 0;
-    const agent = document.activeElement instanceof HTMLIFrameElement ? document.activeElement : undefined;
     const listening = new AbortController();
     const on = <K extends keyof WindowEventMap>(type: K, listener: (e: WindowEventMap[K]) => void) => window.addEventListener(type, listener, { capture: true, signal: listening.signal });
     // What a second finger does is no part of this.
@@ -61,7 +57,6 @@ export function useDrag<T, P>(list: RefObject<HTMLElement | null>, { placeAt, dr
     };
     const pickUp = () => {
       wasHeld = isHeld.current = true;
-      if (agent) takeKeyboard(agent);
       document.documentElement.toggleAttribute('data-dragging', true);
       setHeld(() => what);
       frame = requestAnimationFrame(follow);
@@ -81,14 +76,13 @@ export function useDrag<T, P>(list: RefObject<HTMLElement | null>, { placeAt, dr
     const end = (isDropped: boolean) => {
       letGo(isDropped);
       if (wasHeld) {
-        agent?.focus();
         // The click that comes with the end of a drag is none.
         on('click', (click) => { click.preventDefault(); click.stopPropagation(); });
       }
       setTimeout(() => listening.abort());
     };
 
-    // So that nothing is lost over the interface of an agent.
+    // So that nothing is lost over a frame.
     e.currentTarget.setPointerCapture(e.pointerId);
     onOwn('pointermove', (e) => {
       // It was released where nobody could hear it.

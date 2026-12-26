@@ -1,13 +1,15 @@
-// The door for a container that is kept to a list of sites (RUN-11). Such a container is alone with the
+// The door for a container that is kept to a list of sites (ST-2). Such a container is alone with the
 // hub on a network that leads nowhere else. The hub tells it that every site is at its own address
 // there, reads from the beginning of a connection which site is meant, and passes the connection on if
 // that is allowed. It does not see what is said on an encrypted connection.
 import dgram from 'node:dgram';
 import dns from 'node:dns/promises';
 import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
-import type { Guest } from './containers.ts';
-import { passedOn, pipe } from './service.ts';
+import { Readable } from 'node:stream';
+import type { Guest, Way } from './containers.ts';
+import { passedOn, pipe } from './http.ts';
 import { HUB_NAME, isOpen, keptFromBrowser, refusal, siteName, watchList } from './sites.ts';
 
 // How long a container may take to say which site it means, and how much it may send for that.
@@ -80,11 +82,15 @@ function isOfBrowser(b: Buffer): boolean {
   return false;
 }
 
-// Nobody is asked about what the browser of an agent wants: a page loads from dozens of other sites. The
-// agent asks for those that it needs (HA-23).
+// Whether the admin has entered this site as an address of the container (CN-4). It need not be on the list
+// then, nor on the internet.
+const isEntered = (guest: Guest, site: string, port: number) => !!guest.ways?.some((way) => way.host === site && way.port === port);
+
+// Nobody is asked about what the browser of a box wants: a page loads from dozens of other sites. The
+// box asks for those that it needs (ST-5).
 function isKeptFromBrowser(guest: Guest, site: string): boolean {
-  if (guest.what !== 'agent' || isOpen(guest, site)) return false;
-  keptFromBrowser(guest, site);
+  if (isOpen(guest.boxId, site)) return false;
+  keptFromBrowser(guest.boxId, site);
   return true;
 }
 
@@ -93,6 +99,23 @@ const ACCESS_DENIED = 49;
 const UNRECOGNIZED_NAME = 112;
 function refuse(client: net.Socket, why: number): void {
   client.end(Buffer.from([21, 3, 3, 0, 2, 2, why]), () => client.destroy());
+}
+
+// Connects a program with an address, and passes on what either says. `first` was said already.
+function lead(client: net.Socket, to: { host: string; port: number }, first: Buffer, connected = () => {}): void {
+  const out = net.connect({ ...to, allowHalfOpen: true });
+  // What is passed on is not held back, and a side that has gone is noticed.
+  client.setNoDelay(true);
+  out.setNoDelay(true).setKeepAlive(true, 60_000);
+  out.setTimeout(CONNECT_MS, () => out.destroy());
+  out.on('error', () => {}).on('close', () => client.destroy());
+  client.on('close', () => out.destroy());
+  out.on('connect', () => {
+    out.setTimeout(0);
+    connected();
+    out.write(first);
+    client.pipe(out).pipe(client);
+  });
 }
 
 // An encrypted connection: it goes to the site named in its first message, with everything that was said.
@@ -116,25 +139,13 @@ async function passEncrypted(client: net.Socket, guest: Guest, leadsTo: (site: s
   });
   client.setTimeout(0);
   const site = siteName(named);
-  if (!site || (isOfBrowser(said) && isKeptFromBrowser(guest, site)) || await refusal(guest, site)) return refuse(client, ACCESS_DENIED);
-  leadsTo(site);
-  const host = await addressOf(site).catch(() => undefined);
+  const isOwn = !!site && isEntered(guest, site, 443);
+  if (!site || (!isOwn && ((isOfBrowser(said) && isKeptFromBrowser(guest, site)) || await refusal(guest, site)))) return refuse(client, ACCESS_DENIED);
+  if (!isOwn) leadsTo(site);
+  const host = isOwn ? site : await addressOf(site).catch(() => undefined);
   if (!host) return refuse(client, UNRECOGNIZED_NAME);
   if (client.destroyed) return;
-
-  const out = net.connect({ host, port: 443, allowHalfOpen: true });
-  // What is passed on is not held back, and a site that has gone is noticed.
-  client.setNoDelay(true);
-  out.setNoDelay(true).setKeepAlive(true, 60_000);
-  out.setTimeout(CONNECT_MS, () => out.destroy());
-  out.on('error', () => {}).on('close', () => client.destroy());
-  client.on('close', () => out.destroy());
-  out.on('connect', () => {
-    out.setTimeout(0);
-    client.off('data', hear).off('end', giveUp);
-    out.write(said);
-    client.pipe(out).pipe(client);
-  });
+  lead(client, { host, port: 443 }, said, () => client.off('data', hear).off('end', giveUp));
 }
 
 // A request that is not encrypted. The hub passes on each one by itself: on the connection of another
@@ -147,29 +158,50 @@ async function passRequest(req: http.IncomingMessage, res: http.ServerResponse, 
   const site = siteName(req.headers.host?.replace(/:\d+$/, '') ?? '');
   // A whole address in place of the path could name another site as well.
   if (!site || !req.url!.startsWith('/')) return say(400, 'The request does not name a site.');
-  // An agent reaches the hub in the same way as a site (HA-14, HA-15).
-  if (site === HUB_NAME && guest.what === 'agent') return hub(req, res);
+  // A box reaches the hub in the same way as a site (CN-2, AI-2).
+  if (site === HUB_NAME) return hub(req, res);
+  const isOwn = isEntered(guest, site, 80);
   const isBrowser = /\bChrome\//.test(req.headers['user-agent'] ?? '');
-  const why = isBrowser && isKeptFromBrowser(guest, site) ? `${site} is not open yet, and nobody is asked for a browser.` : await refusal(guest, site);
+  const why = isOwn ? undefined : isBrowser && isKeptFromBrowser(guest, site) ? `${site} is not open yet, and nobody is asked for a browser.` : await refusal(guest, site);
   if (why) return say(403, why);
-  leadsTo(site);
+  if (!isOwn) leadsTo(site);
   try {
     // A connection to a site serves one request, so that none is shared between containers.
-    await pipe(req, res, `http://${await addressOf(site)}`, req.url!, { ...passedOn(req.headers), connection: 'close' });
+    await pipe(req, res, `http://${isOwn ? site : await addressOf(site)}`, req.url!, { ...passedOn(req.headers), connection: 'close' });
   } catch (e: any) {
     if (res.headersSent) res.destroy();
     else say(502, `${site} could not be reached: ${e.message}`);
   }
 }
 
+// Like fetch, for what the hub asks in the place of a box that is kept to a list: it gets no further than a container of
+// the box, to a name on the internet at one of the two usual ports. Whether the site is open is not asked here.
+export async function fetchSite(url: string | URL, init?: RequestInit): Promise<Response> {
+  const asked = new Request(url, init);
+  const { protocol, hostname, port, pathname, search } = new URL(asked.url);
+  const site = siteName(hostname);
+  if (!site || port) throw new Error(`${hostname}${port && `:${port}`} is not a site at its usual port, and a box with a list of sites reaches nothing else.`);
+  const [host, body] = [await addressOf(site), Buffer.from(await asked.arrayBuffer())];
+  const answer = await new Promise<http.IncomingMessage>((resolve, reject) => {
+    const headers = { ...Object.fromEntries(asked.headers), host: site };
+    const out = (protocol === 'https:' ? https : http).request({ host, servername: site, method: asked.method, path: pathname + search, headers, signal: asked.signal }, resolve);
+    out.on('error', reject);
+    out.end(body);
+  });
+  const status = answer.statusCode!;
+  const hasBody = ![204, 205, 304].includes(status);
+  if (!hasBody) answer.resume();
+  return new Response(hasBody ? Readable.toWeb(answer) as ReadableStream : null, { status, headers: Object.entries(answer.headers).map(([name, value]) => [name, String(value)]) });
+}
+
 // Opens the door for a container at the address the hub has on its network, and returns what closes it.
-// `hub` answers an agent that means the hub itself.
+// `hub` answers a box that means the hub itself.
 export async function openDoor(own: string, guest: Guest, hub: http.RequestListener): Promise<() => void> {
   // The open connections, each with the site it leads to once that is known.
   const open = new Map<net.Socket, string>();
   const leads = (client: net.Socket) => (site: string) => { if (open.has(client)) open.set(client, site); };
-  // A site that is taken off the list loses the connections that are open to it (RUN-11).
-  watchList(guest, () => { for (const [client, site] of open) if (site && !isOpen(guest, site)) client.destroy(); });
+  // A site that is taken off the list loses the connections that are open to it (ST-2).
+  watchList(guest, () => { for (const [client, site] of open) if (site && !isOpen(guest.boxId, site)) client.destroy(); });
   // Counts a connection, or closes it when it is one too many.
   const letIn = (client: net.Socket): boolean => {
     client.on('error', () => {});
@@ -187,7 +219,10 @@ export async function openDoor(own: string, guest: Guest, hub: http.RequestListe
   plain.on('connection', letIn);
   // Something large may take long to send, and a request may wait for approval.
   plain.requestTimeout = 0;
-  const servers = [[encrypted, 443], [plain, 80]] as const;
+  // Whatever is spoken at an address that the admin has entered. At these two ports the site says which it is.
+  const entered = (guest.ways ?? []).filter(({ port }) => port !== 443 && port !== 80)
+    .map((way: Way) => [net.createServer({ allowHalfOpen: true }, (client) => { if (letIn(client)) lead(client, { host: way.host, port: way.to }, Buffer.alloc(0)); }), way.port] as const);
+  const servers = [[encrypted, 443], [plain, 80], ...entered] as const;
   const close = () => {
     try { names.close(); } catch { /* It was not open. */ }
     for (const [server] of servers) server.close();
@@ -203,6 +238,6 @@ export async function openDoor(own: string, guest: Guest, hub: http.RequestListe
     close();
     throw e;
   }
-  for (const it of [names, encrypted, plain]) it.on('error', (e: Error) => console.error('The door of a container reported an error:', e));
+  for (const it of [names, ...servers.map(([server]) => server)]) it.on('error', (e: Error) => console.error('The door of a container reported an error:', e));
   return close;
 }

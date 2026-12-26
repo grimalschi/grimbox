@@ -1,5 +1,5 @@
-// The sign-in to Claude that all hosted agents share. The hub makes it, so a person makes it here and not
-// in an agent.
+// The sign-in to Claude that all boxes share. The hub makes it, so a person makes it here and not
+// in a box.
 import { useEffect, useState, type FormEvent } from 'react';
 import { ExternalLink } from 'lucide-react';
 import { run, useOp } from '@/lib/api.ts';
@@ -12,7 +12,7 @@ import { Field } from '@/components/fields.tsx';
 import { Loading } from '@/components/page.tsx';
 
 type SignIn = { signed_in: boolean; refused: boolean; since: string | null };
-const REFUSED = 'Claude does not accept the sign-in of the agents any more.';
+const REFUSED = 'Claude does not accept the sign-in of the boxes any more.';
 
 function SignInDialog({ onClose }: { onClose: () => void }) {
   const [address, setAddress] = useState<string>();
@@ -37,7 +37,7 @@ function SignInDialog({ onClose }: { onClose: () => void }) {
         <form onSubmit={submit} className="flex flex-col gap-4">
           <DialogHeader>
             <DialogTitle>Sign in to Claude</DialogTitle>
-            <DialogDescription>Once for all agents, with your plan of Claude. It lasts for a year.</DialogDescription>
+            <DialogDescription>Once for all boxes, with your plan of Claude. It lasts for a year.</DialogDescription>
           </DialogHeader>
           {address ? (
             <>
@@ -58,14 +58,14 @@ function SignInDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
-// Above an agent that cannot do anything without it.
+// Above a box that cannot do anything without it.
 export function SignInBar() {
   const [open, setOpen] = useState(false);
   const { data } = useOp<SignIn>('claude_signin_get');
   if (!data) return null;
   return (
     <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#f5dfc4] bg-[#fdf6ec] py-2 pr-3 pl-4 text-[13px] text-[#8a5a16]" role="status">
-      {data.refused ? REFUSED : 'The agents are not signed in to Claude yet.'}
+      {data.refused ? REFUSED : 'The boxes are not signed in to Claude yet.'}
       <Button size="sm" onClick={() => setOpen(true)}>Sign in</Button>
       {open && <SignInDialog onClose={() => setOpen(false)} />}
     </div>
@@ -78,7 +78,7 @@ export function SignInState() {
   const confirm = useConfirm();
   if (!data) return <Loading />;
   const signOut = async () => {
-    if (await confirm({ title: 'Sign out of Claude?', description: 'The agents cannot do anything until somebody signs in again.', action: 'Sign out' })) await run('claude_signin_remove', {}, 'Signed out of Claude');
+    if (await confirm({ title: 'Sign out of Claude?', description: 'The boxes cannot do anything until somebody signs in again.', action: 'Sign out' })) await run('claude_signin_remove', {}, 'Signed out of Claude');
   };
   return (
     <div className="flex flex-col gap-3 text-[13px]">

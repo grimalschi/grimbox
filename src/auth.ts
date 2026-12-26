@@ -29,15 +29,13 @@ export const REFUSED = 'Too many wrong passwords. Try again in a minute.';
 // hub again, which is also how the password is changed, ends them (AD-3).
 const sessions = new Map<string, number>();
 
-// The cookie goes to the API and to the pages of agents only, so a function, which shares the hub's
-// address, never receives it.
-const cookies = (value: string, maxAge: number) => ['/api', '/agents'].map((path) =>
-  `${SESSION_COOKIE}=${value}; Path=${path}; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${config.publicUrl.startsWith('https:') ? '; Secure' : ''}`);
+// The cookie goes to the API only, so that a webhook, which shares the address of the hub, never receives it.
+const cookie = (value: string, maxAge: number) => `${SESSION_COOKIE}=${value}; Path=/api; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${config.publicUrl.startsWith('https:') ? '; Secure' : ''}`;
 
 export function newSession(res: http.ServerResponse): void {
   const token = crypto.randomBytes(32).toString('base64url');
   sessions.set(token, Date.now());
-  res.setHeader('Set-Cookie', cookies(token, SESSION_DAYS * 86400));
+  res.setHeader('Set-Cookie', cookie(token, SESSION_DAYS * 86400));
 }
 
 // A page below the name of the hub can add a cookie of this name, so there may be several.
@@ -47,7 +45,14 @@ export function isAdmin(req: http.IncomingMessage): boolean {
   return sessionTokens(req).some((token) => (sessions.get(token) ?? 0) > Date.now() - SESSION_DAYS * 86400_000);
 }
 
+// Whether a page of the hub opens a WebSocket for the admin. To the browser a page at a name below that of the hub is of
+// the same site and gets the cookie sent as well.
+export function isOwnPage(req: http.IncomingMessage): boolean {
+  const { origin, host } = req.headers;
+  return isAdmin(req) && (!origin || [host, new URL(config.publicUrl).host].includes(URL.parse(origin)?.host));
+}
+
 export function endSession(req: http.IncomingMessage, res: http.ServerResponse): void {
   for (const token of sessionTokens(req)) sessions.delete(token);
-  res.setHeader('Set-Cookie', cookies('', 0));
+  res.setHeader('Set-Cookie', cookie('', 0));
 }

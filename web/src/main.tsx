@@ -19,7 +19,7 @@ createRoot(document.getElementById('root')!).render(
           </BrowserRouter>
         </ConfirmProvider>
       </TooltipProvider>
-      <Toaster position="bottom-right" />
+      <Toaster position="top-center" />
     </QueryClientProvider>
   </StrictMode>,
 );

@@ -1,26 +1,25 @@
-// A terminal into a container: the sign-in of a connection (SI-2) and the terminal of a hosted agent
-// (HA-13). A command runs in the container in place of what otherwise runs there, and what it prints
-// and what is typed pass through operations.
+// A terminal into a container: the sign-in of a connection (CN-8), the one to Claude (AI-1) and the terminal of
+// a box (BX-10). What a command prints there and what is typed pass through operations.
 import crypto from 'node:crypto';
+import type { Duplex } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
-import * as docker from './docker.ts';
-import { startContainer, type ContainerSpec, type Running } from './containers.ts';
 
 // How long a read waits for new output before it answers with none.
 const READ_WAIT_MS = 20_000;
-// A terminal nobody has read from or typed into for this long is ended (SI-3).
+// A terminal nobody has read from or typed into for this long is ended.
 const UNATTENDED_MS = 600_000;
 // What nobody has read yet is kept up to this many characters.
 const UNREAD_MAX = 1_000_000;
 
-// What a terminal has to know about whose container it is.
+// The command, at its terminal.
+type AtTerminal = { stream: Duplex; resize: (columns: number, rows: number) => void };
+
+// What a terminal has to know about whose it is.
 type Owner = {
   what: 'sign-in' | 'terminal';
-  // Runs `fn` in place of what otherwise runs in the container.
-  instead: (fn: () => Promise<void>) => Promise<void>;
-  // The container with the command. `stopped` gives up waiting for its image.
-  container: (stopped: AbortSignal) => Promise<ContainerSpec>;
-  stop: (containerId: string) => Promise<void>;
+  // Starts the command, gives it to `work`, and leaves nothing of it when that is done. `stopped` gives up waiting
+  // for it to start.
+  run: (work: (it: AtTerminal) => Promise<void>, stopped: AbortSignal) => Promise<void>;
 };
 
 // One run of the command. Whoever started it reads and ends it by its number, so that one started
@@ -32,7 +31,7 @@ type Session = {
   message: string;
   wake: (() => void)[];
   stopping: AbortController;
-  running?: Running;
+  running?: AtTerminal;
   size?: [number, number];
   unattended?: NodeJS.Timeout;
 };
@@ -43,7 +42,7 @@ function notify(s: Session): void {
 
 // Tells the command the size of the terminal it is shown in, once both are known.
 function fit({ running, size }: Session): void {
-  if (running && size) void docker.resizeContainer(running.id, size[1], size[0]);
+  if (running && size) running.resize(...size);
 }
 
 export class Terminal {
@@ -58,16 +57,15 @@ export class Terminal {
     return !!this.session && !this.session.ended;
   }
 
-  // Starts the command; one that still runs is ended first. Whatever needs the container meanwhile
-  // waits (SI-3).
+  // Starts the command; one that still runs is ended first.
   start(): number {
-    const { what, instead } = this.owner;
+    const { what, run } = this.owner;
     this.end();
     const s: Session = { id: crypto.randomInt(2 ** 31), unread: '', ended: false, message: '', wake: [], stopping: new AbortController() };
     this.session = s;
     this.attended(s);
     const ended = () => { s.message = `The ${what} has ended.`; };
-    instead(() => this.run(s)).then(ended, (e) => {
+    run((it) => this.pass(s, it), s.stopping.signal).then(ended, (e) => {
       if (s.stopping.signal.aborted) ended();
       else s.message = `The ${what} could not run: ${e?.message ?? e}`;
     }).finally(() => {
@@ -134,29 +132,23 @@ export class Terminal {
     s.unattended.unref();
   }
 
-  // Runs the command until it ends or is told to.
-  private async run(s: Session): Promise<void> {
+  // Keeps what the command prints until it ends or is told to.
+  private async pass(s: Session, running: AtTerminal): Promise<void> {
     const { signal } = s.stopping;
-    signal.throwIfAborted();
-    const running = await startContainer(await this.owner.container(signal));
-    try {
-      await new Promise<void>((resolve) => {
-        if (signal.aborted) return resolve();
-        signal.addEventListener('abort', () => resolve());
-        const { stream } = running;
-        for (const event of ['end', 'close']) stream.on(event, () => resolve());
-        stream.on('error', () => {});
-        const decoder = new StringDecoder('utf8');
-        stream.on('data', (chunk: Buffer) => {
-          s.unread = (s.unread + decoder.write(chunk)).slice(-UNREAD_MAX);
-          notify(s);
-        });
-        s.running = running;
-        fit(s);
+    await new Promise<void>((resolve) => {
+      if (signal.aborted) return resolve();
+      signal.addEventListener('abort', () => resolve());
+      const { stream } = running;
+      for (const event of ['end', 'close']) stream.on(event, () => resolve());
+      stream.on('error', () => {});
+      const decoder = new StringDecoder('utf8');
+      stream.on('data', (chunk: Buffer) => {
+        s.unread = (s.unread + decoder.write(chunk)).slice(-UNREAD_MAX);
+        notify(s);
       });
-    } finally {
-      s.running = undefined;
-      await this.owner.stop(running.id);
-    }
+      s.running = running;
+      fit(s);
+    });
+    s.running = undefined;
   }
 }

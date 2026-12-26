@@ -1,0 +1,7 @@
+[user]
+	name = Box
+	email = box@localhost
+[init]
+	defaultBranch = main
+[safe]
+	directory = *

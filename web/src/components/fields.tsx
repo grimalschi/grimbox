@@ -21,10 +21,9 @@ export function Field({ label, hint, children, className, group }: { label: Reac
 }
 
 // An input for a secret. A stored secret arrives masked; `reveal` fetches it when the admin asks to see it.
-export function SecretInput({ value, onChange, placeholder, name, reveal }: {
+export function SecretInput({ value, onChange, name, reveal }: {
   value: string;
   onChange: (value: string) => void;
-  placeholder?: string;
   name?: string;
   reveal?: () => Promise<{ value: string } | undefined>;
 }) {
@@ -39,7 +38,7 @@ export function SecretInput({ value, onChange, placeholder, name, reveal }: {
   };
   return (
     <div className="relative">
-      <Input type={shown ? 'text' : 'password'} name={name} value={value} placeholder={placeholder} autoComplete="off" className="pr-9 font-mono text-[13px]"
+      <Input type={shown ? 'text' : 'password'} name={name} value={value} autoComplete="off" className="pr-9 font-mono text-[13px]"
         onChange={(e) => onChange(e.target.value)} />
       <Button type="button" variant="ghost" size="icon-xs" className="absolute top-1 right-1 text-muted-foreground" aria-label={shown ? 'Hide' : 'Show'} onClick={toggle}>
         {shown ? <EyeOff /> : <Eye />}
@@ -51,8 +50,7 @@ export function SecretInput({ value, onChange, placeholder, name, reveal }: {
 // A small button that copies a text, or one the hub hands out only when asked.
 export function CopyButton({ text, label = 'Copy', className }: { text: string | (() => Promise<string | undefined>); label?: string; className?: string }) {
   const [done, setDone] = useState(false);
-  const act = async (e: React.MouseEvent) => {
-    e.stopPropagation();
+  const act = async () => {
     const value = typeof text === 'string' ? text : await text();
     if (value === undefined) return;
     await copy(value);
@@ -69,10 +67,10 @@ export function CopyButton({ text, label = 'Copy', className }: { text: string |
   );
 }
 
-// A value shown as code, with a way to copy it. Selecting it does not open the row it stands in.
-export function Copyable({ text, className }: { text: string; className?: string }) {
+// A value shown as code, with a way to copy it.
+export function Copyable({ text }: { text: string }) {
   return (
-    <span className={cn('inline-flex max-w-full items-center gap-0.5', className)} onClick={(e) => { if (getSelection()?.toString()) e.stopPropagation(); }}>
+    <span className="inline-flex max-w-full items-center gap-0.5">
       <code className="truncate rounded-[4px] bg-muted px-1.5 py-0.5 text-[12.5px]">{text}</code>
       <CopyButton text={text} />
     </span>
@@ -80,17 +78,16 @@ export function Copyable({ text, className }: { text: string; className?: string
 }
 
 // A choice of one from a short list.
-export function Choice({ value, onChange, options, name, className, size }: {
+export function Choice({ value, onChange, options, name, className }: {
   value: string;
   onChange: (value: string) => void;
   options: { value: string; label: string }[];
   name?: string;
   className?: string;
-  size?: 'sm' | 'default';
 }) {
   return (
     <Select value={value} onValueChange={(v) => onChange(String(v))} items={options} name={name}>
-      <SelectTrigger className={cn('w-full', className)} size={size} data-name={name}>
+      <SelectTrigger className={cn('w-full', className)} data-name={name}>
         <SelectValue className="min-w-0">{(v: string) => <span className="truncate">{options.find((o) => o.value === v)?.label ?? v}</span>}</SelectValue>
       </SelectTrigger>
       <SelectContent alignItemWithTrigger={false} align="start" className="w-auto max-w-[min(32rem,92vw)] min-w-(--anchor-width)">

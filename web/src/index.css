@@ -1,6 +1,5 @@
 @import "tailwindcss";
 @import "tw-animate-css";
-@import "shadcn/tailwind.css";
 @import "@fontsource-variable/inter";
 @import "@fontsource-variable/jetbrains-mono";
 
@@ -79,6 +78,14 @@
 /* While something is dragged, the pointer looks the same everywhere. */
 [data-dragging] * {
   cursor: grabbing !important;
+}
+
+/* What was left stays for whoever comes back. It goes out of sight at once: a button would take its time. */
+@utility out-of-sight {
+  visibility: hidden;
+  * {
+    transition: none !important;
+  }
 }
 
 @layer base {

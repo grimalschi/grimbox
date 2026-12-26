@@ -1,4 +1,4 @@
-// The hub as an OAuth client of remote servers (section 14).
+// The hub as an OAuth client of remote servers (CN-9).
 import crypto from 'node:crypto';
 import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
 import { config } from './config.ts';
@@ -17,13 +17,13 @@ function update(connectionId: number, patch: Partial<OAuthState>): void {
   run('UPDATE connections SET oauth = ? WHERE id = ?', JSON.stringify(o), connectionId);
 }
 
-// A client entered by the admin (OA-2) survives invalidation; a registered one does not.
+// A client entered by the admin survives invalidation; a registered one does not.
 function manualClient(connectionId: number): any {
   const c = load(connectionId).client;
   return c?.manual ? c : undefined;
 }
 
-// Keeps everything of one connection's OAuth with the connection (OA-4).
+// Keeps everything of one connection's OAuth with the connection.
 //
 // There are two uses. Calls use it to present and renew tokens; when the server asks for a new
 // sign-in they only note that one is needed. The sign-in the admin starts (`signIn: true`) is the

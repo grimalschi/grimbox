@@ -1,4 +1,4 @@
-// The screen of the browser of an agent (HA-31), with the keys and the mouse of whoever looks at it.
+// The screen of the browser of a box (BR-2), with the keys and the mouse of whoever looks at it.
 import { useEffect, useRef } from 'react';
 import type Viewer from '@novnc/novnc';
 

@@ -1,7 +1,0 @@
-[user]
-	name = Agent
-	email = agent@localhost
-[init]
-	defaultBranch = main
-[safe]
-	directory = *

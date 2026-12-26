@@ -1,0 +1,23 @@
+slots:
+  payments:
+    title: Payments
+    description: What was paid and to whom.
+    mcp: node programs/mcp.mjs
+    needs:
+      HOST: host:3306
+      USER_NAME: text
+      PASSWORD: secret
+    tools:
+      look:
+      keep:
+      reach:
+      visit:
+      leak:
+      pay: { approval: true, input: { currency: { const: EUR }, amount: { maximum: 500 } } }
+      refund: { approval: true }
+  books:
+    title: The books of the box
+    mcp: node programs/mcp.mjs --books
+    tools:
+      look:
+      keep: { limit: 2 per hour }

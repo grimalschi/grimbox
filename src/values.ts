@@ -1,5 +1,5 @@
-// Values that hosted agents describe for others (HA-25): what a tool or a step takes, and what comes
-// out. The descriptions come from agents, which may be mistaken or taken over, so they are checked
+// Values that boxes describe for others (SL-4): what a tool or a step takes, and what comes
+// out. The descriptions come from boxes, which may be mistaken or taken over, so they are checked
 // here and not by a library that trusts them: an unknown word makes a description wrong instead of
 // being passed over, and nothing can keep the hub busy for long.
 import { RE2JS } from 're2js';
@@ -24,7 +24,7 @@ const FORMATS: Record<string, (text: string) => boolean> = {
 };
 const DEPTH = 8;
 // The API of Claude refuses a whole request when a tool in it has a value of another name, so one such
-// tool would silence every agent that has it: https://github.com/anthropics/claude-code/issues/34771
+// tool would silence every box that has it: https://github.com/anthropics/claude-code/issues/34771
 const NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 
 const isMap = (value: unknown): value is Record<string, any> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -67,6 +67,17 @@ function sizeOf(pattern: string): number {
   return groups.reduce((sum, size) => sum + size) + 100 * (pattern.match(/\\p/gi)?.length ?? 0);
 }
 
+// Takes a pattern off what those that are looked at together may still have, and returns why it cannot be used if
+// that is so.
+export type Left = { patterns: number };
+function wrongPattern(pattern: unknown, left: Left): string | undefined {
+  if (typeof pattern !== 'string' || pattern.length > PATTERN_MAX) return 'has a pattern that is no text or too long';
+  left.patterns -= sizeOf(pattern);
+  if (left.patterns < 0) return 'has a pattern that is too large, alone or together with the others; how long a text may be is better said with maxLength';
+  try { RE2JS.compile(pattern); } catch (e: any) { return `has a pattern that cannot be used: ${e.message}`; }
+  return undefined;
+}
+
 const compiled = new WeakMap<Schema, { size: number; re: RE2JS }>();
 function patternOf(schema: Schema): { size: number; re: RE2JS } {
   let pattern = compiled.get(schema);
@@ -83,8 +94,8 @@ function patternOf(schema: Schema): { size: number; re: RE2JS } {
 // JSON Schema: with what has to be given, which is all that has no default, and that nothing else
 // can be. Fails with what is wrong, in plain words. `left` is how large the patterns may still be,
 // for several descriptions that are looked at together. Of what a caller gives, `isGiven`, every
-// text has to have a limit: whoever can write what they like can try to talk an agent into something.
-export function readSchema(described: unknown, at: string, left: { patterns: number } = { patterns: PATTERNS_MAX }, isGiven = false, depth = 0): Schema {
+// text has to have a limit: whoever can write what they like can try to talk a box into something.
+export function readSchema(described: unknown, at: string, left: Left = { patterns: PATTERNS_MAX }, isGiven = false, depth = 0): Schema {
   const wrong = (reason: string): never => { throw new Error(`${at} ${reason}`); };
   if (!isMap(described) || (depth && !Object.keys(described).length)) return wrong('has to be described, with a type or an enum');
   if (depth > DEPTH) wrong('goes too deep');
@@ -121,15 +132,22 @@ export function readSchema(described: unknown, at: string, left: { patterns: num
   if (values !== undefined && !(Array.isArray(values) && values.length && values.every(isPlain))) wrong('has an enum that is no list of texts, numbers, true, false or null');
   if (format !== undefined && !Object.hasOwn(FORMATS, format)) wrong(`has the format ${JSON.stringify(format)}; known are ${Object.keys(FORMATS).join(' and ')}, a pattern can say others`);
   if (isGiven && types.includes('string') && !values && format === undefined && pattern === undefined && described.maxLength === undefined) wrong('is a text without a limit: it needs an enum, a pattern, a format or a maxLength');
-  if (pattern !== undefined) {
-    if (typeof pattern !== 'string' || pattern.length > PATTERN_MAX) return wrong('has a pattern that is no text or too long');
-    left.patterns -= sizeOf(pattern);
-    if (left.patterns < 0) wrong('has a pattern that is too large, alone or together with the others; how long a text may be is better said with maxLength');
-    try { RE2JS.compile(pattern); } catch (e: any) { wrong(`has a pattern that cannot be used: ${e.message}`); }
-  }
+  const isWrong = pattern === undefined ? undefined : wrongPattern(pattern, left);
+  if (isWrong) wrong(isWrong);
   const schema: Schema = { ...described, ...(types.includes('object') && fieldsOf(properties ?? {})), ...(items !== undefined && { items: readSchema(items, `each of ${at}`, left, isGiven, depth + 1) }) };
   if (absent !== undefined) try { schema.default = fit(schema, absent, 'its default'); } catch (e: any) { wrong(`cannot be left out like that: ${e.message}`); }
   return schema;
+}
+
+// Reads what makes the description of somebody else narrower (SL-2), who says of which type it is. What is said here
+// belongs to one type as well, which is enough to see whether it is right.
+export function readNarrower(described: Record<string, any>, at: string, left: Left): Schema {
+  if (!Object.keys(described).some((word) => word !== 'description')) throw new Error(`${at} is not restricted by anything`);
+  if ('type' in described || 'enum' in described) return readSchema(described, at, left);
+  const guessed = Object.keys(described).map((word) => WORDS[word]?.[0]).find((type) => type !== undefined) ?? 'string';
+  // What is in a list need not be said again either.
+  const { type, items, ...narrower } = readSchema({ type: guessed, ...(guessed === 'array' && { items: { type: 'null' } }), ...described }, at, left);
+  return { ...narrower, ...('items' in described && { items }) };
 }
 
 // ---------- values ----------
