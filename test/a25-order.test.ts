@@ -119,6 +119,8 @@ test('A-25: the admin arranges the boxes by dragging them', async (t) => {
     await page.mouse.up();
   };
   const choose = async (name: string, ...items: string[]) => {
+    // A menu that is still going away has the same entries as the next one.
+    await page.getByRole('menu').first().waitFor({ state: 'detached' });
     await row(name).hover();
     await page.getByRole('button', { name: `More about ${name}`, exact: true }).click();
     for (const item of items) await page.getByRole('menuitem', { name: item, exact: true }).click();
