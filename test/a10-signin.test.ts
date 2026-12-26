@@ -6,9 +6,9 @@ import { startHub, clientOf, connect, inBox, makeBox, slotOf, textOf, exampleFil
 
 const hub = await startHub('a10');
 after(() => hub.cleanup());
+await hub.signIn();
 
 test('A-10: the admin signs in through the terminal; the server works, also after sleeping', async () => {
-  await hub.signIn();
   const programs = Object.fromEntries(exampleFiles('messenger').map(({ path, content }) => [`programs/${path}`, content]));
   const user = await makeBox(hub, 'User');
   const box = await makeBox(hub, 'Messenger', { files: programs, idle_s: 2, offers: { slots: { messenger: { title: 'Messenger', mcp: 'node programs/server.mjs', signin: 'node programs/signin.mjs', tools: { whoami: null, send: { approval: true } } } } } });
@@ -107,7 +107,8 @@ test('CN-8: a box that publishes does not interrupt a sign-in to a server that d
   assert.ok(error);
   await hub.op('signin_start', { connection_id: id });
   const state = async () => (await hub.op('connection_get', { id })).state;
-  await waitFor('the sign-in to run', async () => (await state()) === 'signing in');
+  // The box is held still for a moment, in which it is copied for that.
+  await waitFor('the sign-in to run', () => hub.containers().some((name) => name.includes('conn-')));
   assert.match((await inBox(hub, box, ['hub', 'publish'])).out, /does NOT work/);
   assert.equal(await state(), 'signing in');
 });

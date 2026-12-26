@@ -302,6 +302,19 @@ test('A-8: approval beside the slot holds for every step, and a slot that is off
   await offer();
 });
 
+test('SL-3: what is to start in the box while it is copied waits for that', async () => {
+  const answers = { title: 'Answers', run: 'echo done' };
+  const box = await makeBox(hub, 'Full', { offers: { slots: { inside: answers, beside: { ...answers, ephemeral: true } } } });
+  // So much that a copy of it takes a while.
+  await inBox(hub, box, ['sh', '-c', 'mkdir many; i=0; while [ $i -lt 4000 ]; do echo $i > many/$i; i=$((i+1)); done; head -c 200000000 /dev/zero > large']);
+  for (const name of ['inside', 'beside']) await connect(hub, clerk, await slotOf(hub, box, name));
+  const beside = call('beside', { question: 'x' });
+  await waitFor('the box to be held still', () => docker('inspect', '-f', '{{.State.Paused}}', `${hub.prefix}box-${box}`) === 'true');
+  assert.equal(await call('inside', { question: 'x' }), 'done');
+  assert.equal(await beside, 'done');
+  await hub.op('box_remove', { id: box });
+});
+
 test('SL-3: in the box itself one works at a time, and what is ended there does not go on', async () => {
   await offer({ desk: { ...OFFERS.desk, ephemeral: false } });
   const a = await start();

@@ -286,10 +286,8 @@ class BoxRunner {
     await this.sleeper.undisturbed((running) => this.held(running, () => copyFolders(this.id, ['files/programs'], to)));
   }
 
-  private async held<T>(running: Running | undefined, work: () => Promise<T>): Promise<T> {
-    if (!running) return work();
-    await docker.pauseContainer(running.id);
-    try { return await work(); } finally { await docker.unpauseContainer(running.id); }
+  private held<T>(running: Running | undefined, work: () => Promise<T>): Promise<T> {
+    return running ? docker.heldStill(running.id, work) : work();
   }
 }
 

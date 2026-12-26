@@ -259,13 +259,26 @@ export const attachContainer = (id: string): Promise<Duplex> => openStream(`/con
 // One more program in a running container, attached to its input and its output.
 type Exec = { id: string; stream: Duplex };
 
+// Nothing can be started in a container that is held still. So that waits, and holding it waits for what is being started.
+const still = new Map<string, Promise<void>>();
+const starting = new Map<string, Set<Promise<Exec>>>();
+
 // Starts one. `asRoot` lets it do whatever root can in there; `isTerminal` gives it a terminal.
 export async function execInContainer(id: string, command: string[], opts: { env?: string[]; workdir?: string; user?: string; asRoot?: boolean; isTerminal?: boolean } = {}): Promise<Exec> {
   const { env, workdir, user, asRoot, isTerminal = false } = opts;
-  const { Id } = await call('POST', `/containers/${id}/exec`, {
-    AttachStdin: true, AttachStdout: true, AttachStderr: true, Tty: isTerminal, Cmd: command, Env: env, WorkingDir: workdir, User: user, ...(asRoot && { User: '0', Privileged: true }),
-  });
-  return { id: Id, stream: await openStream(`/exec/${Id}/start`, { Detach: false, Tty: isTerminal }) };
+  while (still.has(id)) await still.get(id);
+  const started = (async () => {
+    const { Id } = await call('POST', `/containers/${id}/exec`, {
+      AttachStdin: true, AttachStdout: true, AttachStderr: true, Tty: isTerminal, Cmd: command, Env: env, WorkingDir: workdir, User: user, ...(asRoot && { User: '0', Privileged: true }),
+    });
+    return { id: Id, stream: await openStream(`/exec/${Id}/start`, { Detach: false, Tty: isTerminal }) };
+  })();
+  const its = starting.get(id) ?? new Set();
+  starting.set(id, its.add(started));
+  try { return await started; } finally {
+    its.delete(started);
+    if (!its.size && starting.get(id) === its) starting.delete(id);
+  }
 }
 
 // With what a program has ended, once it has.
@@ -288,9 +301,18 @@ export function finished({ stream }: Pick<Exec, 'stream'>, ms: number): Promise<
   });
 }
 
-// Holds everything in a container still, and lets it go on.
-export async function pauseContainer(id: string): Promise<void> {
-  await call('POST', `/containers/${id}/pause`);
+// Holds everything in a container still while `work` goes on.
+export async function heldStill<T>(id: string, work: () => Promise<T>): Promise<T> {
+  let goOn!: () => void;
+  still.set(id, new Promise<void>((resolve) => { goOn = resolve; }));
+  try {
+    await Promise.allSettled(starting.get(id) ?? []);
+    await call('POST', `/containers/${id}/pause`);
+    try { return await work(); } finally { await unpauseContainer(id); }
+  } finally {
+    still.delete(id);
+    goOn();
+  }
 }
 export async function unpauseContainer(id: string): Promise<void> {
   await call('POST', `/containers/${id}/unpause`);
