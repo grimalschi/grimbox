@@ -118,8 +118,9 @@ export const publish = (boxId: number, isQuiet = false): Promise<string> => alon
   let version: number | undefined;
   if (isNew) try { version = await makeVersion(boxId, file); } catch (e: any) { throw new NotPublished(`NOTHING is published: ${e.message}.`); }
   takeEffect(boxId, { ...(isNew && { slots, webhooks }), tasks }, version);
-  // What did not work is tried again, although nothing is new: a site that it needs may be open now.
-  if (!isQuiet) await startAgain(boxId, ({ error }) => isNew || !!error);
+  // What did not work is tried again, although nothing is new: a site that it needs may be open now. Whoever is signing in to
+  // it is not interrupted for that.
+  if (!isQuiet) await startAgain(boxId, ({ id, error }) => isNew || (!!error && runners.of(id).state !== 'signing in'));
 
   const now = offeredBy(boxId);
   const off = before.filter((name) => !now.some((entry) => nameOf(entry) === name));

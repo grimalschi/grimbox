@@ -2,7 +2,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
-import { startHub, clientOf, connect, makeBox, slotOf, textOf, exampleFiles, waitFor, buildInterface, PASSWORD } from './helpers.ts';
+import { startHub, clientOf, connect, inBox, makeBox, slotOf, textOf, exampleFiles, waitFor, buildInterface, PASSWORD } from './helpers.ts';
 
 const hub = await startHub('a10');
 after(() => hub.cleanup());
@@ -99,4 +99,15 @@ test('A-10: the admin signs in through the terminal; the server works, also afte
   const bob = await client.callTool({ name: 'whoami', arguments: {} });
   assert.match(textOf(bob), /Signed in as bob/);
   await client.close();
+});
+
+test('CN-8: a box that publishes does not interrupt a sign-in to a server that does not start without it', async () => {
+  const box = await makeBox(hub, 'Closed', { offers: { slots: { closed: { title: 'Closed', mcp: 'exit 1', signin: 'cat', tools: { any: null } } } } });
+  const { id, error } = await connect(hub, box, await slotOf(hub, box, 'closed'));
+  assert.ok(error);
+  await hub.op('signin_start', { connection_id: id });
+  const state = async () => (await hub.op('connection_get', { id })).state;
+  await waitFor('the sign-in to run', async () => (await state()) === 'signing in');
+  assert.match((await inBox(hub, box, ['hub', 'publish'])).out, /does NOT work/);
+  assert.equal(await state(), 'signing in');
 });

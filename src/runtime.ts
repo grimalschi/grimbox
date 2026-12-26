@@ -249,7 +249,7 @@ class Runner {
       return session;
     } catch (e: any) {
       const printed = output.text(15).trim();
-      const reason = [scrub(this.describeFailure(e), this.id), started && aboutRefused(boxId, began), printed && `Server output:\n${printed}`].filter(Boolean).join('\n').slice(-4000);
+      const reason = [scrub(this.describeFailure(e), this.id), started && scrub(aboutRefused(boxId, began), this.id), printed && `Server output:\n${printed}`].filter(Boolean).join('\n').slice(-4000);
       run('UPDATE connections SET error = ? WHERE id = ?', reason, this.id);
       await transport?.close().catch(() => {});
       started?.end();
