@@ -65,10 +65,12 @@ export function BoxPage({ id, part, children }: { id: number; part: string; chil
   const { data: box, error } = useOp<Box>('box_get', { id }, { every: 4000 });
   const title = useChats(chatsOf(id), (known) => known.list?.find((chat) => chat.id === known.chat?.id)?.title);
   const chat = useMatch('/boxes/:id/chats/:chat')?.params.chat;
+  const page = useMatch('/boxes/:id/pages/:page')?.params.page;
+  const pageTitle = useChats(chatsOf(id), (known) => known.pages?.find(({ name }) => name === page)?.title);
   useEffect(() => {
     localStorage.setItem(LAST, String(id));
-    document.title = [part === 'chats' && title, box?.name].filter(Boolean).join(' · ') || 'grimbox';
-  }, [part, title, box?.name]);
+    document.title = [page ? pageTitle : part === 'chats' && title, box?.name].filter(Boolean).join(' · ') || 'grimbox';
+  }, [part, page, pageTitle, title, box?.name]);
   if (error) return <Page title="Box"><Note kind="bad">{error.message}</Note></Page>;
   return (
     <div className="absolute inset-0 flex bg-background">

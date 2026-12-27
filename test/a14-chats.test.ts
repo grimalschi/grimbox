@@ -41,7 +41,6 @@ async function signIn(): Promise<void> {
   await page.keyboard.press('Enter');
   await page.locator('aside').waitFor();
 }
-// What is in view; a box that was left is still there for a while, but hidden.
 const field = () => page.getByRole('textbox', { name: 'Message', exact: true });
 const say = async (text: string) => { await field().fill(text); await page.keyboard.press('Enter'); };
 const answered = (text: string) => page.locator('.answer').getByText(text).last().waitFor();
@@ -390,7 +389,7 @@ test('A-14: a person works with Claude in a box', async (t) => {
   assert.deepEqual(problems, []);
 });
 
-test('CH-13: a box that was left stays as it was for half a minute', async (t) => {
+test('CH-13: whoever comes back to a box finds the chat and what was written in it', async (t) => {
   const step = steps(t as any);
   await makeBox(hub, 'Other', { env: askingModel(model) });
   const go = async (name: string) => {
@@ -400,30 +399,40 @@ test('CH-13: a box that was left stays as it was for half a minute', async (t) =
     await row.and(page.locator('[aria-current=page]')).waitFor();
   };
   const chosen = () => panel().locator('a[aria-current=page]').innerText();
-  // Marks what is in view, and finds the mark again if it is the same.
-  const mark = () => page.locator('.chats:visible').evaluate((it) => { (it as HTMLElement).dataset.mark = 'kept'; });
-  const isSame = () => page.locator('.chats:visible').evaluate((it) => (it as HTMLElement).dataset.mark === 'kept');
   const typed = () => field().inputValue();
 
-  await step('what was written and what was open is still there, and one writes on at once', async () => {
-    // Wide enough for the files to stand beside the chat.
-    await open(`/boxes/${id}`, 1600, (page) => page.clock.install());
+  await step('what was said and written is there at once, and one writes on', async () => {
+    await open(`/boxes/${id}`, 1600);
     await newChat();
-    await button('Files').click();
+    await say('before I go');
+    await answered('You said: before I go');
     await field().click();
     await page.keyboard.type('half a thou');
-    await mark();
     await go('Other');
-    assert.equal(await isSame(), false);
+    assert.equal(await page.locator('.chats').count(), 1, 'nothing of the one that was left is kept');
     await waitFor('the keyboard to be there', () => field().evaluate((it) => document.activeElement === it));
     await page.keyboard.type('for the other');
     assert.equal(await typed(), 'for the other');
     await go('Clerk');
-    assert.ok(await isSame());
-    await page.getByRole('complementary', { name: 'Files' }).waitFor();
+    assert.deepEqual([(await said()).at(-1), await typed()], ['before I go', 'half a thou'], 'it is not waited for');
     await waitFor('the keyboard to be back', () => field().evaluate((it) => document.activeElement === it));
     await page.keyboard.type('ght');
     assert.equal(await typed(), 'half a thought');
+  });
+
+  await step('a chat that is on its way shows that', async () => {
+    const slow = await browser.newPage({ viewport: page.viewportSize(), storageState: await page.context().storageState() });
+    // What is in a chat comes a second late.
+    await slow.routeWebSocket(/\/api\/live$/, (here) => {
+      const there = here.connectToServer();
+      there.onMessage((text) => { if (/"chat":\{/.test(String(text))) setTimeout(() => here.send(text), 1000); else here.send(text); });
+    });
+    await slow.goto(page.url());
+    const loading = slow.getByRole('main').getByRole('status', { name: 'Loading' });
+    await loading.waitFor();
+    await slow.locator('.said').getByText('before I go').waitFor();
+    assert.equal(await loading.count(), 0);
+    await slow.close();
   });
 
   await step('from another part of the box one gets to the chat that one chose, and to the one that was open', async () => {
@@ -477,19 +486,6 @@ test('CH-13: a box that was left stays as it was for half a minute', async (t) =
     }
     await page.keyboard.press('Escape');
     await page.getByText('Stopped', { exact: true }).waitFor();
-  });
-
-  await step('after half a minute it is closed, and what was written is kept', async () => {
-    await field().fill('not said yet');
-    await mark();
-    await go('Other');
-    await page.clock.fastForward(25_000);
-    assert.equal(await page.locator('.chats').count(), 2);
-    await page.clock.fastForward(6_000);
-    await waitFor('it to be closed', async () => (await page.locator('.chats').count()) === 1);
-    await go('Clerk');
-    assert.equal(await isSame(), false);
-    assert.equal(await typed(), 'not said yet');
   });
   assert.deepEqual(problems, []);
 });

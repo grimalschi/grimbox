@@ -12,7 +12,7 @@ const DESCRIPTION_MAX = 4000;
 const COMMAND_MAX = 4000;
 const TEXT_MAX = 50_000;
 
-export const SECTIONS = ['slots', 'webhooks', 'tasks'] as const;
+export const SECTIONS = ['slots', 'webhooks', 'pages', 'tasks'] as const;
 export type Section = (typeof SECTIONS)[number];
 
 // ---------- what an entry can say ----------
@@ -59,7 +59,9 @@ export type Slot = About & { ephemeral: boolean; server?: Behind; asks?: Answeri
 export type Webhook = About & { ephemeral: boolean; limit?: Limit; input?: Schema; output?: Schema; run?: string; text: string };
 // What is done at a time or when an email has come to one of these mailboxes (section 11).
 export type Task = About & { when?: string; zone?: string; mail?: string[]; chat?: string; run?: string; text: string };
-export type Says = { slots: Slot; webhooks: Webhook; tasks: Task };
+// A page for people, which a program serves (section 13). The box opens with the one that is first.
+export type Page = About & { run: string; isFirst: boolean };
+export type Says = { slots: Slot; webhooks: Webhook; pages: Page; tasks: Task };
 
 // ---------- parts of an entry ----------
 
@@ -212,6 +214,12 @@ function webhookOf(about: About, fields: Fields, left: Left): Webhook {
   return { ...about, ephemeral: flagOf(fields, 'ephemeral'), ...limitOf(fields), ...(fields.input !== undefined && { input: takesOf(fields.input, left) }), ...givesOf(fields, left), ...doerOf(fields) };
 }
 
+function pageOf(about: About, fields: Fields): Page {
+  only(fields, ['title', 'description', 'run', 'first']);
+  if (fields.first !== undefined && typeof fields.first !== 'boolean') wrong('first is true or false');
+  return { ...about, run: textOf(fields.run, 'run', COMMAND_MAX), isFirst: fields.first === true };
+}
+
 function taskOf(about: About, fields: Fields): Task {
   const word = doneBy(fields, ['run', 'claude'], 'it does not say who does it: claude with what you are told, or run for a program');
   only(fields, ['title', 'description', 'when', 'zone', 'mail', word, ...(word === 'claude' ? ['chat'] : [])]);
@@ -224,7 +232,7 @@ function taskOf(about: About, fields: Fields): Task {
   return { ...about, ...(when ? { when } : { mail }), ...(zone && { zone }), ...(fields.chat !== undefined && { chat: textOf(fields.chat, 'chat', 100) }), ...doerOf(fields) };
 }
 
-const READ: { [S in Section]: (about: About, fields: Fields, left: Left) => Says[S] } = { slots: slotOf, webhooks: webhookOf, tasks: taskOf };
+const READ: { [S in Section]: (about: About, fields: Fields, left: Left) => Says[S] } = { slots: slotOf, webhooks: webhookOf, pages: pageOf, tasks: taskOf };
 
 // What one entry says.
 export function understand<S extends Section>(section: S, name: string, entry: unknown, left: Left = { patterns: PATTERNS_MAX }): Says[S] {
@@ -249,7 +257,7 @@ function weigh(value: unknown, left = { weight: WEIGHT_MAX }): void {
   if (value && typeof value === 'object') for (const part of Object.values(value)) weigh(part, left);
 }
 
-const nothing = (...misread: Misread[]): BoxFile => ({ slots: {}, webhooks: {}, tasks: {}, wrong: misread });
+const nothing = (...misread: Misread[]): BoxFile => ({ slots: {}, webhooks: {}, pages: {}, tasks: {}, wrong: misread });
 
 export function understandFile(text: string): BoxFile {
   let file: unknown;

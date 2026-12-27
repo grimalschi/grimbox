@@ -15,7 +15,9 @@ import { withFiles, withoutFiles } from './chat-messages.ts';
 import type { FromReader, Order, ToReader } from './chat-reader.ts';
 import { all, get, getBox, run, tx } from './db.ts';
 import * as docker from './docker.ts';
+import { entriesOf } from './entries.ts';
 import { Lines } from './lines.ts';
+import { lookAt } from './pages.ts';
 import { isBehind } from './versions.ts';
 
 // How long a chat keeps running when nobody looks at it and nothing goes on in it.
@@ -268,7 +270,8 @@ class Live implements Shown {
 // Somebody who looks at the chats of a box, and how they are told something. `chat` is the one that is open. `turn` is
 // a number that comes each time another chat is turned to: by it is known whether a chat is still asked for when it
 // arrives. It is hidden while another tab of the browser is in front of it, or something else of the hub in its place.
-export type Viewer = { tell: (message: object) => void; chat?: string; turn?: number; isHidden?: boolean };
+// `leavePage` is there while a page of the box is open in place of its chats, and `isAway` says that the tab is not in front.
+export type Viewer = { tell: (message: object) => void; chat?: string; turn?: number; isHidden?: boolean; isAway?: boolean; leavePage?: () => void };
 
 // What stands in a chat in which nobody needs to look: a task found nothing to tell.
 export const NOTHING = 'Nothing to report.';
@@ -500,12 +503,17 @@ export class BoxChats {
     }));
   }
 
-  // Tells everybody the list if it has changed.
+  // The same with the pages of the box, which stand beside its chats.
+  private lists(): object {
+    return { pages: entriesOf(this.id, 'pages').flatMap(({ name, says }) => (says ? [{ name, title: says.title, isFirst: says.isFirst || undefined }] : [])), chats: this.list() };
+  }
+
+  // Tells everybody what there is if that has changed.
   sendList(): void {
-    const text = JSON.stringify(this.list());
+    const text = JSON.stringify(this.lists());
     if (text === this.sent) return;
     this.sent = text;
-    this.tellAll({ chats: this.list() });
+    this.tellAll(this.lists());
   }
 
   // Looks at the list within the given time, and once more when nothing has happened for a while.
@@ -532,9 +540,10 @@ export class BoxChats {
   // Lets somebody look at them until `leave`.
   join(viewer: Viewer): void {
     this.viewers.add(viewer);
-    viewer.tell({ choices: this.choices(), chats: this.list() });
+    viewer.tell({ choices: this.choices(), ...this.lists() });
   }
   leave(viewer: Viewer): void {
+    viewer.leavePage?.();
     this.viewers.delete(viewer);
     this.live.get(viewer.chat ?? '')?.rest();
   }
@@ -545,7 +554,7 @@ export class BoxChats {
     // A chat of another box is none of this one.
     for (const id of [order.to, order.open, order.writing, order.fork, order.remove, order.rename]) if (id && ![undefined, this.id].includes(rowOf(id)?.box_id)) throw new Error('There is no such chat.');
     if (order.isHidden !== undefined) {
-      viewer.isHidden = order.isHidden;
+      Object.assign(viewer, { isHidden: order.isHidden, isAway: order.isAway });
       if (!order.isHidden) this.markSeen(viewer.chat, true);
     }
     if (order.open) {
@@ -553,6 +562,12 @@ export class BoxChats {
       return id ? await this.open(viewer, id) : viewer.tell({ none: true });
     }
     if (order.blank) this.turn(viewer);
+    // A page is opened, or with nothing the one that was open is left.
+    if (order.page !== undefined) {
+      viewer.leavePage?.();
+      const name = String(order.page);
+      viewer.leavePage = order.page === null ? undefined : lookAt(this.id, name, { tell: (how) => viewer.tell({ page: { name, ...how } }), isAway: () => !!viewer.isAway });
+    }
     // Somebody begins to write: the chat is started now, so that the answer comes sooner.
     if (order.writing) void this.started(order.writing).catch(() => {});
     if (order.say) await this.say(viewer, order.say, order.to);

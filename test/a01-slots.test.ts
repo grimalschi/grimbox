@@ -58,7 +58,7 @@ test('A-5: what is not published does not work, and what is wrong is explained',
   assert.match((await say(bank)).out, /You offer nothing\.\n\nbox\.yaml says something else/);
   const good = written();
   write(`${good}  wrong: { title: x, mcp: node x, tools: { a: { aproval: true } } }\nhooks: {}\n`);
-  assert.equal(await publish(), 'NOTHING is published:\nhooks: this section is not known; known are slots, webhooks, tasks.\nslots.wrong: a: aproval is not known here; known are approval, limit, input.');
+  assert.equal(await publish(), 'NOTHING is published:\nhooks: this section is not known; known are slots, webhooks, pages, tasks.\nslots.wrong: a: aproval is not known here; known are approval, limit, input.');
   assert.deepEqual((await box(bank)).slots, [], 'with a mistake in it nothing of the file holds');
   write(good);
   const said = await publish();

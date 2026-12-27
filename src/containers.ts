@@ -1,4 +1,4 @@
-// The container layer (C-7, section 16): images, containers, their data folders, and sleeping until used. It
+// The container layer (C-7, section 17): images, containers, their data folders, and sleeping until used. It
 // knows nothing about MCP, chats or slots.
 import fs from 'node:fs';
 import os from 'node:os';

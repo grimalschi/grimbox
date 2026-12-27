@@ -203,6 +203,9 @@ export async function askOnce(run: Run, given: object, most: number, onCut = () 
 export const startClaude = (boxId: number, args: string[], env: string[]): Promise<Run> =>
   start({ boxId, command: ['claude', ...args], env, label: '', depth: 0 }, 'aside');
 
+// Starts the program of a page (PG-1), which does not keep the box awake by itself.
+export const startPage = (boxId: number, line: string, port: number): Promise<Run> => start({ boxId, command: asCommand(line), env: [`PORT=${port}`], isPublished: true, label: '', depth: 0 }, 'aside');
+
 // Starts the program of a task (TK-4).
 export const startProgram = (boxId: number, line: string): Promise<Run> => start({ boxId, command: asCommand(line), isPublished: true, label: '', depth: 0 }, 'inside');
 

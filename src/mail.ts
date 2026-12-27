@@ -1,4 +1,4 @@
-// Mail (section 19): the hub takes emails for the mailboxes of the boxes and keeps each of them as a folder, which
+// Mail (section 20): the hub takes emails for the mailboxes of the boxes and keeps each of them as a folder, which
 // the box finds in its container. It only receives: nobody can send anything through it.
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';

@@ -23,6 +23,7 @@ import { endUnfinished, removeEntriesBefore } from './journal.ts';
 import { closePages, connectPage } from './live.ts';
 import { removeEmailsBefore, startMail, stopMail } from './mail.ts';
 import { oauthProvider, connectionForState, CALLBACK_PATH } from './oauth-client.ts';
+import { handlePage, handlePageSocket } from './pages.ts';
 import { WEB } from './places.ts';
 import { endAllRuns } from './runs.ts';
 import { runners, wayTo } from './runtime.ts';
@@ -81,13 +82,17 @@ async function handleOAuthCallback(res: http.ServerResponse, url: URL): Promise<
 
 // ---------- the server ----------
 
-// The webhooks of boxes: a key, and what follows it. Whoever serves one is given that as the whole address.
+// The webhooks and the pages of boxes: a key, and what follows it. Whoever serves one is given that as the whole address.
 const WEBHOOK = /^\/hook\/([\w-]+)([^#]*)/;
+const PAGE = /^\/page\/([\w-]+)([^#]*)/;
+const fromRoot = (rest: string) => (rest.startsWith('/') ? rest : `/${rest}`);
 
 async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   const target = req.url ?? '/';
   const hook = WEBHOOK.exec(target);
-  if (hook) return handleWebhook(req, res, hook[1], hook[2].startsWith('/') ? hook[2] : `/${hook[2]}`);
+  if (hook) return handleWebhook(req, res, hook[1], fromRoot(hook[2]));
+  const page = PAGE.exec(target);
+  if (page) return handlePage(req, res, page[1], fromRoot(page[2]));
   let url: URL;
   try { url = new URL(target, 'http://hub'); } catch { throw new HttpError(400, 'The address of the request is not valid.'); }
   const { pathname } = url;
@@ -99,11 +104,11 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   return sendPart(req, res, asset ?? 'index.html');
 }
 
-// The two WebSockets are for the web interface: one for the chats, and one for the screen of a browser (BR-2). Any other
-// request that offers to change to another protocol is answered as an ordinary one.
+// Two WebSockets are for the web interface: one for the chats, and one for the screen of a browser (BR-2). The others are of
+// the pages of boxes. Any other request that offers to change to another protocol is answered as an ordinary one.
 const LIVE = '/api/live';
 const SCREEN = /^\/api\/box_browser_screen\/(\d{1,15})\/(\d{1,10})$/;
-const opensSocket = ({ headers, url = '' }: http.IncomingMessage) => headers.upgrade?.toLowerCase() === 'websocket' && (url === LIVE || SCREEN.test(url));
+const opensSocket = ({ headers, url = '' }: http.IncomingMessage) => headers.upgrade?.toLowerCase() === 'websocket' && (url === LIVE || SCREEN.test(url) || PAGE.test(url));
 
 const answering = (serve: typeof handle): http.RequestListener => (req, res) => {
   serve(req, res).catch((e) => {
@@ -116,6 +121,8 @@ const answering = (serve: typeof handle): http.RequestListener => (req, res) => 
 const server = http.createServer({ shouldUpgradeCallback: opensSocket }, answering(handle));
 server.on('upgrade', (req, socket, head) => {
   socket.on('error', () => {});
+  const page = PAGE.exec(req.url!);
+  if (page) return void handlePageSocket(req, socket as net.Socket, head, page[1], fromRoot(page[2]));
   if (!isOwnPage(req)) return void socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
   const [, box, session] = SCREEN.exec(req.url!) ?? [];
   if (box) void passScreen(req, socket as net.Socket, head, Number(box), Number(session));

@@ -1,4 +1,4 @@
-// What boxes ask the hub (section 13): what is said to Claude, calls of the tools to which a box is connected, and
+// What boxes ask the hub (section 14): what is said to Claude, calls of the tools to which a box is connected, and
 // the command `hub`. It comes to an address that only containers reach.
 import type http from 'node:http';
 import { askForCalls } from './allowances.ts';

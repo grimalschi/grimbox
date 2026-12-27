@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { Download, File as FileIcon, Folder as FolderIcon, FolderUp, X } from 'lucide-react';
 import { Button, buttonVariants } from '@/components/ui/button.tsx';
 import { cn } from '@/lib/utils.ts';
+import { Coming } from './talk.tsx';
 import { Text, useHere } from './text.tsx';
 
 const up = (name: string) => name.split('/').slice(0, -1).join('/') || (name.startsWith('/') ? '/' : '.');
@@ -14,10 +15,11 @@ function Folder({ name }: { name: string }) {
   const { chats, openFile } = useHere();
   const [entries, setEntries] = useState<{ name: string; isFolder: boolean }[]>();
   useEffect(() => { void fetch(`/api/files/${chats.box}/folder?name=${encodeURIComponent(name)}`).then(async (reply) => setEntries(reply.ok ? await reply.json() : [])); }, [name]);
-  if (entries?.length === 0) return <p className="dim">There is nothing here.</p>;
+  if (!entries) return <Coming />;
+  if (!entries.length) return <p className="dim">There is nothing here.</p>;
   return (
     <ul className="folder">
-      {entries?.map((entry) => (
+      {entries.map((entry) => (
         <li key={entry.name}><button type="button" onClick={() => openFile(`${name === '.' ? '' : `${name}/`}${entry.name}${entry.isFolder ? '/' : ''}`)}>{entry.isFolder ? <FolderIcon /> : <FileIcon />}<span>{entry.name}</span></button></li>
       ))}
     </ul>
@@ -39,7 +41,7 @@ function File({ name }: { name: string }) {
   if (/^(mp4|webm|mov)$/.test(type)) return <video src={chats.addressOf(name)} controls />;
   if (/^(mp3|m4a|wav|ogg)$/.test(type)) return <audio src={chats.addressOf(name)} controls />;
   if (!isText || text?.includes('\0')) return <p className="dim">This kind of file cannot be shown here. You can download it.</p>;
-  if (text === undefined) return null;
+  if (text === undefined) return <Coming />;
   if (text.length > LONGEST) return <pre>{text.slice(0, LONGEST)}{'\n… The file is longer. Download it to see the rest.'}</pre>;
   // Links in a text lead from the folder that it is in.
   const linked = [...text.matchAll(/\]\((?!\w+:|#)([^)\s]+)/g)].map(([, link]) => link);

@@ -1,4 +1,4 @@
-// Operations on the journal (section 20) and on the settings (AD-5).
+// Operations on the journal (section 21) and on the settings (AD-5).
 import { lookAgain } from '../allowances.ts';
 import { all, get, getSettings, saveSettings } from '../db.ts';
 import { operation, missing, id, text } from './registry.ts';

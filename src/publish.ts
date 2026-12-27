@@ -6,10 +6,12 @@ import { isDeepStrictEqual } from 'node:util';
 import { allowedOf, askedAbout, commonLimit, forgetAllowed, lookAgain } from './allowances.ts';
 import { BOX_FILE, SECTIONS, limitText, understandFile, type BoxFile, type Restriction, type Section, type Slot } from './box-file.ts';
 import { boxRunners, discard } from './boxes.ts';
+import { chatsOf } from './chats.ts';
 import { dataFolder } from './containers.ts';
 import { getBox, run, tx, type Connection } from './db.ts';
 import { entriesOf, getEntry, writtenIn, type Entry } from './entries.ts';
 import { journalEnd, journalStart, keepWork } from './journal.ts';
+import { pageInWords, renewPages } from './pages.ts';
 import { runners, serverAt } from './runtime.ts';
 import { endSessions } from './sessions.ts';
 import { connectedOf, connectedTo, connectedToBox, problemOf, shownBy } from './slots.ts';
@@ -80,13 +82,15 @@ function takeEffect(boxId: number, says: Partial<Pick<BoxFile, Section>>, versio
   lookAgain();
 }
 
-// The servers of whoever is connected start again with the version that holds now, or only `which` of them. After that nobody
-// needs the oldest versions, nor those from which the admin went back.
-async function startAgain(boxId: number, which: (connection: Connection) => boolean = () => true): Promise<void> {
-  const connections = connectedToBox(boxId).filter(which);
+// The servers of whoever is connected and the pages start again with the version that holds now. After that nobody needs the
+// oldest versions, nor those from which the admin went back.
+async function startAgain(boxId: number, isNew = true): Promise<void> {
+  // What did not work is tried again, although nothing is new: a site that it needs may be open now. Whoever is signing in to
+  // it is not interrupted for that.
+  const connections = connectedToBox(boxId).filter(({ id, error }) => isNew || (!!error && runners.of(id).state !== 'signing in'));
   for (const user of new Set(connections.map(({ box_id }) => box_id))) tellConnections(user);
   let timer: NodeJS.Timeout | undefined;
-  await Promise.race([Promise.all(connections.map(({ id }) => runners.of(id).tryOut())), new Promise((resolve) => { timer = setTimeout(resolve, TRY_MS); })]);
+  await Promise.race([Promise.all([renewPages(boxId, isNew), ...connections.map(({ id }) => runners.of(id).tryOut())]), new Promise((resolve) => { timer = setTimeout(resolve, TRY_MS); })]);
   clearTimeout(timer);
   const kept = versionsOf(boxId).filter((n) => n <= getBox(boxId)!.published!).slice(-KEPT_VERSIONS);
   for (const other of versionsOf(boxId)) if (!kept.includes(other)) await discard(boxId, publishedIn(boxId, other));
@@ -113,14 +117,13 @@ export const publish = (boxId: number, isQuiet = false): Promise<string> => alon
   const wrong = reason ? [`${BOX_FILE}: ${reason}.`] : file.wrong.map((it) => `${it.entry}: ${it.reason}.`);
   if (wrong.length) throw new NotPublished(`NOTHING is published${before.length ? ', and what was published before goes on' : ''}:\n${wrong.join('\n')}`);
 
-  const { slots, webhooks, tasks } = file;
-  const isNew = !isDeepStrictEqual([slots, webhooks], [writtenIn(boxId, 'slots'), writtenIn(boxId, 'webhooks')]) || !await hasSamePrograms(boxId);
+  const { slots, webhooks, pages, tasks } = file;
+  const isNew = !isDeepStrictEqual([slots, webhooks, pages], [writtenIn(boxId, 'slots'), writtenIn(boxId, 'webhooks'), writtenIn(boxId, 'pages')]) || !await hasSamePrograms(boxId);
   let version: number | undefined;
   if (isNew) try { version = await makeVersion(boxId, file); } catch (e: any) { throw new NotPublished(`NOTHING is published: ${e.message}.`); }
-  takeEffect(boxId, { ...(isNew && { slots, webhooks }), tasks }, version);
-  // What did not work is tried again, although nothing is new: a site that it needs may be open now. Whoever is signing in to
-  // it is not interrupted for that.
-  if (!isQuiet) await startAgain(boxId, ({ id, error }) => isNew || (!!error && runners.of(id).state !== 'signing in'));
+  takeEffect(boxId, { ...(isNew && { slots, webhooks, pages }), tasks }, version);
+  if (!isQuiet) await startAgain(boxId, isNew);
+  chatsOf(boxId).sendList();
 
   const now = offeredBy(boxId);
   const off = before.filter((name) => !now.some((entry) => nameOf(entry) === name));
@@ -177,7 +180,7 @@ function standingOf(slot: Entry<'slots'>): string[] {
 function inLines(entry: Any): string {
   const { section, says } = entry;
   const [about, more] = section === 'slots' ? [shown(says as Slot), standingOf(entry as Entry<'slots'>)]
-    : section === 'webhooks' ? webhookInWords(entry as Entry<'webhooks'>) : taskInWords(entry as Entry<'tasks'>);
+    : section === 'webhooks' ? webhookInWords(entry as Entry<'webhooks'>) : section === 'pages' ? pageInWords(entry as Entry<'pages'>) : taskInWords(entry as Entry<'tasks'>);
   return [`${nameOf(entry)}, “${says!.title}”: ${about}`, ...more.map((line) => `  ${line}`)].join('\n');
 }
 const describe = (entries: Any[]) => entries.map(inLines).join('\n');

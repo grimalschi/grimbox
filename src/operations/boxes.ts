@@ -115,7 +115,7 @@ operation({
 
 operation({
   name: 'box_get',
-  description: 'Returns one box with everything that defines it (secret values masked), its state and why it could not be started if it could not. `slots`, `webhooks` and `tasks` are what it has published in its file box.yaml, the slots each with the boxes that are connected; `connections` are the slots to which it is connected itself.',
+  description: 'Returns one box with everything that defines it (secret values masked), its state and why it could not be started if it could not. `slots`, `webhooks`, `pages` and `tasks` are what it has published in its file box.yaml, the slots each with the boxes that are connected; `connections` are the slots to which it is connected itself.',
   input: { id },
   required: ['id'],
   reads: true,
@@ -125,6 +125,7 @@ operation({
     return {
       ...summary(box), files, env: maskEnv(env), idle_s, sites, mailboxes: mailOf(box.id),
       published_at, can_go_back: versionBefore(box.id) !== undefined, slots: offeredBy(box.id), connections: usedBy(box.id), tasks: tasksOf(box.id),
+      pages: entriesOf(box.id, 'pages').flatMap(({ name, says, state }) => (says ? [{ name, title: says.title, description: says.description, first: says.isFirst, error: state.error ?? null }] : [])),
       webhooks: entriesOf(box.id, 'webhooks').filter(({ says }) => says).map((webhook) => {
         const { id, name, says, state } = webhook;
         return { id, name, title: says!.title, description: says!.description, answers: says!.run ? 'program' : 'claude', ephemeral: says!.ephemeral, limit: limitText(says!.limit ?? commonLimit()), called_at: state.last ?? null, error: state.error ?? null };

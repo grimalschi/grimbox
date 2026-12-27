@@ -14,7 +14,7 @@ import { FOLDERS, boxData } from './places.ts';
 
 // Each is a folder with its number: the programs as they were then, and what the box offered with them. The tasks are in
 // none, because nobody else relies on them: a reminder is no new version of what others use.
-export type Offers = Pick<BoxFile, 'slots' | 'webhooks'>;
+export type Offers = Pick<BoxFile, 'slots' | 'webhooks' | 'pages'>;
 export const publishedIn = (boxId: number, version: number | string = '') => path.posix.join(boxData(boxId), 'published', String(version));
 const offersIn = (boxId: number, version: number) => path.join(dataFolder(publishedIn(boxId, version)), 'offers.json');
 
@@ -22,8 +22,8 @@ export const versionsOf = (boxId: number): number[] => {
   const folder = dataFolder(publishedIn(boxId));
   return fs.existsSync(folder) ? fs.readdirSync(folder).map(Number).filter((n) => n > 0).sort((a, b) => a - b) : [];
 };
-export const keepOffers = (boxId: number, version: number, { slots, webhooks }: Offers) => fs.writeFileSync(offersIn(boxId, version), JSON.stringify({ slots, webhooks }));
-export const offersOf = (boxId: number, version: number): Offers => JSON.parse(fs.readFileSync(offersIn(boxId, version), 'utf8'));
+export const keepOffers = (boxId: number, version: number, { slots, webhooks, pages }: Offers) => fs.writeFileSync(offersIn(boxId, version), JSON.stringify({ slots, webhooks, pages }));
+export const offersOf = (boxId: number, version: number): Offers => ({ pages: {}, ...JSON.parse(fs.readFileSync(offersIn(boxId, version), 'utf8')) });
 export const madeAt = (boxId: number, version: number): number => Math.round(fs.statSync(offersIn(boxId, version)).mtimeMs);
 
 // The programs of what a box offers now, as a sub-folder of the hub's data, if it has any.

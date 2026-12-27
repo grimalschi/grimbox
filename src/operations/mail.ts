@@ -1,4 +1,4 @@
-// Operations on the mailboxes of boxes (section 19). The emails themselves are files of the box.
+// Operations on the mailboxes of boxes (section 20). The emails themselves are files of the box.
 import { config } from '../config.ts';
 import { get } from '../db.ts';
 import { addressOf, createMailbox, mailFailure, mailRecord, mailboxesOf, removeMailbox, type Mailbox } from '../mail.ts';

@@ -80,6 +80,8 @@ export function passedOn(headers: http.IncomingHttpHeaders): http.OutgoingHttpHe
 const ANSWER_MS = 3_600_000;
 
 type Pass = {
+  // The headers of the answer to `to`, made of the ones it has.
+  answerHeaders?: (headers: http.IncomingHttpHeaders) => http.OutgoingHttpHeaders;
   // Looks at what `from` says on its way. An error of it ends the request.
   through?: Transform;
   // Takes care of an answer that is not to be passed on as it is; undefined for one that is.
@@ -87,7 +89,7 @@ type Pass = {
 };
 
 // Sends `from` to an address and the answer to `to`. Resolves when the answer has been passed on.
-export function pipe(from: http.IncomingMessage, to: http.ServerResponse, address: string, path: string, headers: http.OutgoingHttpHeaders, { through, instead }: Pass = {}): Promise<void> {
+export function pipe(from: http.IncomingMessage, to: http.ServerResponse, address: string, path: string, headers: http.OutgoingHttpHeaders, { answerHeaders = passedOn, through, instead }: Pass = {}): Promise<void> {
   return new Promise((resolve, reject) => {
     // The caller may have gone away meanwhile.
     if (to.destroyed) return resolve();
@@ -100,7 +102,7 @@ export function pipe(from: http.IncomingMessage, to: http.ServerResponse, addres
       try {
         // Below 200 it is no answer: something else would follow, which nobody asked for.
         if (answer.statusCode! < 200) throw new Error(`It answered with status ${answer.statusCode}.`);
-        to.writeHead(answer.statusCode!, passedOn(answer.headers));
+        to.writeHead(answer.statusCode!, answerHeaders(answer.headers));
       } catch (e) {
         out.destroy();
         return reject(e);

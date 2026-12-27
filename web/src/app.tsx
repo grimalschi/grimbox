@@ -10,6 +10,7 @@ import { BoxConnectionsPage } from '@/pages/box-connections.tsx';
 import { BoxSettingsPage } from '@/pages/box-settings.tsx';
 import { BoxTasksPage } from '@/pages/box-tasks.tsx';
 import { BoxBrowserPage, BoxTerminalPage } from '@/pages/box-window.tsx';
+import { BoxPagePage } from '@/pages/box-page.tsx';
 import { BoxJournalPage, JournalPage } from '@/pages/journal.tsx';
 import { SchedulePage } from '@/pages/schedule.tsx';
 import { SettingsPage } from '@/pages/settings.tsx';
@@ -17,7 +18,8 @@ import { SignInPage } from '@/pages/sign-in.tsx';
 
 // What is about one box starts afresh when it is opened for another.
 function OfBox({ page: PageOf }: { page: ComponentType }) {
-  return <PageOf key={useParams().id} />;
+  const { id, page } = useParams();
+  return <PageOf key={`${id} ${page}`} />;
 }
 
 export function App() {
@@ -31,6 +33,7 @@ export function App() {
         {/* The chats of a box stay where they are while something else of it is looked at, see BoxPage. */}
         <Route path="boxes/:id" />
         <Route path="boxes/:id/chats/:chat?" />
+        <Route path="boxes/:id/pages/:page" element={<OfBox page={BoxPagePage} />} />
         <Route path="boxes/:id/tasks" element={<OfBox page={BoxTasksPage} />} />
         <Route path="boxes/:id/connections" element={<OfBox page={BoxConnectionsPage} />} />
         <Route path="boxes/:id/journal" element={<OfBox page={BoxJournalPage} />} />

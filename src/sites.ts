@@ -1,4 +1,4 @@
-// Which sites a box reaches that is kept to a list (section 17), and asking the admin for others.
+// Which sites a box reaches that is kept to a list (section 18), and asking the admin for others.
 import { ask, awhile, cancel, decide, notYet, type Chat, type Sites } from './approvals.ts';
 import type { Guest } from './containers.ts';
 import { get, run, zoneOf } from './db.ts';

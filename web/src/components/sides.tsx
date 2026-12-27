@@ -38,3 +38,9 @@ export function PanelButton({ isInside }: { isInside?: boolean }) {
   const label = isInside ? 'Hide the chats' : 'Show the chats';
   return <Button {...LOOK} className={cn('text-muted-foreground', !isInside && !isPutAway && 'lg:hidden')} title={label} aria-label={label} onClick={() => turn('panel')}><PanelLeft /></Button>;
 }
+
+// The same over something that has all the room, where one of them is hidden.
+export function SideButtons() {
+  const { isPutAway } = useSides();
+  return <div className={cn('absolute bottom-3 left-3 flex gap-0.5 rounded-lg border bg-popover p-0.5 shadow-[0_2px_10px_rgb(15_15_15/0.12)] *:ml-0', !isPutAway && 'lg:hidden')}><SidebarButton /><PanelButton /></div>;
+}

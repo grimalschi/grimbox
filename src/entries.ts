@@ -8,6 +8,8 @@ export type State = {
   slots: object;
   // The key in the address of a webhook, when it was called last and why that failed, if it did.
   webhooks: { key: string; last?: number; error?: string };
+  // Why it did not work when it was published, if it did not.
+  pages: { error?: string };
   // Since when a task is due next, the number of the last email it was told of, when it was done last, the chats in
   // which it was, and what its program printed or why it failed. One that failed to begin waits until `again`.
   tasks: { from: number; after?: number; done?: string; last?: number; runs?: string[]; printed?: string; error?: string; again?: number; isPaused?: boolean };

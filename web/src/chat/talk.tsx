@@ -270,12 +270,16 @@ export function Talk({ chat }: { chat: Chat }) {
             </div>
           );
         })}
+        {chat.isComing && !all.length && <Coming />}
         <Work chat={chat} />
       </div>
       {isAway && <button type="button" className="to-end" title="To the end" aria-label="To the end" onClick={() => { isPinned.current = true; follow(); }}><ArrowDown /></button>}
     </section>
   );
 }
+
+// What stands in for something that is on its way. What comes at once does not flicker.
+export const Coming = () => <div role="status" aria-label="Loading" className="coming"><i /><i /><i /><i /></div>;
 
 // That it works, and for how long already.
 function Work({ chat: { state, since, doing, tasks } }: { chat: Chat }) {

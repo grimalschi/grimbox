@@ -1,4 +1,4 @@
-// The journal (section 20): everything that is done for somebody, with who came, what was asked and how it went.
+// The journal (section 21): everything that is done for somebody, with who came, what was asked and how it went.
 import { run, tx } from './db.ts';
 import { cut, cutBefore } from './mask.ts';
 

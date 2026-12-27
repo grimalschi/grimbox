@@ -42,7 +42,7 @@ Principles:
   values of a connection, use a slot to which its box is not connected, or do more there than the
   slot allows.
 - **The programs in a box**, whether Claude wrote them or somebody else did. gVisor stands between
-  them and the machine. They reach the sites that the admin has allowed (section 17), and a server
+  them and the machine. They reach the sites that the admin has allowed (section 18), and a server
   also the addresses among its values (CN-4).
 - **Strangers on the network.** Nobody administers the hub or reaches a box without the password.
   Who has the address of a webhook can call it, and who has the address of a mailbox can write to
@@ -72,6 +72,7 @@ Two things the hub cannot know, and says so where it matters:
 | Tool | One thing that an MCP server can do, as MCP describes it. |
 | Session | A tool that works step by step: each answer says what can be done next. |
 | Webhook | An address at which a service outside reaches a box. |
+| Page | A small site inside a box, for the admin. |
 | Task | What a box does at a certain time, or when an email has come. |
 | Chat | A conversation of a person with Claude in a box. |
 | Mailbox | An address at which the hub takes emails for a box. |
@@ -88,11 +89,12 @@ grimbox consists of:
 
 - boxes, each with a container of the hub's or of the admin's own, and with chats in which people
   work with Claude;
-- one file in which a box declares its slots, webhooks and tasks;
+- one file in which a box declares its slots, webhooks, pages and tasks;
 - slots, which show a part of an MCP server or let Claude answer, with their restrictions: only some
   tools, narrower input, a limit, approval;
 - connections between boxes, whose values Claude never sees;
 - one command with which a box speaks with the hub;
+- pages of boxes;
 - a browser for boxes, in which the admin signs in to sites;
 - lists of sites, to which boxes are kept;
 - approvals of calls and of sites;
@@ -101,9 +103,8 @@ grimbox consists of:
 - the journal;
 - administration as a set of operations, used by the web interface and offered to boxes as tools.
 
-It leaves out for now, and these come later or not at all: small sites of a box for people,
-requests from outside that are more than a webhook, and access to slots for applications outside the
-hub.
+It leaves out for now, and these come later or not at all: requests from outside that are more than a
+webhook, and access to slots for applications outside the hub.
 
 ## 4. Constraints
 
@@ -115,7 +116,7 @@ hub.
 - **C-3 Protocol.** MCP. The hub offers slots over Streamable HTTP. An MCP server in a container
   speaks MCP over its standard input and output, a remote one over Streamable HTTP.
 - **C-4 One hub, one admin.** A single instance; no clustering.
-- **C-5 One controller.** Administration is a set of operations, each defined once (section 21). The
+- **C-5 One controller.** Administration is a set of operations, each defined once (section 22). The
   web interface, which the hub serves itself, and the hub's own slot are two ways to call them.
 - **C-6 Only tools.** Of the MCP features the hub passes tools through. Resources and prompts of
   servers are not offered.
@@ -144,7 +145,7 @@ hub.
   says what to install.
 - **BX-4 Container.** The admin chooses one of these for a box, and can change the choice later:
   1. the standard container: Debian with Node.js, Bun, Python with uv, git and the usual commands;
-  2. the standard container with a browser (section 14);
+  2. the standard container with a browser (section 15);
   3. a container of the admin's own, built from a list of files, one of them a `Dockerfile`. With
      `FROM standard` or `FROM browser` it lies on one of the first two and takes only the room of
      what it adds. Any other Linux image can be its base too.
@@ -165,7 +166,7 @@ hub.
      chat, so it is brief and says only what could not be found out otherwise. What the `CLAUDE.md`
      of the box says comes before it. Notes on `box.yaml` lie beside it and are read when they are
      needed. In a container of the admin's own they also say with which command its image starts.
-  2. The settings tell Claude Code to reach Claude through the hub (section 15). They keep its
+  2. The settings tell Claude Code to reach Claude through the hub (section 16). They keep its
      memory in the folder of the box, in `memory`, where people can read it and git has its history.
      They turn off the connectors of an account of Claude, which would pass by the hub with its
      rules and its journal, the timers of Claude Code, which would not go off while the box sleeps,
@@ -182,7 +183,7 @@ hub.
   of the admin's own can take minutes, so the operation does not wait for it. A box that cannot be
   built or started is kept, marked as failed, with the reason. It is not tried again until the admin
   changes or restarts it.
-- **BX-9 Sleep.** A box sleeps as section 16 describes. It is at work while Claude works in one of
+- **BX-9 Sleep.** A box sleeps as section 17 describes. It is at work while Claude works in one of
   its chats, for up to an hour after that while something goes on that Claude has started in the
   background, and while a program or a terminal runs in it. A chat that waits for an answer does not
   keep it awake, and neither does a chat that is only open.
@@ -244,6 +245,11 @@ hub.
       title: Notices of the bank
       run: node programs/notice.mjs
 
+  pages:
+    refunds:
+      title: Refunds of the month
+      run: node programs/refunds.mjs
+
   tasks:
     morning:
       title: Morning report
@@ -256,6 +262,7 @@ hub.
   | --- | --- | --- |
   | `slots` | other boxes | connects somebody |
   | `webhooks` | services on the internet | hands out its address |
+  | `pages` | the admin | opens it |
   | `tasks` | the time, emails | nothing |
 
   Every entry has a name of lowercase letters, digits, `_` and `-`, which begins with a letter, and
@@ -265,7 +272,8 @@ hub.
     stands behind a slot, the word is `mcp` (MS-1).
   - `claude`: a text. Claude does it, and is told this.
   - `ephemeral: true`: it works in a copy of the box that is thrown away afterwards (SL-3), and not
-    in the box itself. A slot and a webhook can say so. A task always works in the box itself.
+    in the box itself. A slot and a webhook can say so. A page and a task always work in the box
+    itself.
 - **OF-4 Programs.** What commands run lies in the folder `/workspace/programs`, with the packages
   it uses. A command is a line for a shell, written as one would type it in `/workspace`. The
   command of an installed package is found by its name alone. Whatever the hub starts finds in place
@@ -288,8 +296,8 @@ hub.
   with more tools or fewer restrictions too, and a new version of any program. A new slot lets
   nobody in until the admin connects somebody, and a new webhook nobody until its address is handed
   out. The journal shows what held from when (J-1).
-  1. The slots and the webhooks are a version, together with the folder `programs`, which the hub
-     copies for it. Whoever uses a slot goes on with the new version from the next call. The admin
+  1. The slots, the webhooks and the pages are a version, together with the folder `programs`,
+     which the hub copies for it. Whoever uses a slot goes on with the new version from the next call. The admin
      can go back to the version before, which holds until the box publishes again.
   2. Tasks are in no version, because nobody else relies on them. A reminder interrupts nobody, and
      going back leaves the tasks as they are.
@@ -318,7 +326,7 @@ hub.
   separately: one that only reads, one that changes.
 - **SL-2 Restrictions.** What stands beside a tool restricts it for everybody who comes through this
   slot:
-  - `approval: true`: a person approves every call (section 18), but for those of a form that was
+  - `approval: true`: a person approves every call (section 19), but for those of a form that was
     allowed (AP-10);
   - `limit: 10 per hour`: so many calls per minute, hour or day go through, for each connection, and
     more wait for the admin (AP-9). A tool beside which none stands has the limit of the hub (AD-5);
@@ -416,7 +424,7 @@ hub.
   `{ kind: secret, description: … }`, says more about it. For a remote server that wants OAuth it is
   `needs: oauth`. Two slots of one server both say what it needs (OF-9). When only one of them does,
   `hub publish` says so.
-- **MS-4 Where it goes.** A server reaches what its box reaches (section 17), and the addresses
+- **MS-4 Where it goes.** A server reaches what its box reaches (section 18), and the addresses
   among its values (CN-4). That is so for a remote one too, although the hub speaks with it itself.
   The site at which the admin connects it is open for this connection. When the box names a server
   at another one later, that is a site to the box like any other. What a remote server leads to,
@@ -468,7 +476,7 @@ hub.
 - **CN-8 Signing in through a terminal.** For a slot that names a command in `signin`, the hub runs
   this command in the container of a connection, with its values and data, and passes on what it
   prints and what the admin types. The hub does not know the steps of any particular sign-in: to
-  scan a QR code, to type a code from a message. The terminal works through operations (section 21):
+  scan a QR code, to type a code from a message. The terminal works through operations (section 22):
   one starts it, one returns what was printed since it was last asked and waits when there is
   nothing new, one passes on what was typed, one tells the size of the terminal, one ends it. The
   command keeps the outcome in the data of the connection. The server is stopped first, and calls
@@ -524,7 +532,7 @@ hub.
 - **TK-2 When.** `when` is a cron expression or a point in time. Times are meant in the time zone of
   the browser used last, unless `zone` names another; the clock of the box is set to it as well.
   What is neither is a mistake in the file (OF-5). In place of `when`, `mail` names mailboxes of the
-  box (section 19): then the task is done whenever emails have come.
+  box (section 20): then the task is done whenever emails have come.
 - **TK-3 Claude does it.** The text in `claude` is said to Claude in a new chat, which counts as not
   seen until somebody opens it, unless Claude answers that there is nothing to report. With `chat`
   it is said in the chat that is named, as for a reminder. The chat of a task stands among the other
@@ -595,15 +603,39 @@ hub.
   file of the box. One that lies elsewhere is shown as a link: to load it would tell that address
   whatever Claude has written into it.
 - **CH-13 Left and back.** Whoever goes to another box or another page of the hub and comes back
-  within half a minute finds the chat as it was: what was opened, and how far it was scrolled. What
-  was written and not sent is there for as long as the page is.
+  finds the same chat or page open, at once. What was written and not sent is there for as long as
+  the interface is. A chat that is on its way shows that.
 - **CH-14 The hub speaks too.** The hub can say something to Claude in a chat, for example that the
   admin has allowed a site. It is shown as a remark, and Claude goes on with it, for which the box
   is woken.
 - **CH-15 When the hub stops.** Work that goes on in a chat ends with the hub. What was said and
   done until then is kept, and the chat goes on when somebody says something in it.
 
-## 13. How a box speaks with the hub
+## 13. Pages
+
+- **PG-1 What a page is.** A page is a small site inside a box, for the admin: a list of cases with
+  their states, a report that can be filtered, a form. `run` starts its program in the box itself,
+  where it serves HTTP on the port given in `PORT`. It is not a file but a program that runs: it can
+  read and change what is in the box, and call other boxes like any program of it (HB-3).
+- **PG-2 It needs the box.** A page works while its box is awake. Opening it wakes the box and
+  starts the program, and using it keeps the box awake. When nobody has used it for the idle time
+  the box may sleep; an open page then says so, and a click wakes it.
+- **PG-3 Where it stands.** The pages of a box stand in its panel above the chats. A page that is
+  open has the place of the chat from top to bottom, with its own heading, and has nothing to do
+  with the chats. Where the sidebar or the panel is hidden, small buttons for them lie over its
+  corner. With `first: true` the box opens with the page.
+- **PG-4 Apart.** A page is shown in a frame that the browser treats as a stranger to the hub: it
+  cannot reach the hub's pages, its API, cookies or storage. It loads what its program serves and
+  what is on the sites of its box (section 18), and nothing else. A page may show what a stranger
+  wrote.
+- **PG-5 Only through the hub.** The program listens for its own container, and nothing on a network
+  gets to it, no other box either: the hub goes in to it. It passes on the requests and the
+  WebSockets of the frame, at an address that is made up anew whenever the program starts.
+- **PG-6 Published like the rest.** A page is in the version with the slots and the webhooks (OF-6).
+  When it is published it is tried, and the box is told whether it works. Whoever has it open sees
+  the new one at once.
+
+## 14. How a box speaks with the hub
 
 - **HB-1 Three ways, each for one thing.** What a box *has and offers* is in `box.yaml` (section 6).
   What other boxes do for it are *tools*, which Claude has from the start (CN-2). What it *wants
@@ -642,7 +674,7 @@ hub.
   approval and beyond a limit, how it asks and how it hears what was decided, that programs which
   run without it are not asked about, and what only the admin can add.
 
-## 14. Browser
+## 15. Browser
 
 - **BR-1 A browser in the box.** The standard container with a browser has Google Chrome and the
   command `agent-browser`, with which Claude Code uses it. The browser has a window, on a screen
@@ -674,7 +706,7 @@ hub.
   or removed. The part of the hub (BX-6) tells Claude the address of the page, so that it can give
   people a link when a site wants a sign-in.
 
-## 15. Claude
+## 16. Claude
 
 - **AI-1 One sign-in.** The hub is signed in to Claude, once for all boxes, and passes on what they
   say to it. The admin signs in on the page of a box, which asks for it as long as nobody has done
@@ -696,7 +728,7 @@ hub.
   box has begun it. The hub looks at a request while it passes it on, without changing it or taking
   it in as a whole, so that no box can fill the memory of the hub.
 
-## 16. Running containers
+## 17. Running containers
 
 - **RUN-1 Asleep by default.** A container is not running until something needs it. What arrives
   while it starts waits for it, and a start that fails has failed for all who wait.
@@ -732,7 +764,7 @@ hub.
   a folder when its box or connection is removed, that is removed all the same, and the admin is
   told which folder is left.
 
-## 17. Sites
+## 18. Sites
 
 - **ST-1 A list for each box.** A box is kept to a list of sites from the start. The list is empty,
   so a box reaches nothing that nobody has allowed. The admin can fill the list or take it away in
@@ -770,7 +802,7 @@ hub.
 - **ST-6 What the list is not about.** Claude searches the web for the box, and the slots to which
   it is connected reach what their own servers reach.
 
-## 18. Approvals
+## 19. Approvals
 
 There is one mechanism.
 
@@ -861,7 +893,7 @@ There is one mechanism.
 - **AP-11 Taken back.** What was allowed for good holds for this connection alone. It stands with
   the connection, where the admin can take it back, and goes with it. `hub` tells it the box.
 
-## 19. Mail
+## 20. Mail
 
 - **ML-1 Mailboxes.** A mailbox is an address at which the hub takes emails for a box, so that the
   box can read what a service sends: a notice of a bank, an invoice, an alert. The admin adds one in
@@ -905,7 +937,7 @@ There is one mechanism.
   hub say whether it can take emails, and show the record that the DNS needs, with the names of this
   hub. If the hub does not know its own name, the one at which it was opened is taken.
 
-## 20. Journal
+## 21. Journal
 
 - **J-1 What is recorded.** The journal records every call of a tool, of a webhook and of a task,
   every request for sites, and every time that a box publishes something or goes back: time, who
@@ -924,7 +956,7 @@ There is one mechanism.
 - **J-6 Not recorded.** What the admin does in the web interface is not recorded, and neither is
   what boxes do in their own containers for themselves.
 
-## 21. Administration
+## 22. Administration
 
 - **AD-1 Operations.** Everything the admin can do is an operation: make a box, connect one to a
   slot, read the journal and so on. An operation has a name, a description and a schema of its
@@ -951,7 +983,7 @@ There is one mechanism.
   Approvals, Schedule with the tasks of all boxes, Journal and Settings.
 
   Between the sidebar and its page a box has a panel of its own. There a new chat is begun, and there
-  are its chats (CH-4). Below them are the other parts of the box: its tasks; its connections, which
+  are its pages (PG-3) and its chats (CH-4). Below them are the other parts of the box: its tasks; its connections, which
   are what it uses and what it offers, with whoever is connected; its journal; and its settings,
   which are its container, sites, variables and mail. A red dot at one of them says that something
   there does not work. The panel can be put away. Above the page stands the name of the chat or of
@@ -990,7 +1022,7 @@ There is one mechanism.
   journal and approval requests show the input of an operation with its secret values masked; input
   that the operation refuses is not shown at all.
 
-## 22. Deployment
+## 23. Deployment
 
 - **DEP-1 Self-hosted.** The hub runs on the admin's own machine or server.
 - **DEP-2 In a container.** The hub runs as a container that has access to the Docker daemon of its
@@ -1039,7 +1071,7 @@ There is one mechanism.
 - **DEP-9 Small on the way.** The hub sends the files of its web interface compressed to whoever
   accepts that, and lets the browser keep them. What only some pages need is loaded by them.
 
-## 23. Acceptance scenarios
+## 24. Acceptance scenarios
 
 Each scenario must be demonstrated by an automated test or a repeatable script. No scenario may
 depend on a service on the internet. A stand-in answers in place of the model, of sites and of
@@ -1150,3 +1182,8 @@ remote servers.
   its chat that they were allowed; what has the form goes through until the limit, and what differs
   from it in anything waits. In a real browser the admin decides both in the corner and takes them
   back. A webhook refuses what goes beyond its limit.
+- **A-27 Pages.** In a real browser a box opens with its page, which shows and changes a file of the
+  box and hears over a WebSocket what goes on. It reaches neither the hub's pages nor its API, and
+  another box does not get to it. Whoever comes back to the box finds the page open. It sleeps with its box,
+  also when it goes on asking in a tab that nobody looks at, and a click wakes both. A new version is
+  there at once for whoever looks at it, and a program that ends is told.

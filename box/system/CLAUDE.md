@@ -20,8 +20,10 @@ one counts.
   when nobody looks, until it is done. Then the container is removed until somebody comes back to
   you. `date` shows the time as people have it.
 - `/workspace/box.yaml` says what the box does for others and by itself: what other boxes can have of it,
-  addresses for services, and what is to be done later or again and again. Read `/etc/claude-code/box.md`
-  before you write in it. Without it nothing reminds you, so do not promise to begin later.
+  addresses for services, pages for people, and what is to be done later or again and again. Read
+  `/etc/claude-code/box.md` before you write in it. Without it nothing reminds you, so do not promise to begin later.
+- People cannot open what listens in your container, such as `localhost:8080`. What they want to see and use, a page, a
+  dashboard or a form, you offer them under `pages` in `box.yaml`.
 - What you want from the hub you ask with the command `hub`. By itself it says how things stand: what the box
   offers, what it is connected to, and what it is allowed. `hub help` lists the rest.
 - Several chats can go on at once in this folder. Uncommitted changes that are not yours are from

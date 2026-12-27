@@ -1,4 +1,4 @@
-// Operations on approvals (section 18).
+// Operations on approvals (section 19).
 import { decide, listWaiting } from '../approvals.ts';
 import { operation, missing, id } from './registry.ts';
 

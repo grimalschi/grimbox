@@ -1,15 +1,16 @@
 // The chats of a box in its panel, and what can be done with one of them.
 import { useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { NavLink, useMatch, useNavigate } from 'react-router';
-import { Ellipsis, Pencil, Plus, Search, Split, Trash2 } from 'lucide-react';
+import { AppWindow, Ellipsis, Pencil, Plus, Search, Split, Trash2 } from 'lucide-react';
 import { spanOf } from '@/lib/format.ts';
 import { cn } from '@/lib/utils.ts';
 import { useConfirm } from '@/components/confirm.tsx';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu.tsx';
-import { addressOf, chatsOf, useChats, type Row } from './live.ts';
+import { addressOf, chatsOf, pageAddressOf, useChats, type Row } from './live.ts';
 
 // The look of what stands in the panel.
 export const ROW = 'flex h-7 w-full min-w-0 shrink-0 items-center gap-2 rounded-md px-2 text-left text-[13.5px] transition-colors hover:bg-secondary aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-medium max-md:h-9 [&>svg]:size-[15px] [&>svg]:shrink-0 [&>svg]:text-muted-foreground';
+const HEADING = 'px-2 pt-2.5 pb-1 text-xs text-faint';
 const DOTS = { working: ['bg-primary animate-pulse', 'Working'], asking: ['bg-[#d9730d]', 'Waits for your answer'], unseen: ['bg-primary', 'There is a new answer'] } as const;
 
 // `button` opens the menu.
@@ -45,6 +46,18 @@ export function ChatName({ box, chat: { id, title }, onDone }: { box: number; ch
         if (e.key === 'Escape') { e.preventDefault(); onDone(); }
       }}
     />
+  );
+}
+
+// The pages of the box, above its chats.
+function Pages({ box }: { box: number }) {
+  const pages = useChats(chatsOf(box), (known) => known.pages);
+  if (!pages?.length) return null;
+  return (
+    <section aria-label="Pages" className="flex flex-col gap-px">
+      <h2 className={HEADING}>Pages</h2>
+      {pages.map(({ name, title }) => <NavLink key={name} to={pageAddressOf(box, name)} title={title} className={ROW}><AppWindow /><span className="flex-1 truncate">{title}</span></NavLink>)}
+    </section>
   );
 }
 
@@ -101,12 +114,14 @@ export function ChatList({ box, children }: { box: number; children: ReactNode }
         ref={rows} className="min-h-0 flex-1 overflow-y-auto px-2 pb-2" data-testid="chats"
         onScroll={({ currentTarget: { scrollHeight, scrollTop, clientHeight } }) => { if (found && drawn < found.length && scrollHeight - scrollTop - clientHeight < 1000) setDrawn(drawn + AT_ONCE); }}
       >
+        {!text && <Pages box={box} />}
         {[...Map.groupBy(found?.slice(0, drawn) ?? [], ({ at }) => spanOf(at))].map(([span, chats]) => (
           <section key={span} className="flex flex-col gap-px">
-            <h2 className="px-2 pt-2.5 pb-1 text-xs text-faint">{span}</h2>
+            <h2 className={HEADING}>{span}</h2>
             {chats.map((chat) => <ChatRow key={chat.id} box={box} chat={chat} />)}
           </section>
         ))}
+        {!found && <div className="flex animate-pulse flex-col gap-4 px-2 pt-4" role="status" aria-label="Loading">{['w-4/5', 'w-3/5', 'w-2/3'].map((wide) => <i key={wide} className={cn('h-3 rounded bg-sidebar-accent', wide)} />)}</div>}
         {found?.length === 0 && <p className="px-2 pt-2.5 text-xs text-faint">{text ? 'Nothing is found' : 'No chats yet'}</p>}
       </div>
     </>

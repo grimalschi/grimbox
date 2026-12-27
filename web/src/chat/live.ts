@@ -3,7 +3,11 @@ import { useSyncExternalStore } from 'react';
 import { apply, type Change, type Item, type Items, type State } from '../../../src/chat-item.ts';
 
 export type Row = { id: string; title: string; at: number; state?: State; unseen?: boolean; isRun?: boolean };
-export type Chat = { id: string; items: Items; state: State; since: number; doing: string; tasks: string[] };
+export type PageOf = { name: string; title: string; isFirst?: boolean };
+// The page that is open. `times` counts how often it was loaded.
+export type OpenPage = { name: string; state: 'starting' | 'open' | 'asleep' | 'failed'; address?: string; why?: string; times: number };
+// One that is coming has been asked for, and what is in it is not known yet.
+export type Chat = { id: string; items: Items; state: State; since: number; doing: string; tasks: string[]; isComing?: boolean };
 export type Model = { value: string; displayName: string; description: string; supportedEffortLevels?: string[] };
 type Command = { name: string; description: string; argumentHint?: string };
 export type Attached = { name: string; file?: string };
@@ -14,6 +18,10 @@ export type Known = {
   // Whether it is known which chat to show first.
   isReady: boolean;
   list?: Row[];
+  pages?: PageOf[];
+  // The page that is open, and the one with which the box opens: the last one, or the first, until somebody turns to a chat.
+  page?: OpenPage;
+  home?: string;
   // The open one; without one, a new chat is about to begin.
   chat?: Chat;
   choices: { model: string; effort: string; models: Model[]; commands: Command[] };
@@ -171,8 +179,9 @@ export class BoxChats {
   }
   connected(): void {
     if (!this.isJoined) return;
-    if (this.isHidden) this.send({ isHidden: true });
+    if (this.isHidden) this.turned();
     this.send(this.wanted ? { open: this.wanted, turn: this.turn } : { blank: true, turn: this.turn });
+    if (this.now.page) this.send({ page: this.now.page.name });
     for (const order of [...this.unheard.values(), ...this.undone.splice(0)]) this.send(order);
   }
 
@@ -185,12 +194,15 @@ export class BoxChats {
     this.turned();
   }
   turned(): void {
-    if (isOpen() && this.isJoined) this.send({ isHidden: this.isHidden });
+    if (isOpen() && this.isJoined) this.send({ isHidden: this.isHidden, isAway: document.hidden });
   }
 
   hear(message: any): void {
     if (message.choices) this.become({ choices: message.choices });
     if (message.chats) this.become({ list: message.chats });
+    if (message.pages) this.become({ pages: message.pages, ...(!this.now.pages && !this.now.home && { home: message.pages.find((page: PageOf) => page.isFirst)?.name }) });
+    // Each time it is opened anew, the page is loaded anew.
+    if (message.page && message.page.name === this.now.page?.name) this.become({ page: { ...message.page, times: this.now.page!.times + Number(message.page.state === 'open') } });
     if (message.heard) this.unheard.delete(message.heard);
     if (message.none && !this.now.chat) this.blank();
     if (message.removed) {
@@ -230,8 +242,8 @@ export class BoxChats {
     if (this.now.chat?.id === id) return;
     this.wanted = id;
     this.brought = undefined;
-    // It is empty until the hub has told what is in it, but one can write in it already.
-    this.become({ isReady: true, chat: blankChat(id) });
+    // One can write in it already.
+    this.become({ isReady: true, chat: { ...blankChat(id), isComing: true } });
     this.turnTo();
   }
 
@@ -243,6 +255,20 @@ export class BoxChats {
     this.become({ isReady: true, chat: undefined });
     if (written) this.draft(written, '');
     this.turnTo();
+  }
+
+  // A page of the box, for which the box is woken.
+  openPage(name: string): void {
+    this.become({ page: { name, state: 'starting', times: this.now.page?.times ?? 0 }, home: name });
+    if (isOpen() && this.isJoined) this.send({ page: name });
+  }
+  // Somebody has turned to the chats, with which the box opens from now on.
+  leaveHome(): void {
+    if (this.now.home) this.become({ home: undefined });
+  }
+  leavePage(): void {
+    this.become({ page: undefined });
+    if (isOpen() && this.isJoined) this.send({ page: null });
   }
 
   // Without a connection the hub is told once there is one.
@@ -308,6 +334,8 @@ export class BoxChats {
 
 // The address of a chat; without one, of a new chat.
 export const addressOf = (box: number, chat = 'new') => `/boxes/${box}/chats/${chat}`;
+
+export const pageAddressOf = (box: number, page: string) => `/boxes/${box}/pages/${page}`;
 
 export function chatsOf(box: number): BoxChats {
   if (!boxes.has(box)) boxes.set(box, new BoxChats(box));

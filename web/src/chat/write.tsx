@@ -60,7 +60,12 @@ export function Write({ isShown }: { isShown: boolean }) {
     field.current!.style.height = `${field.current!.scrollHeight}px`;
   }, [text, isReady]);
   // Whoever opens a chat, or comes back to it, writes at once, unless the keyboard is needed elsewhere.
-  useLayoutEffect(() => { if (hasKeys && isShown && !document.querySelector('[data-dragging], input:focus, [role=menu], [role=dialog], [role=alertdialog]')) field.current!.focus(); }, [id, isShown, isReady]);
+  useLayoutEffect(() => {
+    if (!hasKeys || !isShown || document.querySelector('[data-dragging], input:focus, [role=menu], [role=dialog], [role=alertdialog]')) return;
+    const { value } = field.current!;
+    field.current!.focus();
+    field.current!.setSelectionRange(value.length, value.length);
+  }, [id, isShown, isReady]);
 
   // The commands that begin with what is written.
   const begun = isClosed ? undefined : /^\/(\S*)$/.exec(text)?.[1].toLowerCase();

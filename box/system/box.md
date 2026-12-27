@@ -1,10 +1,11 @@
 # What the box does for others and by itself: box.yaml
 
 `/workspace/box.yaml` tells the hub what to start, what to ask the admin for and what to let through. Nobody else
-reads it. It has up to three sections, each for somebody else who comes to the box:
+reads it. It has up to four sections, each for somebody else who comes to the box:
 
 - `slots`: what other boxes can have of this one;
 - `webhooks`: addresses at which services on the internet reach it;
+- `pages`: what people see and use beside the chats;
 - `tasks`: what is done at a time, again and again, or when an email comes.
 
 Nothing holds before you run `hub publish`, which also says how every entry was understood and how it stands. What
@@ -101,6 +102,33 @@ as `{"status": 403}`, after which it ends with 0. With `claude` you get what cam
 `input` says what has to come, and `output` what is answered: without it the service only hears that it was taken. The
 admin finds the address on the page of the box. A webhook has a limit too, the usual one when you say none: `limit: 500 per
 day`. What goes beyond it is refused, so say how much the service can send.
+
+## pages
+
+```yaml
+pages:
+  refunds:
+    title: Refunds of the month
+    run: node programs/refunds.mjs
+    first: true                    # the box opens with it; leave it out otherwise
+```
+
+A page is a small site that stands in the hub beside the chats: a list of cases with their states, a report with filters, a
+form. Its program goes on running and serves HTTP on the port in `PORT`. It is started when somebody opens the page and
+ends with the container, so keep in files what has to stay. It works in this box itself, so it can read and change what
+is here, and call other boxes with `hub call`.
+
+- Its links and requests have to be relative, `fetch('refunds')` and not `fetch('/refunds')`: the page does not stand at the
+  root of its address. In the browser it has no cookies and no storage. It loads what its program serves and what is
+  on the sites that are open to you.
+- You change the same files while somebody looks at it, so let it ask again every few seconds, or push what is new. Escape
+  what it shows: it may be from a stranger.
+- It has all the room beside the panel, from top to bottom, and the hub writes nothing over it: `title` stands in the panel
+  only, so begin the page with a heading. On a phone two small buttons of the hub lie over the lower left corner.
+- It looks like a part of the hub with 14px `system-ui`, text in `#37352f`, `#787774` for what matters less, lines of
+  `#e9e9e7`, blue `#2383e2` and corners of 6px. It has to fit a phone as well.
+
+Try the program before you publish it: `PORT=8099 node programs/refunds.mjs`, and ask it with `curl`.
 
 ## tasks
 

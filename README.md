@@ -139,6 +139,9 @@ Everything that belongs to a box is in its folder, `/workspace` in the container
 in its first conversation what it is for and writes it there. The folder is a git repository, so a change
 can be taken back.
 
+A box can have pages of its own: a list of cases with their states, a report with filters, a form. Tell Claude in
+a chat what you want to see, and it makes the page. It then stands above the chats in the panel.
+
 In its panel a box has its chats, and below them:
 
 - **Tasks**: what it does by itself. Ask it in a chat to remind you of something, to write a report every

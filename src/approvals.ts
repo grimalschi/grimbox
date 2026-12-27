@@ -1,4 +1,4 @@
-// Approvals (section 18): what the admin decides. What waits is only here, and goes when nobody waits for it any more.
+// Approvals (section 19): what the admin decides. What waits is only here, and goes when nobody waits for it any more.
 // How it ended is in the journal.
 import { setTimeout as wait } from 'node:timers/promises';
 import { get, getSettings, run } from './db.ts';

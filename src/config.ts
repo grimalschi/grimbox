@@ -18,7 +18,7 @@ export const config = {
   host,
   publicUrl,
   publicName,
-  // Where the addresses of mailboxes are (section 19). Without a domain the hub takes no emails.
+  // Where the addresses of mailboxes are (section 20). Without a domain the hub takes no emails.
   mailDomain: (process.env.GRIMBOX_MAIL_DOMAIN ?? '').trim().toLowerCase() || (publicName && `in.${publicName}`),
   mailHost: mailHost ?? host,
   mailPort: Number(mailPort),

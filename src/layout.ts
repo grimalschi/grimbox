@@ -398,4 +398,18 @@ CREATE INDEX journal_use ON journal (connection_id, tool, went, called_id) WHERE
 `, `
 -- What is not on the list of a box is always refused, and Claude always may ask for it (ST-3, ST-4).
 ALTER TABLE boxes DROP COLUMN sites_approval;
+`, `
+-- A box has pages too (PG-1).
+CREATE TABLE new_entries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  box_id INTEGER NOT NULL REFERENCES boxes(id) ON DELETE CASCADE,
+  section TEXT NOT NULL CHECK (section IN ('slots', 'webhooks', 'pages', 'tasks')),
+  name TEXT NOT NULL,
+  says TEXT,
+  state TEXT NOT NULL DEFAULT '{}',
+  UNIQUE (box_id, section, name)
+);
+INSERT INTO new_entries SELECT id, box_id, section, name, says, state FROM entries;
+DROP TABLE entries;
+ALTER TABLE new_entries RENAME TO entries;
 `];
