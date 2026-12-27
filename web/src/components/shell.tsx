@@ -1,5 +1,5 @@
 // The frame around every page: the sidebar with the boxes, and beside it a box or another page.
-import { useEffect, useState, type ComponentType } from 'react';
+import type { ComponentType } from 'react';
 import { NavLink, useLocation, useMatch, useOutlet } from 'react-router';
 import { CalendarClock, ScrollText, Settings, ShieldCheck } from 'lucide-react';
 import { useOp } from '@/lib/api.ts';
@@ -17,20 +17,6 @@ function Section({ to, icon: Icon, label, waiting }: { to: string; icon: Compone
       {!!waiting && <span data-testid="count" className="ml-auto rounded-[4px] bg-primary px-1.5 text-[11px] leading-[18px] text-primary-foreground tabular-nums">{waiting}</span>}
     </NavLink>
   );
-}
-
-// The boxes that are open, in the order in which they were opened. One that is left stays for a while, so that whoever
-// is back soon finds it as it was (CH-13).
-const KEPT_MS = 30_000;
-function useOpenBoxes(shown?: number): number[] {
-  const [open, setOpen] = useState<number[]>([]);
-  if (shown && !open.includes(shown)) setOpen([...open, shown]);
-  useEffect(() => {
-    const others = open.filter((id) => id !== shown);
-    const timer = others.length ? setTimeout(() => setOpen((now) => now.filter((id) => !others.includes(id))), KEPT_MS) : undefined;
-    return () => clearTimeout(timer);
-  }, [shown]);
-  return open;
 }
 
 function Sidebar({ waiting }: { waiting: number }) {
@@ -60,16 +46,13 @@ export function Shell() {
   const outlet = useOutlet();
   const waiting = useOp<Waiting[]>('approval_list', undefined, { every: 3000 }).data ?? [];
   const { params: { id, part = 'chats' } = {} } = useMatch('/boxes/:id/:part?/*') ?? {};
-  const shown = id ? Number(id) : undefined;
-  const boxes = useOpenBoxes(shown);
   return (
     <WithSides>
       <div className="flex h-dvh overflow-hidden">
         <Sidebar waiting={waiting.length} />
         <main className="relative min-w-0 flex-1" id="main">
           {/* `relative`: the hidden fields of checkboxes would make the whole page longer otherwise. */}
-          {!shown && <div className="relative size-full overflow-y-auto">{outlet}</div>}
-          {boxes.map((box) => <BoxPage key={box} id={box} part={box === shown ? part : undefined}>{box === shown && outlet}</BoxPage>)}
+          {id ? <BoxPage key={id} id={Number(id)} part={part}>{outlet}</BoxPage> : <div className="relative size-full overflow-y-auto">{outlet}</div>}
           {/* The page that lists them all needs no other to show one. */}
           <WaitingApproval waiting={pathname === '/approvals' ? [] : waiting} />
         </main>

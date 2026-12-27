@@ -60,19 +60,18 @@ function Panel({ id, box }: { id: number; box?: Box }) {
   );
 }
 
-// `part` is what is open of it, if this box is in view.
-export function BoxPage({ id, part, children }: { id: number; part?: string; children: ReactNode }) {
-  const { data: box, error } = useOp<Box>('box_get', { id }, { every: 4000, enabled: !!part });
+// `part` is what is open of it.
+export function BoxPage({ id, part, children }: { id: number; part: string; children: ReactNode }) {
+  const { data: box, error } = useOp<Box>('box_get', { id }, { every: 4000 });
   const title = useChats(chatsOf(id), (known) => known.list?.find((chat) => chat.id === known.chat?.id)?.title);
   const chat = useMatch('/boxes/:id/chats/:chat')?.params.chat;
   useEffect(() => {
-    if (!part) return;
     localStorage.setItem(LAST, String(id));
     document.title = [part === 'chats' && title, box?.name].filter(Boolean).join(' · ') || 'grimbox';
   }, [part, title, box?.name]);
-  if (error) return part ? <Page title="Box"><Note kind="bad">{error.message}</Note></Page> : null;
+  if (error) return <Page title="Box"><Note kind="bad">{error.message}</Note></Page>;
   return (
-    <div className={cn('absolute inset-0 flex bg-background', !part && 'out-of-sight')}>
+    <div className="absolute inset-0 flex bg-background">
       <Panel id={id} box={box} />
       <div className="flex min-w-0 flex-1 flex-col">
         {box?.needs_signin && !box.error && <SignInBar />}
@@ -84,8 +83,8 @@ export function BoxPage({ id, part, children }: { id: number; part?: string; chi
           </div>
         )}
         <div className="relative min-h-0 flex-1">
-          <ChatView box={id} asked={part === 'chats' ? chat : undefined} isShown={part === 'chats'} />
-          {part && part !== 'chats' && <div className="absolute inset-0">{children}</div>}
+          <ChatView box={id} asked={chat} isShown={part === 'chats'} />
+          {part !== 'chats' && <div className="absolute inset-0">{children}</div>}
         </div>
       </div>
     </div>
@@ -107,7 +106,7 @@ export function LastBox() {
   return last ? <Navigate to={`/boxes/${last.id}`} replace /> : <Page title="Boxes"><Empty title="No boxes yet">A box is a folder with everything that belongs to one piece of work, and a container in which Claude works in it. Make the first one with the plus above.</Empty></Page>;
 }
 
-export function NewBox({ onClose }: { onClose: () => void }) {
+export function NewBox({ folder, onClose }: { folder: number | null; onClose: () => void }) {
   const [name, setName] = useState('');
   const [container, setContainer] = useState<Kind>('standard');
   const navigate = useNavigate();
@@ -117,6 +116,7 @@ export function NewBox({ onClose }: { onClose: () => void }) {
     const isOwn = container === 'own';
     const created = await run<{ id: number }>('box_create', { name, container: isOwn ? 'standard' : container });
     if (!created) return;
+    if (folder) await run('box_move', { id: created.id, folder_id: folder }, undefined, 'folder_list');
     onClose();
     if (isOwn) navigate(`/boxes/${created.id}/settings`, { state: { isOwn } }); else navigate(`/boxes/${created.id}`);
   };

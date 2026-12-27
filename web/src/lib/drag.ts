@@ -58,6 +58,7 @@ export function useDrag<T, P>(list: RefObject<HTMLElement | null>, { placeAt, dr
     const pickUp = () => {
       wasHeld = isHeld.current = true;
       document.documentElement.toggleAttribute('data-dragging', true);
+      getSelection()?.removeAllRanges();
       setHeld(() => what);
       frame = requestAnimationFrame(follow);
     };
@@ -82,8 +83,9 @@ export function useDrag<T, P>(list: RefObject<HTMLElement | null>, { placeAt, dr
       setTimeout(() => listening.abort());
     };
 
-    // So that nothing is lost over a frame.
+    // So that nothing is lost over a frame, and nothing on the way is selected.
     e.currentTarget.setPointerCapture(e.pointerId);
+    on('selectstart' as keyof WindowEventMap, (e) => e.preventDefault());
     onOwn('pointermove', (e) => {
       // It was released where nobody could hear it.
       if (!e.buttons) return end(false);

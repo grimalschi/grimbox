@@ -260,6 +260,20 @@ test('A-25: the admin arranges the boxes by dragging them', async (t) => {
     await page.keyboard.type('Nothing');
     await page.keyboard.press('Escape');
     await nameField().waitFor({ state: 'detached' });
+    // A folder makes others in it, and boxes.
+    await choose('All', 'New folder');
+    await nameField().waitFor();
+    await page.keyboard.type('Inner');
+    await page.keyboard.press('Enter');
+    await becomes('All(Inner()) Work(clerk Doctor Assistant) Money(Bank)');
+    await choose('Inner', 'New box');
+    await page.getByRole('dialog').getByLabel('Name').fill('Newcomer');
+    await page.getByRole('button', { name: 'Create box' }).click();
+    await becomes('All(Inner(Newcomer)) Work(clerk Doctor Assistant) Money(Bank)');
+    await row('Newcomer').locator('[aria-current=page]').waitFor();
+    await hub.op('box_remove', { id: Number(at().split('/')[2]) });
+    await page.goto(`${hub.url}/schedule`);
+    await choose('Inner', 'Remove');
     // An empty folder goes at once, another after a question.
     await choose('All', 'Remove');
     await becomes('Work(clerk Doctor Assistant) Money(Bank)');

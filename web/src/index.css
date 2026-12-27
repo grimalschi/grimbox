@@ -75,9 +75,11 @@
   from { background-color: color-mix(in srgb, var(--primary) 22%, transparent); }
 }
 
-/* While something is dragged, the pointer looks the same everywhere. */
+/* While something is dragged, the pointer looks the same everywhere, and nothing under it is selected. */
 [data-dragging] * {
   cursor: grabbing !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
 }
 
 /* What was left stays for whoever comes back. It goes out of sight at once: a button would take its time. */

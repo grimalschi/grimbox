@@ -57,7 +57,8 @@ function useGlide(list: RefObject<HTMLElement | null>, landed?: Entry) {
 const change = <T,>(name: string, input: object) => run<T>(name, input, undefined, 'folder_list');
 
 export function BoxList() {
-  const [isCreating, setCreating] = useState(false);
+  // Where a new box goes that is being made: into a folder, or to where nobody has put it.
+  const [creating, setCreating] = useState<{ folder: number | null }>();
   const boxes = useOp<any[]>('box_list', undefined, { every: 4000 }).data ?? [];
   const { data: stored } = useOp<Entry[]>('folder_list', undefined, { every: 4000 });
   // What is moved stands in its new place before the hub has answered.
@@ -96,12 +97,18 @@ export function BoxList() {
   const folders = rowsOf(entries, () => true).filter(({ entry }) => entry?.holds);
   useEffect(() => open(folders.map(({ entry }) => entry!).filter((folder) => isIn(shown, folder)).map(({ id }) => id)), [shown.id, !!stored]);
 
-  // A new folder comes first, or where the thing stands that goes into it.
-  const createFolder = async (first?: Row) => {
-    const created = await change<{ id: number }>('folder_create', { name: 'New folder', folder_id: first?.parent?.entry!.id ?? null, position: first?.index ?? 0 });
+  // A new folder comes first, also in another one.
+  const createFolder = async (folder: number | null = null, position = 0) => {
+    const created = await change<{ id: number }>('folder_create', { name: 'New folder', folder_id: folder, position });
     if (!created) return;
-    if (first) await change(`${first.entry!.kind}_move`, { id: first.entry!.id, folder_id: created.id });
+    if (folder) open([folder]);
     setRenamed(created.id);
+    return created.id;
+  };
+  // One around something comes where that stands.
+  const createAround = async ({ entry, parent, index }: Row) => {
+    const folder = await createFolder(parent?.entry!.id, index);
+    if (folder) await change(`${entry!.kind}_move`, { id: entry!.id, folder_id: folder });
   };
   const removeFolder = async ({ id, name, holds }: Entry) => {
     if (holds!.length && !(await confirm({ title: `Remove the folder ${name}?`, description: 'The boxes in it stay and take its place in the list.', action: 'Remove' }))) return;
@@ -158,14 +165,15 @@ export function BoxList() {
             {unread > 99 ? '99+' : unread}
           </span>
         )}
-        <Menu row={row} folders={folders} isHidden={isRenamed} onMove={move} onNewFolder={() => createFolder(row)} onRename={() => setRenamed(id)} onRemove={() => removeFolder(entry)} />
+        <Menu row={row} folders={folders} isHidden={isRenamed} onMove={move} onNewBox={() => setCreating({ folder: id })} onNewFolder={() => createFolder(id)} onFolderAround={() => createAround(row)} onRename={() => setRenamed(id)} onRemove={() => removeFolder(entry)} />
         {place?.row === key && <Mark {...place} />}
       </div>
     );
   };
 
   return (
-    <nav ref={list} className={cn(LIST, 'group/list relative select-none')}>
+    // Safari selects what is on the page when the pointer goes there from here, although nothing can be selected in the list.
+    <nav ref={list} className={cn(LIST, 'group/list relative select-none')} onMouseDown={(e) => { if (renamed === undefined) e.preventDefault(); }}>
       <div className="flex h-7 shrink-0 items-center pr-[3px] pl-2 text-[11.5px] font-medium text-faint">
         Boxes
         <Tooltip>
@@ -175,13 +183,13 @@ export function BoxList() {
           <TooltipContent side="bottom">New folder</TooltipContent>
         </Tooltip>
         <Tooltip>
-          <TooltipTrigger render={<button type="button" aria-label="New box" onClick={() => setCreating(true)} className={cn(SMALL_BUTTON, 'opacity-100')} />}>
+          <TooltipTrigger render={<button type="button" aria-label="New box" onClick={() => setCreating({ folder: null })} className={cn(SMALL_BUTTON, 'opacity-100')} />}>
             <Plus className="size-4" />
           </TooltipTrigger>
           <TooltipContent side="bottom">New box</TooltipContent>
         </Tooltip>
       </div>
-      {isCreating && <NewBox onClose={() => setCreating(false)} />}
+      {creating && <NewBox {...creating} onClose={() => setCreating(undefined)} />}
       <div role="list" className="contents">{rows.map(show)}</div>
       {held && (
         <div ref={ghost} className="pointer-events-none fixed top-0 left-0 z-50 flex h-[30px] max-w-56 items-center gap-2 rounded-md bg-background/90 pr-3 pl-2 text-[13.5px] font-medium shadow-[0_0_0_1px_rgb(15_15_15/0.06),0_6px_18px_rgb(15_15_15/0.16)]">
@@ -201,8 +209,8 @@ function Mark({ edge, depth }: Place) {
 
 // The menu of a box or a folder. Its button takes the place of the number under the pointer; where there is
 // none, the box that is open has it all the time, and so has an open folder.
-function Menu({ row, folders, isHidden, onMove, onNewFolder, onRename, onRemove }: {
-  row: Row; folders: Row[]; isHidden: boolean; onMove: (move: Move) => void; onNewFolder: () => void; onRename: () => void; onRemove: () => void;
+function Menu({ row, folders, isHidden, onMove, onNewBox, onNewFolder, onFolderAround, onRename, onRemove }: {
+  row: Row; folders: Row[]; isHidden: boolean; onMove: (move: Move) => void; onNewBox: () => void; onNewFolder: () => void; onFolderAround: () => void; onRename: () => void; onRemove: () => void;
 }) {
   const entry = row.entry!;
   const { id, name, holds } = entry;
@@ -221,7 +229,14 @@ function Menu({ row, folders, isHidden, onMove, onNewFolder, onRename, onRemove 
         <Ellipsis className="size-4" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-40">
-        {holds ? <DropdownMenuItem onClick={onRename}><Pencil />Rename</DropdownMenuItem> : (
+        {holds ? (
+          <>
+            <DropdownMenuItem onClick={onNewBox}><Plus />New box</DropdownMenuItem>
+            <DropdownMenuItem onClick={onNewFolder}><FolderPlus />New folder</DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={onRename}><Pencil />Rename</DropdownMenuItem>
+          </>
+        ) : (
           <>
             <DropdownMenuItem onClick={() => navigate(`/boxes/${id}/settings`)}><Settings />Settings</DropdownMenuItem>
             <DropdownMenuItem onClick={() => run('box_restart', { id })}><RotateCw />Restart</DropdownMenuItem>
@@ -242,7 +257,7 @@ function Menu({ row, folders, isHidden, onMove, onNewFolder, onRename, onRemove 
               </DropdownMenuItem>
             ))}
             {folders.length > 0 && <DropdownMenuSeparator />}
-            <DropdownMenuItem onClick={onNewFolder}><FolderPlus />New folder</DropdownMenuItem>
+            <DropdownMenuItem onClick={onFolderAround}><FolderPlus />New folder</DropdownMenuItem>
           </DropdownMenuSubContent>
         </DropdownMenuSub>
         {holds && <DropdownMenuItem onClick={onRemove}><Trash2 />Remove</DropdownMenuItem>}
