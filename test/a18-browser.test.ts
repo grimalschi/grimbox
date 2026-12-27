@@ -5,9 +5,9 @@ import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
 import http from 'node:http';
 import { promisify } from 'node:util';
-import { chromium, type Browser, type Page } from 'playwright';
+import type { Browser, Page } from 'playwright';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { startHub, askingModel, awake, buildInterface, call, clientOf, connect, decide, docker, dockerHostAddress, exampleFiles, isUp, keepImage, makeBox, port, sleep, slotOf, waitFor, PASSWORD, SMALL } from './helpers.ts';
+import { startHub, startBrowser, askingModel, awake, buildInterface, call, clientOf, connect, decide, docker, dockerHostAddress, exampleFiles, isUp, keepImage, makeBox, port, sleep, slotOf, waitFor, PASSWORD, SMALL } from './helpers.ts';
 import { startBank, startModel } from './doubles.ts';
 
 buildInterface();
@@ -71,7 +71,7 @@ before(async () => {
   const files = Object.fromEntries(exampleFiles('browser').map(({ path, content }) => [`programs/${path}`, content]));
   let caller = 0;
   await keepImage('browser');
-  [id, caller, browser] = await Promise.all([makeBox(hub, 'Bank', { container: 'browser', env, files, offers: OFFERS }), makeBox(hub, 'Helper'), chromium.launch()]);
+  [id, caller, browser] = await Promise.all([makeBox(hub, 'Bank', { container: 'browser', env, files, offers: OFFERS }), makeBox(hub, 'Helper'), startBrowser()]);
   for (const name of Object.keys(OFFERS.slots)) {
     assert.equal((await connect(hub, caller, await slotOf(hub, id, name))).error, null);
     clients.set(name, await clientOf(hub, caller, name));

@@ -4,8 +4,8 @@ import { test, after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { chromium, type Browser, type Page } from 'playwright';
-import { startHub, buildInterface, waitFor, ROOT, PASSWORD, SMALL } from './helpers.ts';
+import type { Browser, Page } from 'playwright';
+import { startHub, startBrowser, buildInterface, waitFor, ROOT, PASSWORD, SMALL } from './helpers.ts';
 
 buildInterface();
 
@@ -14,7 +14,7 @@ let browser: Browser;
 const problems: string[] = [];
 before(async () => {
   await hub.signIn();
-  browser = await chromium.launch();
+  browser = await startBrowser();
 });
 after(async () => {
   await browser?.close();

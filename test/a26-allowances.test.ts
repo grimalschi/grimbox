@@ -5,10 +5,9 @@ import assert from 'node:assert/strict';
 import net from 'node:net';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { chromium } from 'playwright';
 import { hasForm, inWords, readMask } from '../src/masks.ts';
 import { readSchema } from '../src/values.ts';
-import { startHub, askingModel, buildInterface, call as callTool, clientOf, connect, decide as decideNext, dockerHostAddress, inBox, makeBox, openChat, port, publish, put, setupNotes, sleep, slotOf, waitFor, waiting, PASSWORD, ROOT } from './helpers.ts';
+import { startHub, startBrowser, askingModel, buildInterface, call as callTool, clientOf, connect, decide as decideNext, dockerHostAddress, inBox, makeBox, openChat, port, publish, put, setupNotes, sleep, slotOf, waitFor, waiting, PASSWORD, ROOT } from './helpers.ts';
 import { startModel } from './doubles.ts';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 
@@ -368,7 +367,7 @@ test('AP-10: a mask lets through what it says and nothing else', () => {
 });
 
 test('A-26: in a browser the admin decides about it in the corner, and takes it back with the connection', async () => {
-  const browser = await chromium.launch();
+  const browser = await startBrowser();
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
   const wrong: string[] = [];
   try {

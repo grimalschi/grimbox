@@ -6,8 +6,7 @@ import { execFile } from 'node:child_process';
 import http from 'node:http';
 import type net from 'node:net';
 import { promisify } from 'node:util';
-import { chromium } from 'playwright';
-import { PASSWORD, SMALL, startHub, madeUpInternet, connect, inBox, isUp, makeBox, openChat, port, publish, put, slotOf, waitFor, sleep, docker, dockerHostAddress, buildInterface } from './helpers.ts';
+import { PASSWORD, SMALL, startHub, startBrowser, madeUpInternet, connect, inBox, isUp, makeBox, openChat, port, publish, put, slotOf, waitFor, sleep, docker, dockerHostAddress, buildInterface } from './helpers.ts';
 import { startModel } from './doubles.ts';
 
 const prefix = `${process.env.GRIMBOX_DOCKER_PREFIX ?? 'grimbox-test-'}a17-`;
@@ -422,7 +421,7 @@ test('MS-4: a remote server is no way around the list', async () => {
 });
 
 test('A-17: in the web interface the admin gives a list, and decides about sites that come up in the corner', async () => {
-  const browser = await chromium.launch();
+  const browser = await startBrowser();
   const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
   page.setDefaultTimeout(15_000);
   const sites = async () => (await hub.op('box_get', { id: visitor })).sites.join();

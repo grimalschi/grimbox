@@ -1,8 +1,7 @@
 // A-10 Sign-in through the terminal of a connection; the result survives sleep.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright';
-import { startHub, clientOf, connect, inBox, makeBox, slotOf, textOf, exampleFiles, waitFor, buildInterface, PASSWORD } from './helpers.ts';
+import { startHub, startBrowser, clientOf, connect, inBox, makeBox, slotOf, textOf, exampleFiles, waitFor, buildInterface, PASSWORD } from './helpers.ts';
 
 const hub = await startHub('a10');
 after(() => hub.cleanup());
@@ -76,7 +75,7 @@ test('A-10: the admin signs in through the terminal; the server works, also afte
 
   // The same, by a person in a real browser, on the page of the box.
   buildInterface();
-  const browser = await chromium.launch();
+  const browser = await startBrowser();
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     await page.goto(hub.url);

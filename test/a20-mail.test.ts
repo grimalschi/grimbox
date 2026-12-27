@@ -8,9 +8,8 @@ import net from 'node:net';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import nodemailer from 'nodemailer';
-import { chromium } from 'playwright';
 import { confirmedDomain } from '../src/email.ts';
-import { startHub, buildInterface, connect, inBox, isUp, makeBox, port, publish, sendEmail, sleep, slotOf, waitFor, PASSWORD, SMALL } from './helpers.ts';
+import { startHub, startBrowser, buildInterface, connect, inBox, isUp, makeBox, port, publish, sendEmail, sleep, slotOf, waitFor, PASSWORD, SMALL } from './helpers.ts';
 
 buildInterface();
 
@@ -218,7 +217,7 @@ test('ML-8: emails are kept for as long as the journal', async () => {
 });
 
 test('A-20: the admin gives a box an address, and finds what came to it', async () => {
-  const browser = await chromium.launch();
+  const browser = await startBrowser();
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     page.setDefaultTimeout(10_000);

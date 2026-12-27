@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { chromium, type Browser, type Page } from 'playwright';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { dump } from 'js-yaml';
@@ -216,6 +217,35 @@ export function madeUpInternet(name: string, sites: string[], env: string[] = []
     fs.rmSync(folder, { recursive: true, force: true });
   };
   return { network, site, certificate, remove };
+}
+
+// ---------- a browser ----------
+
+// Chromium drops what it is loading when a network comes or goes on the machine. Tests that run beside this one make
+// networks all the time, so a page is loaded once more then.
+const steady = (page: Page): Page => {
+  for (const way of ['goto', 'reload'] as const) {
+    const load = page[way].bind(page) as (...args: any[]) => Promise<any>;
+    page[way] = (...args: any[]) => load(...args).catch(async (e) => {
+      if (!/ERR_NETWORK_CHANGED/.test(e.message)) throw e;
+      // First its own page comes, which says that there was an error.
+      await sleep(500);
+      return load(...args);
+    });
+  }
+  return page;
+};
+export async function startBrowser(): Promise<Browser> {
+  const browser = await chromium.launch();
+  const [newPage, newContext] = [browser.newPage.bind(browser), browser.newContext.bind(browser)];
+  browser.newPage = async (options) => steady(await newPage(options));
+  browser.newContext = async (options) => {
+    const context = await newContext(options);
+    const open = context.newPage.bind(context);
+    context.newPage = async () => steady(await open());
+    return context;
+  };
+  return browser;
 }
 
 // ---------- boxes ----------

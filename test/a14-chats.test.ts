@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { chromium, type Browser, type Page } from 'playwright';
-import { startHub, askingModel, buildInterface, dockerHostAddress, inBox, isUp, makeBox, port, sleep, waitFor, PASSWORD, ROOT } from './helpers.ts';
+import type { Browser, Page } from 'playwright';
+import { startHub, startBrowser, askingModel, buildInterface, dockerHostAddress, inBox, isUp, makeBox, port, sleep, waitFor, PASSWORD, ROOT } from './helpers.ts';
 import { readable, saved } from '../src/chat-messages.ts';
 import { startModel } from './doubles.ts';
 
@@ -19,7 +19,7 @@ let id = 0;
 const problems: string[] = [];
 before(async () => {
   await hub.signIn();
-  browser = await chromium.launch();
+  browser = await startBrowser();
 });
 after(async () => {
   await browser?.close();

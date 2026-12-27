@@ -5,8 +5,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { chromium } from 'playwright';
-import { ROOT, PASSWORD, SMALL, startHub, madeUpInternet, connect, inBox, isUp, publish, put, slotOf, waitFor, docker, dockerHostAddress, port, buildInterface } from './helpers.ts';
+import { ROOT, PASSWORD, SMALL, startHub, startBrowser, madeUpInternet, connect, inBox, isUp, publish, put, slotOf, waitFor, docker, dockerHostAddress, port, buildInterface } from './helpers.ts';
 import { startModel } from './doubles.ts';
 
 const model = await startModel(dockerHostAddress(), await port());
@@ -254,7 +253,7 @@ test('A-19: a sign-in that Claude no longer accepts is asked for again', async (
 });
 
 test('A-19: the admin signs in on the page of a box', async () => {
-  const browser = await chromium.launch();
+  const browser = await startBrowser();
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   page.setDefaultTimeout(15_000);
   const button = (name: string) => page.getByRole('button', { name, exact: true });

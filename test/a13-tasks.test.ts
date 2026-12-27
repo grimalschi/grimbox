@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { chromium, type Browser } from 'playwright';
-import { startHub, askingModel, awake, buildInterface, dockerHostAddress, inBox, makeBox, openChat, port, publish, sendEmail, sleep, waitFor, PASSWORD, ROOT } from './helpers.ts';
+import type { Browser } from 'playwright';
+import { startHub, startBrowser, askingModel, awake, buildInterface, dockerHostAddress, inBox, makeBox, openChat, port, publish, sendEmail, sleep, waitFor, PASSWORD, ROOT } from './helpers.ts';
 import { startModel } from './doubles.ts';
 
 buildInterface();
@@ -175,7 +175,7 @@ test('A-13: emails are told, those that come together at once, also while the bo
 
 test('A-13: in a browser the tasks are seen, done and paused, at the box and in the schedule', async () => {
   await awake(hub, box);
-  browser = await chromium.launch();
+  browser = await startBrowser();
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   page.setDefaultTimeout(15_000);
   try {

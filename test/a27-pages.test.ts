@@ -3,8 +3,8 @@ import { test, after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { chromium, type Browser, type Page } from 'playwright';
-import { startHub, buildInterface, inBox, makeBox, publish, waitFor, PASSWORD, ROOT } from './helpers.ts';
+import type { Browser, Page } from 'playwright';
+import { startHub, startBrowser, buildInterface, inBox, makeBox, publish, waitFor, PASSWORD, ROOT } from './helpers.ts';
 
 buildInterface();
 
@@ -57,7 +57,7 @@ before(async () => {
   await hub.signIn();
   box = await makeBox(hub, 'Shop', { env: [{ name: 'ANTHROPIC_API_KEY', value: 'any' }], files: { 'programs/refunds.mjs': SERVER, 'cases.json': JSON.stringify([{ name: 'Ann', state: 'open' }, { name: 'Bob', state: 'open' }]) } });
   other = await makeBox(hub, 'Other');
-  browser = await chromium.launch();
+  browser = await startBrowser();
   page = await browser.newPage({ viewport: { width: 1600, height: 900 } });
   page.setDefaultTimeout(15_000);
 });

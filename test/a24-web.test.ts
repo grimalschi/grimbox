@@ -4,8 +4,8 @@ import { test, after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import path from 'node:path';
-import { chromium, type Browser, type Locator, type Page } from 'playwright';
-import { startHub, buildInterface, inBox, isUp, setupNotes, waitFor, ROOT, PASSWORD } from './helpers.ts';
+import type { Browser, Locator, Page } from 'playwright';
+import { startHub, startBrowser, buildInterface, inBox, isUp, setupNotes, waitFor, ROOT, PASSWORD } from './helpers.ts';
 
 buildInterface();
 
@@ -15,7 +15,7 @@ let page: Page;
 const problems: string[] = [];
 before(async () => {
   await hub.signIn();
-  browser = await chromium.launch();
+  browser = await startBrowser();
   page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   page.setDefaultTimeout(15_000);
   page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));

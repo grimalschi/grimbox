@@ -4,8 +4,7 @@ import { test, after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { chromium } from 'playwright';
-import { startHub, buildInterface, clientOf, decide as decideNext, inBox, isUp, waitFor, docker, port, PASSWORD as ADMIN, ROOT } from './helpers.ts';
+import { startHub, startBrowser, buildInterface, clientOf, decide as decideNext, inBox, isUp, waitFor, docker, port, PASSWORD as ADMIN, ROOT } from './helpers.ts';
 import { startKeyServer } from './doubles.ts';
 
 buildInterface();
@@ -270,7 +269,7 @@ test('A-9: a remote server is behind a slot, with a key of the admin', async () 
 });
 
 test('A-24: in a browser the admin connects a box, changes a value and goes back to a version', async () => {
-  const browser = await chromium.launch();
+  const browser = await startBrowser();
   try {
     const page = await browser.newPage();
     const wrong: string[] = [];
