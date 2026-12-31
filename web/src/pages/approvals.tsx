@@ -2,6 +2,7 @@
 import { Link } from 'react-router';
 import { useOp } from '@/lib/api.ts';
 import { ago } from '@/lib/format.ts';
+import { AdviceGiven } from '@/components/advice.tsx';
 import { Asked, Decisions, Reason, useDecision, wish, type Waiting } from '@/components/approval.tsx';
 import { Empty, Loading, Note, Page } from '@/components/page.tsx';
 
@@ -21,6 +22,7 @@ function Request({ it }: { it: Waiting }) {
         {!('sites' in request || 'arguments' in request) && <div className="text-[13px]">{request.who} {wish(request, ' it')}.</div>}
         <Reason request={request} />
         <Asked request={request} deciding={deciding} className="max-h-72 p-3 text-[12.5px]" />
+        <AdviceGiven advice={it.advice} />
       </div>
     </div>
   );

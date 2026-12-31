@@ -37,6 +37,7 @@ export async function handleFromBox(req: http.IncomingMessage, res: http.ServerR
     }
     // What runs beside the box is thrown away, so it has nothing to publish.
     if (command === 'publish' && who.isApart) throw new No('Only the box itself publishes, and this is a copy of it.');
+    if (command === 'ask' && who.caller.isAdvising) throw new No('The admin waits for your advice, and is asked for nothing else meanwhile. Do without it, and say so.');
     say('yes', command === 'state' ? state(who.boxId) : command === 'publish' ? await publish(who.boxId) : await ask(who.boxId, what, text, searchParams.get('chat') ?? ''));
   } catch (e) {
     if (!(e instanceof No || e instanceof NotPublished)) throw e;

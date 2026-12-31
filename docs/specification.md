@@ -78,6 +78,7 @@ Two things the hub cannot know, and says so where it matters:
 | Mailbox | An address at which the hub takes emails for a box. |
 | Site | What a name such as `example.com` stands for on the internet, reached over HTTPS or HTTP. |
 | Approval | A decision of the admin about one call, about more calls or all calls of one form, or about a site that a box wants to reach. |
+| Adviser | A slot that says what it thinks of a call that waits for approval, for whoever decides. |
 | Limit | How many calls of a tool, or requests to a webhook, go through within a minute, an hour or a day. |
 | Mask | A call in which the values that can differ are left open. What it says is the form of all calls that are like it. |
 | Journal | The record of what was done for others. |
@@ -98,6 +99,7 @@ grimbox consists of:
 - a browser for boxes, in which the admin signs in to sites;
 - lists of sites, to which boxes are kept;
 - approvals of calls and of sites;
+- advice of boxes about calls that wait for approval;
 - mailboxes;
 - containers that sleep and wake up, with data that survives;
 - the journal;
@@ -404,6 +406,24 @@ webhook, and access to slots for applications outside the hub.
   calls of its form were allowed; and every other stays within the limit, or more are let through.
   Only then is anything of the box started. When a check refuses a call, the caller receives a tool
   error that says why in plain words.
+- **SL-7 Advice about approvals.** With `for: approvals` a slot is for the admin and not for other
+  boxes: it gives advice about calls of other slots that wait for approval (AP-12). For example:
+
+  ```yaml
+  slots:
+    refund-check:
+      title: Refund check
+      for: approvals
+      claude: Look up the payment and what the bank says. Approve only when the money has come back.
+  ```
+
+  No box can be connected to it. Beside `claude`, or `run` for a program, stand only `title` and
+  `description`, because the hub says what is asked and answered. What is given is the call: `who`
+  calls, the `slot`, the `tool` and its `description`, the `arguments`, and `beyond` when it goes
+  beyond a limit; of a session also the `step`, those `before` it and what was `said` last. The
+  answer has a `verdict`, which is `approve`, `reject` or `unsure`, the reason in one line as `why`,
+  and, if there is more to say, `details`. It always works in a copy of the box (SL-3), and
+  `ephemeral` need not be said.
 
 ## 8. What is behind a slot
 
@@ -921,6 +941,26 @@ There is one mechanism.
      it, and so are calls of the hub itself (AD-9), which could allow everything else.
 - **AP-11 Taken back.** What was allowed for good holds for this connection alone. It stands with
   the connection, where the admin can take it back, and goes with it. `hub` tells it the box.
+- **AP-12 Advice.** Boxes can give advice about calls that wait for approval, for whoever decides.
+  The admin chooses with a slot which advisers (SL-7) are asked about its calls: none, one or
+  several. That is known to the hub alone. Neither the box of the slot nor the one that calls hears
+  that somebody was asked, or what was said.
+  1. The request comes up at once. All advisers are asked at the same time, and what each says
+     stands in the request as soon as it is there: the verdict and the reason, with the details a
+     click away. Nobody has to wait for it.
+  2. Advice decides nothing. It goes by what the calling box has written, which can be meant to
+     deceive.
+  3. An adviser is shown as much of the call as the admin, so its box learns what is in the
+     arguments. The admin is told so where advisers are chosen.
+  4. When the request ends, so does what its advisers are still doing. One that fails, takes longer
+     than ten minutes or is not offered any more says so in the request, which goes on without it.
+     When its box is busy, it waits for as long as the request does.
+  5. A box is not asked about its own calls.
+  6. Whoever gives advice asks the admin for nothing meanwhile: what it calls and what needs
+     approval or goes beyond a limit is refused, and so is `hub ask`. That holds as well for what
+     another box does for it in a copy. So no request brings about another.
+  7. Only calls and the steps of sessions are asked about: not more calls than a limit, calls of
+     one form, sites, or calls of the hub itself.
 
 ## 20. Mail
 
@@ -977,7 +1017,8 @@ There is one mechanism.
 - **J-2 What went on.** With a call that a program or Claude answered the journal keeps what it
   printed, said and did on the way, with secret values masked. A session is one entry with its steps
   in it. With what a box published it keeps what the box offers from then on.
-- **J-3 Approvals.** The journal shows how each request for approval ended.
+- **J-3 Approvals.** The journal shows how each request for approval ended, and what advisers said of
+  it and did for that. The journal of the box of an adviser shows the calls about which it was asked.
 - **J-4 Reading.** The admin can read the journal, all of it or that of one box: what the box asked
   others for, and what others asked it for.
 - **J-5 Retention.** How long entries are kept, and emails with them (ML-8), is a setting of the
@@ -996,10 +1037,10 @@ There is one mechanism.
 - **AD-2 What the operations cover.** Make, list, change, restart and remove boxes, and keep them in
   folders; see what a box offers, and go back to the version before; connect a box to a slot, enter,
   see and change the values, sign in to a server, and remove the connection; try a tool; give a box
-  a list of sites; list what waits for a decision, decide, and take back what was allowed; open the
-  terminal and the browser of a box; list tasks, do one and pause it; give a webhook another
-  address; make and remove mailboxes; read the journal; read and change the settings; sign the hub
-  in to Claude and out.
+  a list of sites; list what waits for a decision, decide, take back what was allowed, and choose who
+  gives advice about the calls of a slot; open the terminal and the browser of a box; list tasks, do
+  one and pause it; give a webhook another address; make and remove mailboxes; read the journal;
+  read and change the settings; sign the hub in to Claude and out.
 - **AD-3 Password.** The admin's password is a deployment parameter (DEP-6). The hub does not start
   without one. Changing the password means changing the parameter and starting the hub again. The
   sessions of the web interface end whenever the hub stops. After ten wrong passwords within a
@@ -1224,3 +1265,9 @@ remote servers.
   has asked is not, and neither is the answer to a webhook. A chat that Claude has taken into a
   worktree is there and goes on. One that was deleted does not come back, also when a fork still
   needs it.
+- **A-29 Advice.** A call waits, and two boxes give advice about it, Claude in one and a program in
+  the other. What they say stands in the request one after the other, and the admin decides without
+  waiting for the second, which is ended. An adviser that fails says so, and the call goes on. A box
+  is not asked about its own call, and an adviser that needs an approval itself is refused. No box
+  can be connected to an adviser. In a real browser the admin chooses one, opens the details of its
+  advice and finds them in the journal.

@@ -1,6 +1,7 @@
 // Approvals (section 19): what the admin decides. What waits is only here, and goes when nobody waits for it any more.
 // How it ended is in the journal.
 import { setTimeout as wait } from 'node:timers/promises';
+import type { Said } from './box-file.ts';
 import { get, getSettings, run } from './db.ts';
 
 export type Ending = 'approved' | 'rejected' | 'timed out' | 'cancelled';
@@ -20,23 +21,35 @@ export type Request = Call | More | Alike | Sites;
 
 // `boxId` is the box that asks, and `signal` tells that nobody waits any more. `always` keeps what is approved for good, and
 // `beyond` says which limit a call would go beyond if it was approved now. What `isPatient` waits for as long as it takes.
-export type Asked = { boxId?: number; signal?: AbortSignal; always?: (sites: string[]) => void; beyond?: () => string | undefined; isPatient?: boolean };
-type Waiting = Asked & { request: Request; created_at: number; end: (how: Ending) => void };
+// About a call of a slot others can give advice, for which `called` says what they are told besides.
+export type Asked = { boxId?: number; signal?: AbortSignal; always?: (sites: string[]) => void; beyond?: () => string | undefined; isPatient?: boolean; called?: Called };
+export type Called = { slotId: number; description: string; depth: number };
+type Waiting = Asked & { request: Request; created_at: number; advice: Advice[]; end: (how: Ending) => void };
+
+// What an adviser says of a call (AP-12), or why it says nothing. Until one of them is there it is at work.
+export type Advice = { box: string; title: string; failed?: string } & Partial<Said>;
+// Asks for advice about a call that waits, until the request is `over`, and returns what comes of it, which is filled in later.
+type Advise = (id: number, call: Call, asked: Called & { boxId?: number; beyond?: string }, over: AbortSignal) => Advice[];
+let advise: Advise = () => [];
+export function adviceIsGivenBy(its: Advise): void {
+  advise = its;
+}
 
 // By the number of the entry in the journal that each belongs to.
 const waiting = new Map<number, Waiting>();
 
 export const isAskedBy = (id: number, boxId: number) => waiting.get(id)?.boxId === boxId;
-export const listWaiting = () => [...waiting].map(([id, { request, created_at, beyond }]) => {
+export const listWaiting = () => [...waiting].map(([id, { request, created_at, beyond, advice }]) => {
   const limit = beyond?.();
-  return { id, request: { ...request, ...(limit && { beyond: limit }) }, created_at };
+  return { id, request: { ...request, ...(limit && { beyond: limit }) }, created_at, advice };
 }).reverse();
 
 export const keepHow = (id: number, how: Ending | 'waiting') => run('UPDATE journal SET approval = ? WHERE id = ?', how, id);
 
 // Asks the admin, and returns how that ended. When only some of the sites were approved, `request` names only these.
 export function ask(id: number, request: Request, asked: Asked): Promise<Ending> {
-  const { signal, isPatient } = asked;
+  const { signal, isPatient, called } = asked;
+  const over = new AbortController();
   keepHow(id, 'waiting');
   return new Promise((resolve) => {
     const end = (how: Ending) => {
@@ -45,11 +58,15 @@ export function ask(id: number, request: Request, asked: Asked): Promise<Ending>
       signal?.removeEventListener('abort', leave);
       keepHow(id, how);
       resolve(how);
+      over.abort(new Error('The request has ended.'));
     };
     const leave = () => end('cancelled');
     const timer = isPatient ? undefined : setTimeout(() => end('timed out'), getSettings().approval_wait_s * 1000);
-    waiting.set(id, { ...asked, request, created_at: Date.now(), end });
-    if (signal?.aborted) leave(); else signal?.addEventListener('abort', leave);
+    const it: Waiting = { ...asked, request, created_at: Date.now(), advice: [], end };
+    waiting.set(id, it);
+    if (signal?.aborted) return leave();
+    signal?.addEventListener('abort', leave);
+    if (called) it.advice = advise(id, request as Call, { ...called, boxId: asked.boxId, beyond: asked.beyond?.() }, over.signal);
   });
 }
 

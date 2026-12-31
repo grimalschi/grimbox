@@ -5,6 +5,7 @@ import { X } from 'lucide-react';
 import { toast } from 'sonner';
 import { run } from '@/lib/api.ts';
 import { plural } from '@/lib/format.ts';
+import { AdviceGiven, type Advice } from '@/components/advice.tsx';
 import { Calls, FormOfCalls, Json, plain, type Form } from '@/components/json.tsx';
 import { Button } from '@/components/ui/button.tsx';
 
@@ -15,7 +16,7 @@ type Call = OfTool & { arguments: Record<string, unknown>; beyond?: string; step
 type More = OfTool & { limit: string; always: string; made?: number; calls?: string[]; why?: string };
 type Alike = OfTool & Form & { why: string };
 type Sites = { who: string; sites: string[]; why: string; time?: string };
-export type Waiting = { id: number; created_at: number; request: Call | More | Alike | Sites };
+export type Waiting = { id: number; created_at: number; request: Call | More | Alike | Sites; advice: Advice[] };
 
 type Decision = 'approve' | 'always' | 'reject';
 // Decides a request. The sites that were taken out are rejected.
@@ -162,9 +163,9 @@ function Card({ waiting, others, putOff }: { waiting: Waiting; others: number; p
   return (
     <section
       aria-label="Approval request"
-      className="fixed right-3 bottom-3 z-50 flex w-[min(360px,calc(100vw-24px))] animate-in flex-col gap-2.5 rounded-xl border bg-popover p-3 shadow-[0_10px_32px_rgb(15_15_15/0.16)] duration-200 fade-in-0 slide-in-from-bottom-2"
+      className="fixed right-3 bottom-3 z-50 flex max-h-[calc(100dvh-24px)] w-[min(360px,calc(100vw-24px))] animate-in flex-col gap-2.5 rounded-xl border bg-popover p-3 shadow-[0_10px_32px_rgb(15_15_15/0.16)] duration-200 fade-in-0 slide-in-from-bottom-2"
     >
-      <div className="flex items-start gap-2 pl-0.5">
+      <div className="flex shrink-0 items-start gap-2 pl-0.5">
         <div className="min-w-0 flex-1 leading-snug wrap-anywhere">
           <span className="font-semibold">{request.who}</span> {'sites' in request ? `wants to reach${request.sites.length > 1 ? ` ${request.sites.length} sites` : ''}` : wish(request)}
           {!('sites' in request) && (
@@ -177,9 +178,10 @@ function Card({ waiting, others, putOff }: { waiting: Waiting; others: number; p
         </div>
         <Button size="icon-xs" variant="ghost" aria-label="Later" title="Later" {...keepFocus} onClick={putOff}><X /></Button>
       </div>
-      <Asked request={request} deciding={deciding} className="max-h-[45vh]" />
+      <Asked request={request} deciding={deciding} className={waiting.advice.length ? 'max-h-[30vh]' : 'max-h-[45vh]'} />
+      <AdviceGiven advice={waiting.advice} className="max-h-[38vh] min-h-0 overflow-y-auto" />
       {/* What has just come is not decided by a click that was meant for the one before it. */}
-      <div className="flex animate-[settle_600ms] items-center gap-1.5" {...keepFocus}>
+      <div className="flex shrink-0 animate-[settle_600ms] items-center gap-1.5" {...keepFocus}>
         {others > 0 && <Link to="/approvals" className="rounded px-0.5 text-xs text-muted-foreground hover:text-foreground">{others} more</Link>}
         <span className="ml-auto" />
         <Decisions {...deciding} size="sm" />

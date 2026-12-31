@@ -417,4 +417,16 @@ ALTER TABLE new_entries RENAME TO entries;
 UPDATE chats SET task = NULL WHERE EXISTS (
   SELECT 1 FROM entries e WHERE e.box_id = chats.box_id AND e.section = 'tasks' AND e.name = chats.task AND json_extract(e.state, '$.done') IS NOT NULL
 );
+`, `
+-- Which slots give advice about the calls of a slot that wait for approval (AP-12).
+CREATE TABLE advisers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  slot_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+  adviser_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+  UNIQUE (slot_id, adviser_id)
+);
+CREATE INDEX advisers_adviser ON advisers (adviser_id);
+-- What an adviser has said, as JSON, in an entry below the one of the call; '{}' as long as it has said nothing.
+ALTER TABLE journal ADD COLUMN advice TEXT;
+CREATE INDEX journal_advice ON journal (called_id) WHERE advice IS NOT NULL;
 `];

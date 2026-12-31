@@ -44,6 +44,8 @@ type Doing = {
   isTerminal?: boolean;
   // It is Claude Code, which works for nobody who is root.
   isClaude?: boolean;
+  // It gives advice about something that waits for the admin, who is asked for nothing else by it (AP-12).
+  isAdvising?: boolean;
   // The connection whose data it has.
   connection?: number;
   // It is given values, and the hub opens these ways to the addresses among them (CN-4).
@@ -117,9 +119,9 @@ class Places {
     this.free = many;
   }
 
-  // Takes a place, for which it waits a while, and returns what gives it back. `makeRoom` is called meanwhile:
-  // it ends something that nobody goes on with, and says whether there was such a thing.
-  async take(signal: AbortSignal, makeRoom: () => boolean): Promise<() => void> {
+  // Takes a place, for which it waits a while, or until it is told not to when it `isPatient`, and returns what gives it back.
+  // `makeRoom` is called meanwhile: it ends something that nobody goes on with, and says whether there was such a thing.
+  async take(signal: AbortSignal, makeRoom: () => boolean, isPatient = false): Promise<() => void> {
     if (this.free > 0) this.free--;
     else {
       const busy = new NotNow('The box is busy with other calls. Try again in a minute.');
@@ -128,7 +130,7 @@ class Places {
         const turn = () => settle(resolve);
         const giveUp = (why: unknown) => { this.waiting.splice(this.waiting.indexOf(turn), 1); settle(() => reject(why)); };
         const left = () => giveUp(signal.reason);
-        const timer = setTimeout(() => giveUp(busy), WAIT_MS);
+        const timer = isPatient ? undefined : setTimeout(() => giveUp(busy), WAIT_MS);
         let ended = 0;
         const look = () => { if (Date.now() - ended > GOING_MS && makeRoom()) ended = Date.now(); };
         const looking = setInterval(look, LOOK_MS);
@@ -163,7 +165,8 @@ export async function startAnswering(it: Doing & { ephemeral: boolean; signal: A
   const { ephemeral, makeRoom = () => false, ...doing } = it;
   const where = ephemeral ? 'beside' : 'inside';
   if (boxRunners.of(it.boxId).isLeaving) throw new NotNow(LEAVING);
-  const leave = await placesOf(it.boxId, where).take(it.signal, makeRoom);
+  // Advice is waited for by nobody but the request, which says when it is too late.
+  const leave = await placesOf(it.boxId, where).take(it.signal, makeRoom, it.isAdvising);
   try {
     const run = await start(doing, where);
     void run.gone.finally(leave);
@@ -279,13 +282,13 @@ const ENTERED = 'address.internal';
 const always = () => ['PYTHONUNBUFFERED=1', `TZ=${zoneOf()}`];
 
 // In a container of its own, with a copy of the box.
-async function beside(box: Box, copy: string, { command, env = [], label, depth, signal, isPublished, isTerminal, isClaude, connection, hasValues, ways }: Doing): Promise<Run> {
+async function beside(box: Box, copy: string, { command, env = [], label, depth, signal, isPublished, isTerminal, isClaude, isAdvising, connection, hasValues, ways }: Doing): Promise<Run> {
   const basis = await basisOf(box, signal);
   const isRoot = /^(?:|root|0)(?::|$)/.test((await docker.configOf(basis.image)).User ?? '');
   const n = nextRun();
   const own = `${runsOf(box.id)}/${n}`;
   const credential = `run:${crypto.randomUUID()}`;
-  const { token, dismiss } = admit({ boxId: box.id, credential, label, hasTools: !hasValues, depth });
+  const { token, dismiss } = admit({ boxId: box.id, credential, label, hasTools: !hasValues, depth, isAdvising });
   const thrownAway = async () => {
     dismiss();
     await discard(box.id, own);

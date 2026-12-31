@@ -32,6 +32,9 @@ export const keepArguments = (id: number, args: unknown) => run('UPDATE journal 
 // What a box did and printed on the way.
 export const keepWork = (id: number, text: string) => { if (text) run('UPDATE journal SET work = ? WHERE id = ?', cutBefore(text), id); };
 
+// What an adviser has said of the call below whose entry this one is (J-3). An entry of a step has none.
+export const keepAdvice = (id: number, said: object) => run('UPDATE journal SET advice = ? WHERE id = ?', JSON.stringify(said), id);
+
 // What was going on when the hub stopped does not go on.
 export function endUnfinished(): void {
   tx(() => {

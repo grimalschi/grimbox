@@ -5,6 +5,7 @@ import { keepPreviousData, useInfiniteQuery } from '@tanstack/react-query';
 import { Clock, Search, ShieldCheck, User, Wrench } from 'lucide-react';
 import { op, useOp } from '@/lib/api.ts';
 import { duration, plural, when } from '@/lib/format.ts';
+import { Reasons, Verdict, type Advice } from '@/components/advice.tsx';
 import { Choice } from '@/components/fields.tsx';
 import { Empty, Loading, Note, Page, PartOfBox, Properties, Property, table } from '@/components/page.tsx';
 import { Tag, type TagColor } from '@/components/tag.tsx';
@@ -41,8 +42,22 @@ function Work({ text }: { text: string | null }) {
   );
 }
 
+// What was said of a call while it waited for approval, and what was done for that.
+type Given = Entry & { work: string | null; said: Pick<Advice, 'verdict' | 'why' | 'details'> };
+const AdviceOf = ({ advice }: { advice: Given[] }) => advice.map(({ id, called, outcome, reason, work, said }) => (
+  <div key={id} className="mt-1.5" data-testid="journal-advice">
+    <div className="flex flex-wrap items-center gap-1.5">
+      <Verdict verdict={said.verdict} failed={outcome !== 'running'} />
+      <span className="text-xs text-muted-foreground">{called}</span>
+    </div>
+    <Reasons {...said} />
+    {reason && <div className="mt-0.5 text-xs text-muted-foreground">{reason}</div>}
+    <Work text={work} />
+  </div>
+));
+
 function Detail({ id }: { id: number }) {
-  const { data: d, error } = useOp<Entry & { work: string | null; steps: (Entry & { work: string | null })[] }>('journal_get', { id }, { every: 3000 });
+  const { data: d, error } = useOp<Entry & { work: string | null; advice: Given[]; steps: (Entry & { work: string | null; advice: Given[] })[] }>('journal_get', { id }, { every: 3000 });
   if (error) return <Note kind="bad">{error.message}</Note>;
   if (!d) return <Loading />;
   return (
@@ -65,6 +80,7 @@ function Detail({ id }: { id: number }) {
         <pre className="max-h-96 overflow-auto rounded-lg bg-muted p-3 text-[12.5px] leading-relaxed whitespace-pre-wrap">{JSON.stringify(d.arguments, null, 2)}</pre>
         <Work text={d.work} />
       </div>
+      {d.advice.length > 0 && <div><h3 className="text-[13px] font-semibold">Advice</h3><AdviceOf advice={d.advice} /></div>}
       {d.steps.length > 0 && (
         <div>
           <h3 className="mb-2 text-[13px] font-semibold">Steps</h3>
@@ -79,6 +95,7 @@ function Detail({ id }: { id: number }) {
                 </div>
                 <div className="mt-1 truncate font-mono text-xs text-muted-foreground" title={JSON.stringify(step.arguments)}>{JSON.stringify(step.arguments)}</div>
                 {step.reason && <div className="mt-1 text-xs text-muted-foreground">{step.reason}</div>}
+                <AdviceOf advice={step.advice} />
                 <Work text={step.work} />
               </div>
             ))}

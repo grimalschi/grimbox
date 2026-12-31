@@ -7,7 +7,7 @@ import { limitBefore } from './allowances.ts';
 import type { Answering } from './box-file.ts';
 import { NotNow, asCommand, askOnce, startAnswering, type Run } from './runs.ts';
 import { Broken, Talk, claudeCommand, readOutcome, type Answer, type Step } from './talk.ts';
-import { CallFailure, approved, cancelled, mayGo, staysWithin, type CallContext } from './checks.ts';
+import { CallFailure, approved, calledFor, cancelled, mayGo, staysWithin, type CallContext } from './checks.ts';
 import { getBox, type Connection } from './db.ts';
 import type { Entry } from './entries.ts';
 import { journalEnd, journalStart, keepWork, wentThrough } from './journal.ts';
@@ -58,16 +58,17 @@ const masked = <T>(boxId: number, value: T): T => maskAll(value, secretsOf(getBo
 // ---------- what does it ----------
 
 // What is to answer, who asks, in a sentence for Claude, and when nobody waits for it any more.
-type Asking = { boxId: number; asks: Answering; who: string; label: string; depth: number; signal: AbortSignal };
+// What answers for the sake of advice `isAdvising` as well (AP-12).
+export type Asking = { boxId: number; asks: Answering; who: string; label: string; depth: number; signal: AbortSignal; isAdvising?: boolean };
 const askingFor = ({ slot }: Called, asks: Answering, ctx: CallContext, signal: AbortSignal): Asking => ({
-  boxId: slot.box_id, asks, who: `You are asked through your slot “${slot.says!.title}”.`, label: `${getBox(slot.box_id)!.name} (${slot.name})`, depth: ctx.caller.depth + 1, signal,
+  boxId: slot.box_id, asks, who: `You are asked through your slot “${slot.says!.title}”.`, label: `${getBox(slot.box_id)!.name} (${slot.name})`, depth: ctx.caller.depth + 1, signal, isAdvising: ctx.caller.isAdvising,
 });
 
 // Starts Claude or the program that is to answer.
-async function engage({ boxId, asks, label, depth, signal }: Asking): Promise<Run> {
+async function engage({ boxId, asks, label, depth, signal, isAdvising }: Asking): Promise<Run> {
   if (depth > DEPTH_MAX) throw refused(`boxes have called each other ${DEPTH_MAX} times already.`);
   const run = await startAnswering({
-    boxId, ephemeral: asks.ephemeral, isPublished: !!asks.run, isClaude: !asks.run, label, depth, signal, makeRoom: () => makeRoom(boxId, asks.ephemeral),
+    boxId, ephemeral: asks.ephemeral, isPublished: !!asks.run, isClaude: !asks.run, isAdvising, label, depth, signal, makeRoom: () => makeRoom(boxId, asks.ephemeral),
     command: asks.run ? asCommand(asks.run) : claudeCommand(asks, crypto.randomUUID()),
   });
   void run.gone.then(() => endSessionsOf(run.credential));
@@ -385,7 +386,7 @@ async function pass(ctx: CallContext, s: Session, tool: Shown, label: string, st
     const { connection } = called;
     if (needsApproval) {
       const request = { who: caller.label, slot: calledOf(connection).label, tool: s.tool.name, step: step.name, arguments: args, before: [...s.before], ...(s.result !== undefined && { said: cut(s.result) }) };
-      await approved(`${step.name} of ${label}`, request, jid, { boxId: caller.boxId, signal, ...(isStart && { beyond: () => limitBefore(connection, tool.name) }) }).finally(goOn);
+      await approved(caller, `${step.name} of ${label}`, request, jid, { boxId: caller.boxId, signal, called: calledFor(caller, connection, step.description || tool.definition.description), ...(isStart && { beyond: () => limitBefore(connection, tool.name) }) }).finally(goOn);
       if (isStart) wentThrough(s.journalId);
     } else if (isStart) await staysWithin({ ctx: { caller, signal }, connection, tool, label, journalId: s.journalId }).finally(goOn);
     s.worker ??= await hire(askingFor(called, s.tool, ctx, signal), (why) => s.end('failed', why));

@@ -23,9 +23,13 @@ type ValueField = { name: string; description: string; secret: boolean; port: nu
 type SlotTool = { name: string; approval: boolean; limit: string | null; input: Record<string, unknown> | null; problem: string | null; description: string | null };
 export type Standing = { id: number; name: string; state: string; error: string | null; signin_needed: boolean; signed_in: boolean; values: Record<string, string>; missing: string[] };
 type Named = { id: number; name: string };
+// One that is not offered any more has no title.
+export type OtherSlot = { id: number; name: string; title: string | null; box: Named };
 export type Slot = {
   id: number; name: string; box: Named | null; title: string; description: string; ephemeral: boolean; behind: string; kind: 'server' | 'remote' | 'claude' | 'program' | 'hub';
   session: boolean; oauth: boolean; signin: boolean; fields: ValueField[]; tools: SlotTool[];
+  // It gives advice about approvals; who does so about the calls of this one, and about which slots this one does.
+  for_approvals: boolean; advisers: OtherSlot[]; advises: OtherSlot[];
 };
 type Allowed = { id: number; tool: string } & ({ limit: string } | Form & { why: string });
 // Of a slot that is not offered any more only its name is known.
@@ -48,7 +52,7 @@ function Values({ fields, values, onChange, reveal }: { fields: ValueField[]; va
   ));
 }
 
-function Dialogue({ title, description, action, isBusy, canSubmit = true, onSubmit, onClose, children }: {
+export function Dialogue({ title, description, action, isBusy, canSubmit = true, onSubmit, onClose, children }: {
   title: ReactNode; description: ReactNode; action: string; isBusy: boolean; canSubmit?: boolean; onSubmit: () => void; onClose: () => void; children: ReactNode;
 }) {
   const submit = (e: FormEvent) => { e.preventDefault(); onSubmit(); };
@@ -81,7 +85,8 @@ const NameField = ({ name, placeholder, onName }: { name: string; placeholder?: 
 // ---------- connecting ----------
 
 function Connect({ box, onClose }: { box: Named; onClose: () => void }) {
-  const { data: slots } = useOp<Slot[]>('slot_list');
+  // One that gives advice about approvals is for no box.
+  const slots = useOp<Slot[]>('slot_list').data?.filter((s) => !s.for_approvals);
   const [slot, setSlot] = useState<Slot>();
   const [name, setName] = useState('');
   const [values, setValues] = useState<Record<string, string>>({});

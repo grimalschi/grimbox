@@ -121,7 +121,7 @@ export function tellConnections(boxId: number): void {
 // What runs for a box in a container of its own, by what it proves itself with. It is not taken for the box:
 // what is open for the one is not open for the other. The server of a connection with values has `hasTools`
 // false: nothing of the hub is for it (HB-5).
-type Apart = { boxId: number; credential: string; label: string; hasTools: boolean; depth: number };
+type Apart = { boxId: number; credential: string; label: string; hasTools: boolean; depth: number; isAdvising?: boolean };
 const apart = new Map<string, Apart>();
 export function admit(run: Apart): { token: string; dismiss: () => void } {
   const token = crypto.randomBytes(32).toString('base64url');

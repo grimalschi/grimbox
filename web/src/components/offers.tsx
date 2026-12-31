@@ -1,17 +1,18 @@
 // What a box has published for others (OF-2): its slots with whoever is connected, and its webhooks. The box says all of
 // that itself, in its file box.yaml, so here it is only looked at.
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { RefreshCw, Undo2 } from 'lucide-react';
-import { run } from '@/lib/api.ts';
+import { run, useOp } from '@/lib/api.ts';
 import { ago } from '@/lib/format.ts';
 import { cn } from '@/lib/utils.ts';
 import { useConfirm } from '@/components/confirm.tsx';
-import type { Slot as Shown, Standing } from '@/components/connections.tsx';
+import { Dialogue, type OtherSlot, type Slot as Shown, type Standing } from '@/components/connections.tsx';
 import { CopyButton } from '@/components/fields.tsx';
-import { Empty, Section } from '@/components/page.tsx';
+import { Empty, Loading, Section } from '@/components/page.tsx';
 import { RunDot, Tag } from '@/components/tag.tsx';
 import { Button } from '@/components/ui/button.tsx';
+import { Checkbox } from '@/components/ui/checkbox.tsx';
 
 export type Slot = Shown & { connections: (Standing & { box: { id: number; name: string } })[] };
 export type Webhook = { id: number; name: string; title: string; description: string; answers: 'program' | 'claude'; ephemeral: boolean; limit: string; called_at: number | null; error: string | null };
@@ -43,7 +44,67 @@ const List = ({ title, testid, children }: { title: string; testid: string; chil
   </div>
 );
 
+// ---------- advice about approvals (AP-12) ----------
+
+const Others = ({ slots }: { slots: OtherSlot[] }) => slots.map(({ id, name, title, box }) => (
+  <Link key={id} to={`/boxes/${box.id}/connections`} className="inline-flex items-center gap-1.5 text-foreground hover:underline">{title ?? name}, of {box.name}{!title && <Tag color="orange">Not offered any more</Tag>}</Link>
+));
+
+function ChooseAdvisers({ slot: { id, title, advisers }, onClose }: { slot: Slot; onClose: () => void }) {
+  const offered = useOp<Shown[]>('slot_list').data?.filter((s) => s.for_approvals) as OtherSlot[] | undefined;
+  const [chosen, setChosen] = useState(advisers.map((it) => it.id));
+  const [isBusy, setBusy] = useState(false);
+  // One that is not offered any more can be taken out.
+  const all = offered && [...offered, ...advisers.filter((it) => !offered.some((other) => other.id === it.id))];
+  const save = async () => {
+    setBusy(true);
+    const saved = await run('slot_advisers_set', { id, advisers: chosen });
+    setBusy(false);
+    if (saved) onClose();
+  };
+  return (
+    <Dialogue title={`Advice about ${title}`} description="They look into every call that needs your approval, and what they say stands in the request. You still decide. Each sees all that the call contains." action="Save" isBusy={isBusy} canSubmit={!!all?.length} onSubmit={save} onClose={onClose}>
+      {!all ? <Loading /> : (
+        <div className="flex max-h-72 flex-col gap-3 overflow-y-auto p-1" data-testid="advisers">
+          {!all.length && <p className="text-[13px] text-muted-foreground">No box gives advice yet. Tell one in a chat what it is to look at before you approve something: it publishes a slot with <code>for: approvals</code>.</p>}
+          {all.map((it) => (
+            <label key={it.id} className="flex cursor-pointer items-start gap-2.5">
+              <Checkbox name={`adviser-${it.id}`} className="mt-0.5" checked={chosen.includes(it.id)} onCheckedChange={(on) => setChosen(on ? [...chosen, it.id] : chosen.filter((other) => other !== it.id))} />
+              <span className="min-w-0 leading-snug"><span className="font-medium">{it.title ?? it.name}</span> <span className="text-[12.5px] text-muted-foreground">{it.box.name}{!it.title && ', not offered any more'}</span></span>
+            </label>
+          ))}
+        </div>
+      )}
+    </Dialogue>
+  );
+}
+
+// Who is asked about the calls of a slot. That is of use only where something needs approval, which a step of a session can.
+function Advisers({ slot }: { slot: Slot }) {
+  const [isChoosing, setChoosing] = useState(false);
+  const { advisers, session, tools } = slot;
+  if (!advisers.length && !session && !tools.some((t) => t.approval)) return null;
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted-foreground" data-testid="advice-from">
+      {advisers.length ? 'Advice from' : 'Nobody gives you advice about its approvals.'}
+      <Others slots={advisers} />
+      <Button type="button" size="xs" variant="outline" aria-label={`Choose who gives advice about ${slot.name}`} onClick={() => setChoosing(true)}>Advice</Button>
+      {isChoosing && <ChooseAdvisers slot={slot} onClose={() => setChoosing(false)} />}
+    </div>
+  );
+}
+
 function SlotEntry({ slot: s }: { slot: Slot }) {
+  if (s.for_approvals) {
+    return (
+      <Entry name={s.name} title={s.title} description={s.description} tags={<><Tag title={s.behind}>{KIND[s.kind]}</Tag><Tag color="orange" title="It is for you: it gives advice about calls that need your approval.">Advice on approvals</Tag></>}>
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted-foreground" data-testid="advises">
+          {s.advises.length ? 'Is asked about' : 'It is asked about nothing yet. Choose it with the slot about whose calls it is to be asked.'}
+          <Others slots={s.advises} />
+        </div>
+      </Entry>
+    );
+  }
   return (
     <Entry
       name={s.name} title={s.title} description={s.description}
@@ -66,6 +127,7 @@ function SlotEntry({ slot: s }: { slot: Slot }) {
           <Link key={c.id} to={`/boxes/${c.box.id}/connections`} title={c.error ?? undefined} className="inline-flex items-center gap-1.5 text-foreground hover:underline"><RunDot state={c.state} error={c.error} />{c.box.name}</Link>
         ))}
       </div>
+      <Advisers slot={s} />
     </Entry>
   );
 }

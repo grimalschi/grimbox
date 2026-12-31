@@ -5,7 +5,7 @@ import { operation, missing, id } from './registry.ts';
 operation({
   name: 'approval_list',
   reads: true,
-  description: 'Lists what waits for the decision of the admin: calls that need approval, more calls of a tool than its limit lets through, calls of one form that are to need no approval any more, and sites that a box wants to reach. How others ended is in the journal, which journal_read returns with the outcome "approval".',
+  description: 'Lists what waits for the decision of the admin, each with the `advice` that boxes have given about it, if somebody was asked: calls that need approval, more calls of a tool than its limit lets through, calls of one form that are to need no approval any more, and sites that a box wants to reach. How others ended is in the journal, which journal_read returns with the outcome "approval".',
   input: {},
   run: () => listWaiting(),
 });

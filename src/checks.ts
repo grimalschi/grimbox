@@ -9,8 +9,8 @@ import { calledOf, type Shown } from './slots.ts';
 import { fit, type Schema } from './values.ts';
 
 // Who calls. `credential` tells the calls of one caller from those of another, and `depth` is how many boxes have
-// called each other before this call (CN-11).
-export type Caller = Who & { credential: string; depth: number };
+// called each other before this call (CN-11). Whoever gives advice about a request `isAdvising`, and brings about no other (AP-12).
+export type Caller = Who & { credential: string; depth: number; isAdvising?: boolean };
 export type CallContext = { caller: Caller; signal: AbortSignal };
 
 // What the caller receives when a call does not go through. `kind` is also the journal outcome;
@@ -50,14 +50,23 @@ export function fitting({ definition: { inputSchema }, rule: { input } }: Shown,
 
 export const cancelled = () => new CallFailure('cancelled', 'Cancelled: the caller stopped waiting.');
 
+// Fails for whoever gives advice, for which the admin waits already.
+function mayAsk({ isAdvising }: Caller, label: string, why: string): void {
+  if (isAdvising) throw new CallFailure('refused', `Refused: ${label} ${why}, and the admin is asked for nothing while you give advice. Do without it, and say so.`);
+}
+
 // Fails unless the admin approves the call.
-export async function approved(label: string, request: Call, journalId: number, asked: Asked): Promise<void> {
+export async function approved(caller: Caller, label: string, request: Call, journalId: number, asked: Asked): Promise<void> {
   keepArguments(journalId, request.arguments);
+  mayAsk(caller, label, 'needs approval');
   const how = await ask(journalId, request, asked);
   if (how === 'rejected') throw new CallFailure('rejected', `Rejected: the call of ${label} was not approved.`);
   if (how === 'timed out') throw new CallFailure('timed out', `Timed out: nobody approved the call of ${label} in time.`);
   if (how === 'cancelled') throw cancelled();
 }
+
+// What those are told who give advice about a call. Of the hub itself there is no slot with which they could be chosen.
+export const calledFor = ({ depth }: Caller, { slot_id: slotId }: Connection, description = ''): Asked['called'] => (slotId === null ? undefined : { slotId, description, depth });
 
 // A call that has come this far: the tool of the connection that is called, and the entry of the journal that it has.
 type Going = { ctx: CallContext; connection: Connection; tool: Shown; label: string; journalId: number };
@@ -67,12 +76,16 @@ type Going = { ctx: CallContext; connection: Connection; tool: Shown; label: str
 export async function mayGo(it: Going, given: Record<string, unknown>, args: Record<string, unknown>): Promise<void> {
   const { ctx: { caller, signal }, connection, tool, label, journalId } = it;
   if (!tool.rule.approval || isAllowed(connection.id, tool.name, given)) return staysWithin(it);
-  await approved(label, { who: caller.label, slot: calledOf(connection).label, tool: tool.name, arguments: args }, journalId, { boxId: caller.boxId, signal, beyond: () => limitBefore(connection, tool.name) });
+  await approved(caller, label, { who: caller.label, slot: calledOf(connection).label, tool: tool.name, arguments: args }, journalId, {
+    boxId: caller.boxId, signal, beyond: () => limitBefore(connection, tool.name), called: calledFor(caller, connection, tool.definition.description),
+  });
   wentThrough(journalId);
 }
 
 // Fails when a call goes beyond the limit and the admin does not let more through (AP-9).
 export async function staysWithin({ ctx: { caller, signal }, connection, tool, label, journalId }: Going): Promise<void> {
+  const limit = caller.isAdvising && limitBefore(connection, tool.name);
+  if (limit) mayAsk(caller, label, `can be called ${limit} and has been`);
   const held = await pass({ connection, tool: tool.name, who: caller.label, journalId, signal });
   if (!held) return;
   if (held.how === 'cancelled') throw cancelled();

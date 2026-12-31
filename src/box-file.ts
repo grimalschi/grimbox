@@ -50,6 +50,8 @@ export type Answering = {
   limit?: Limit;
   run?: string;
   text: string;
+  // It is for no box: it gives advice about calls that wait for approval (SL-7).
+  isAdvice?: boolean;
 };
 
 type About = { name: string; title: string; description: string };
@@ -187,10 +189,31 @@ function answeringOf(fields: Fields, description: string, left: Left): Answering
 // Who does it: a program or Claude.
 const doerOf = ({ run, claude }: Fields) => ({ ...(run !== undefined && { run: textOf(run, 'run', COMMAND_MAX) }), text: claude === undefined ? '' : textOf(claude, 'claude', TEXT_MAX) });
 
+// What is said about a call that waits for approval, in place of what a box could say of its answers (SL-7).
+export type Verdict = 'approve' | 'reject' | 'unsure';
+export type Said = { verdict: Verdict; why: string; details?: string };
+const ADVICE = readSchema({
+  type: 'object', required: ['verdict', 'why'],
+  properties: {
+    verdict: { enum: ['approve', 'reject', 'unsure'], description: 'What you would do in the place of whoever decides; unsure when you could not find it out' },
+    why: { type: 'string', maxLength: 200, description: 'The reason in one short sentence. It is read first, and often nothing else' },
+    details: { type: 'string', maxLength: 10_000, description: 'What you have looked at and what you have found, for whoever wants to know more: plain text in short lines, no Markdown. Left out when there is no more to say' },
+  },
+}, 'output');
+
+function adviserOf(about: About, fields: Fields): Slot {
+  if (fields.for !== 'approvals') wrong('for is approvals, for a slot that gives advice about them; a slot for other boxes does not have it');
+  const word = doneBy(fields, ['run', 'claude'], 'it does not say who gives the advice: claude for you, or run for a program');
+  only(fields, ['title', 'description', 'for', 'ephemeral', word]);
+  if (fields.ephemeral !== undefined && fields.ephemeral !== true) wrong('advice is always given in a copy of the box, so ephemeral cannot be false');
+  return { ...about, ephemeral: true, asks: { name: 'advise', description: about.description || about.title, input: takesOf({}, { patterns: 0 }), output: ADVICE, session: false, ephemeral: true, approval: false, isAdvice: true, ...doerOf(fields) } };
+}
+
 const ANSWERING = ['session', 'input', 'output', 'approval', 'limit'];
 const BEHIND: Record<string, string[]> = { mcp: ['headers', 'needs', 'signin', 'tools'], claude: ANSWERING, run: ANSWERING };
 
 function slotOf(about: About, fields: Fields, left: Left): Slot {
+  if (fields.for !== undefined) return adviserOf(about, fields);
   const word = doneBy(fields, ['mcp', 'claude', 'run'], 'it does not say what is behind it: mcp for an MCP server, or claude for you');
   only(fields, ['title', 'description', 'ephemeral', word, ...BEHIND[word]]);
   if (word !== 'mcp') {

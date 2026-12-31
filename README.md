@@ -211,6 +211,12 @@ call with the values open that differ, such as the number of a payment, and you 
 through. After *Allow always* such calls pass until the limit, and all others wait for you as before. What you
 have allowed stands with the connection, where you take it back.
 
+Another box can look into a call before you decide. Tell Claude in it what to look at, for example: “Give advice
+about refunds: look up the payment and what the bank says.” It publishes a slot with `for: approvals`. Then open
+*Connections* of the box that offers the slot with the refunds, and choose it there under *Advice*, one or several. You
+are asked at once as before, and what they say comes into the request: approve, reject or not sure, with the
+reason, and the details when you open them. You still decide. An adviser sees everything that stands in the call.
+
 Claude can also answer by itself in place of a server (`claude:`), and a slot can go step by step
 (`session: true`): each answer says what can be done next, and the hub lets nothing else through. So a box
 that reads messages of strangers can have a refund made by one that is signed in to the bank, and yet do no

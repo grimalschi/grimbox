@@ -7,7 +7,9 @@ import zlib from 'node:zlib';
 import { auth as oauthFlow } from '@modelcontextprotocol/sdk/client/auth.js';
 import { config } from './config.ts';
 import { getConnection, getSettings, run } from './db.ts';
+import { adviseOn } from './advice.ts';
 import { handleApi } from './api.ts';
+import { adviceIsGivenBy } from './approvals.ts';
 import { isOwnPage } from './auth.ts';
 import { boxRunners, prepareContainers, removeOldRuns } from './boxes.ts';
 import { passScreen } from './browser-window.ts';
@@ -161,6 +163,9 @@ try {
 // nothing else of the hub.
 doorsAreOpenedBy((address, guest) => openDoor(address, guest, answering((req, res) => handleFromBox(req, res, guest.boxId))));
 server.on('connection', (socket) => { if (isDoor(socket.localAddress)) socket.destroy(); });
+
+// Whoever is asked for advice about a call answers like a slot, of which approvals know nothing (AP-12).
+adviceIsGivenBy(adviseOn);
 
 await startMail(lookWhatIsDue);
 

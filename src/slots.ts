@@ -2,7 +2,7 @@
 // behind it. The rest of the hub asks no more than that.
 import { HUB_SLOT, listOperations } from './operations/registry.ts';
 import type { Restriction } from './box-file.ts';
-import { all, get, getBox, parseConnection, type Connection, type ToolDef } from './db.ts';
+import { all, get, getBox, parseConnection, run, tx, type Connection, type ToolDef } from './db.ts';
 import { getEntry, type Entry } from './entries.ts';
 import type { What } from './journal.ts';
 
@@ -14,6 +14,17 @@ export const connectionsOf = (boxId: number): Connection[] => all('SELECT * FROM
 
 // The slot of a connection. The hub itself has none.
 export const slotOf = ({ slot_id }: Connection): Entry<'slots'> | undefined => (slot_id === null ? undefined : getEntry('slots', slot_id));
+
+// The slots that are asked for advice about the calls of a slot (AP-12), and those about whose calls one is asked. Neither is a
+// connection: no box has it, and only the one of the adviser is told.
+export const advisersOf = (slotId: number): Entry<'slots'>[] => all<{ id: number }>('SELECT adviser_id AS id FROM advisers WHERE slot_id = ? ORDER BY advisers.id', slotId).map(({ id }) => getEntry('slots', id)!);
+export const advisedBy = (adviserId: number): Entry<'slots'>[] => all<{ id: number }>('SELECT slot_id AS id FROM advisers WHERE adviser_id = ? ORDER BY advisers.id', adviserId).map(({ id }) => getEntry('slots', id)!);
+export function setAdvisers(slotId: number, adviserIds: number[]): void {
+  tx(() => {
+    run('DELETE FROM advisers WHERE slot_id = ?', slotId);
+    for (const id of new Set(adviserIds)) run('INSERT INTO advisers (slot_id, adviser_id) VALUES (?, ?)', slotId, id);
+  });
+}
 
 // What is called over a connection, as the journal and whoever decides see it. A slot is called after itself and who has
 // it: the name of a connection says little to anybody but whoever uses it. Only of several to one slot, such as to a
@@ -60,7 +71,8 @@ export function shownBy(connection: Connection): Shown[] {
     return listOperations().filter(({ name }) => chosen.has(name)).map(({ name, description, schema }) => ({ name, definition: { name, description, inputSchema: schema }, rule: { approval: chosen.get(name)! } }));
   }
   const says = slotOf(connection)?.says;
-  if (!says) return [];
+  // One that gives advice about approvals is for no box.
+  if (!says || says.asks?.isAdvice) return [];
   if (says.asks) {
     const { name, description, input, output, approval, limit } = says.asks;
     return [{ name, definition: { name, description, inputSchema: input, ...(output && { outputSchema: output }) }, rule: { approval, limit } }];

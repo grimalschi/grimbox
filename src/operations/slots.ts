@@ -10,7 +10,7 @@ import { entriesOf, entriesOfAll, getEntry, type Entry } from '../entries.ts';
 import { oauthProvider, redirectUrl, setManualClient } from '../oauth-client.ts';
 import { connectionData } from '../places.ts';
 import { behindOf, missingIn, runners, serverAt, wayTo } from '../runtime.ts';
-import { connectedTo, connectionsOf, freeName, isTaken, problemOf, shownBy, slotOf, takenBy } from '../slots.ts';
+import { advisedBy, advisersOf, connectedTo, connectionsOf, freeName, isTaken, problemOf, setAdvisers, shownBy, slotOf, takenBy } from '../slots.ts';
 import { tellConnections } from '../system.ts';
 import { existingBox, existingConnection } from './existing.ts';
 import { HUB_SLOT, listOperations, operation, conflict, id, invalid, list, missing, text, MASK } from './registry.ts';
@@ -44,6 +44,7 @@ const maskSecrets = (needs: Needs | undefined, values: Record<string, string> = 
 
 // ---------- how they are shown ----------
 
+const nameOnly = ({ id, name, box_id: boxId, says }: Entry<'slots'>) => ({ id, name, title: says?.title ?? null, box: named(boxId) });
 const named = (boxId: number) => { const { id, name } = getBox(boxId)!; return { id, name }; };
 
 // How a connection stands.
@@ -64,20 +65,21 @@ function shownOf(slot: Entry<'slots'>) {
     id: slot.id, name: slot.name, box: named(slot.box_id), title, description, ephemeral,
     behind: server ? server.url ?? server.command! : asks!.run ?? asks!.text, kind: server ? (server.url ? 'remote' : 'server') : asks!.run ? 'program' : 'claude',
     session: !!asks?.session, oauth: !!server?.hasOAuth, signin: !!server?.signin,
+    for_approvals: !!asks?.isAdvice, advisers: advisersOf(slot.id).map(nameOnly), advises: advisedBy(slot.id).map(nameOnly),
     fields: Object.entries(server?.needs ?? {}).map(([name, { kind, port, description }]) => ({ name, description, secret: kind === 'secret', port: port ?? null })),
     tools: server
       ? Object.entries(server.tools).map(([name, rule]) => ({
         name, ...about(rule), input: rule.input ?? null, problem: (seen && problemOf(rule, seen.find((tool) => tool.name === name))) ?? null,
         description: seen?.find((tool) => tool.name === name)?.description ?? null,
       }))
-      : [{ name: asks!.name, ...about(asks!), input: null, problem: null, description: null }],
+      : asks!.isAdvice ? [] : [{ name: asks!.name, ...about(asks!), input: null, problem: null, description: null }],
   };
 }
 
 // The hub's own slot, among the others (AD-9).
 const OWN = {
   id: 0, name: HUB_SLOT, box: null, title: 'The hub itself', description: 'Its tools do what the admin does in the web interface. Which of them is chosen for each connection.', ephemeral: false,
-  behind: '', kind: 'hub', session: false, oauth: false, signin: false, fields: [], tools: [],
+  behind: '', kind: 'hub', session: false, oauth: false, signin: false, for_approvals: false, advisers: [], advises: [], fields: [], tools: [],
 };
 
 // What a box offers, each slot with whoever is connected, and what a box is connected to. A connection to a slot that
@@ -118,6 +120,22 @@ export async function removeConnection(c: Connection): Promise<void> {
   tellConnections(c.box_id);
 }
 
+operation({
+  name: 'slot_advisers_set',
+  description: 'Chooses who gives advice about the calls of a slot that wait for approval: slots that are `for_approvals`, all others are not asked any more. Each is asked about every such call, sees its arguments, and says in the request what it thinks of it. That decides nothing.',
+  input: { id, advisers: { type: 'array', items: { type: 'integer' }, maxItems: 20, description: 'The slots that are asked; none when it is empty' } },
+  required: ['id', 'advisers'],
+  run: (b) => {
+    const slot = getEntry('slots', b.id);
+    if (!slot?.says) throw missing('There is no such slot.');
+    if (slot.says.asks?.isAdvice) throw conflict('This slot gives advice itself, and its answers need no approval.');
+    const kept = advisersOf(slot.id).map((adviser) => adviser.id);
+    // One that is not offered any more can stay until it is taken out.
+    if (b.advisers.some((one: number) => !kept.includes(one) && !getEntry('slots', one)?.says?.asks?.isAdvice)) throw invalid('Only a slot that says for: approvals in the file box.yaml of its box gives advice.');
+    setAdvisers(slot.id, b.advisers);
+  },
+});
+
 const valuesInput = { type: 'object', additionalProperties: { type: 'string' }, description: 'The values that the slot needs, by their names. An address is written as db.example.com:3306, or without a port when it is the usual one' };
 
 function checkName(boxId: number, name: string): string {
@@ -128,7 +146,7 @@ function checkName(boxId: number, name: string): string {
 
 operation({
   name: 'slot_list',
-  description: 'Lists what the boxes offer to each other: slots, which each show some tools of an MCP server, or let Claude or a program answer. What a slot shows and what restricts it, its box says in its file box.yaml. `fields` are the values that a connection to it needs. The slot with id 0 is the hub itself.',
+  description: 'Lists what the boxes offer to each other: slots, which each show some tools of an MCP server, or let Claude or a program answer. What a slot shows and what restricts it, its box says in its file box.yaml. `fields` are the values that a connection to it needs. No box is connected to one that is `for_approvals`: it gives advice about calls of other slots, `advises`, and `advisers` are those who do so for a slot. The slot with id 0 is the hub itself.',
   input: {},
   reads: true,
   run: () => [...entriesOfAll('slots').filter((slot) => slot.says).map(shownOf), OWN],
@@ -149,6 +167,7 @@ operation({
     const { id: boxId } = existingBox(b.box_id);
     const slot = b.slot_id ? getEntry('slots', b.slot_id) : undefined;
     if (b.slot_id && !slot?.says) throw missing('There is no such slot.');
+    if (slot?.says?.asks?.isAdvice) throw conflict('This slot gives advice about approvals, so no box is connected to it. slot_advisers_set chooses it for the slot about whose calls it is to be asked.');
     const name = b.name?.trim() ? checkName(boxId, b.name.trim()) : freeName(boxId, slot?.name ?? HUB_SLOT);
     const created = slot ? await connectTo(slot, boxId, name, checkValues(slot.says!.server?.needs ?? {}, {}, b.values))
       : connectToHub(boxId, name, listOperations().filter(({ reads }) => reads).map((op) => ({ name: op.name, approval: false })));
