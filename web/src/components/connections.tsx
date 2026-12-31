@@ -1,12 +1,14 @@
 // What a box is connected to: slots of other boxes, each with the values that its server needs. What may be done with a
 // slot is said by its box; here the box is connected and the values are entered.
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { KeyRound, LogIn, Pencil, Play, Plus, RotateCw, SquareTerminal, Trash2, Wrench, X } from 'lucide-react';
 import { run, useOp } from '@/lib/api.ts';
 import { plural } from '@/lib/format.ts';
 import { cn } from '@/lib/utils.ts';
+import { Advisers, type About, type OtherSlot } from '@/components/advisers.tsx';
 import { useConfirm } from '@/components/confirm.tsx';
+import { Dialogue } from '@/components/dialogue.tsx';
 import { Copyable, Field, SecretInput } from '@/components/fields.tsx';
 import { FormOfCalls, type Form } from '@/components/json.tsx';
 import { Empty, Loading, Note, Section } from '@/components/page.tsx';
@@ -23,17 +25,15 @@ type ValueField = { name: string; description: string; secret: boolean; port: nu
 type SlotTool = { name: string; approval: boolean; limit: string | null; input: Record<string, unknown> | null; problem: string | null; description: string | null };
 export type Standing = { id: number; name: string; state: string; error: string | null; signin_needed: boolean; signed_in: boolean; values: Record<string, string>; missing: string[] };
 type Named = { id: number; name: string };
-// One that is not offered any more has no title.
-export type OtherSlot = { id: number; name: string; title: string | null; box: Named };
 export type Slot = {
   id: number; name: string; box: Named | null; title: string; description: string; ephemeral: boolean; behind: string; kind: 'server' | 'remote' | 'claude' | 'program' | 'hub';
   session: boolean; oauth: boolean; signin: boolean; fields: ValueField[]; tools: SlotTool[];
-  // It gives advice about approvals; who does so about the calls of this one, and about which slots this one does.
-  for_approvals: boolean; advisers: OtherSlot[]; advises: OtherSlot[];
+  // It gives advice about approvals; who does so about the calls of this one, and about what this one does.
+  for_approvals: boolean; advisers: OtherSlot[]; advises: About[];
 };
 type Allowed = { id: number; tool: string } & ({ limit: string } | Form & { why: string });
 // Of a slot that is not offered any more only its name is known.
-export type Used = Standing & { slot: Slot | { id: number; name: string; box: Named; title: null }; allowed: Allowed[] };
+export type Used = Standing & { slot: Slot | { id: number; name: string; box: Named; title: null }; allowed: Allowed[]; has_approvals: boolean; advisers: OtherSlot[] };
 
 // ---------- values ----------
 
@@ -50,29 +50,6 @@ function Values({ fields, values, onChange, reveal }: { fields: ValueField[]; va
         : <Input name={`value-${f.name}`} className="font-mono text-[13px]" autoComplete="off" placeholder={f.port ? `db.example.com:${f.port}` : undefined} value={values[f.name] ?? ''} onChange={(e) => set(f.name)(e.target.value)} />}
     </Field>
   ));
-}
-
-export function Dialogue({ title, description, action, isBusy, canSubmit = true, onSubmit, onClose, children }: {
-  title: ReactNode; description: ReactNode; action: string; isBusy: boolean; canSubmit?: boolean; onSubmit: () => void; onClose: () => void; children: ReactNode;
-}) {
-  const submit = (e: FormEvent) => { e.preventDefault(); onSubmit(); };
-  return (
-    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-[560px]">
-        <form onSubmit={submit} className="flex min-w-0 flex-col gap-4">
-          <DialogHeader>
-            <DialogTitle>{title}</DialogTitle>
-            <DialogDescription>{description}</DialogDescription>
-          </DialogHeader>
-          {children}
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
-            <Button type="submit" disabled={isBusy || !canSubmit}>{isBusy ? 'Starting…' : action}</Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
 }
 
 // How the box finds the tools.
@@ -346,6 +323,7 @@ export function Connections({ box, connections }: { box: Named; connections: Use
                   {c.missing.length > 0 && <p className="mt-1 text-[13px] text-destructive">{c.missing.join(', ')} {c.missing.length > 1 ? 'are' : 'is'} missing.</p>}
                   {c.error && !c.signin_needed && !c.missing.length && <pre className="mt-1 max-h-40 overflow-auto text-xs whitespace-pre-wrap text-destructive" data-testid="connection-error">{c.error}</pre>}
                   {c.allowed.map((it) => <Allowance key={it.id} it={it} />)}
+                  {(c.has_approvals || c.advisers.length > 0) && <Advisers of={{ what: 'connection', id: c.id, name: c.name, title: c.slot.title ?? c.slot.name, caller: box }} advisers={c.advisers} forAll={slot?.advisers} />}
                 </div>
                 {slot?.kind === 'remote' && (c.signin_needed || slot.oauth) && <Button type="button" size="sm" variant={c.signin_needed || !c.signed_in ? 'default' : 'ghost'} onClick={() => authorize(c.id)}><LogIn />{c.signed_in && !c.signin_needed ? 'Sign in again' : 'Sign in'}</Button>}
                 {slot?.signin && <Button type="button" size="sm" variant="outline" onClick={act('signin', c)}><SquareTerminal />Sign in</Button>}

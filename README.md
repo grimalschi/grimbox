@@ -216,6 +216,8 @@ about refunds: look up the payment and what the bank says.” It publishes a slo
 *Connections* of the box that offers the slot with the refunds, and choose it there under *Advice*, one or several. You
 are asked at once as before, and what they say comes into the request: approve, reject or not sure, with the
 reason, and the details when you open them. You still decide. An adviser sees everything that stands in the call.
+When many boxes use the slot and one of them needs a closer look, choose another adviser for that box alone: press
+*Advice* at its connection, in *Connections* of the box that calls. Those of the slot are asked as well.
 
 Claude can also answer by itself in place of a server (`claude:`), and a slot can go step by step
 (`session: true`): each answer says what can be done next, and the hub lets nothing else through. So a box

@@ -23,6 +23,13 @@ said with the same word in every section:
 - `claude`: a text. You do it, and are told this.
 - `ephemeral: true`: it works in a copy of the box that is thrown away afterwards. Without it, it works in this box
   itself, and what it changes stays. Slots and webhooks can say so: for whatever only looks something up.
+  Two kinds of slots always work in a copy, whether you say so or not: those with `for: approvals`, and those with a
+  server that the hub starts and that has `needs` or `signin`. `ephemeral: false` is a mistake there.
+  A copy is a container of its own with your files as they are when it starts, and without what runs here, such as a
+  server on `localhost`. What it writes into them does not come back, so it remembers nothing for the next time; only a
+  server has `/data` to keep something. This box is not woken for it. Whoever answers there, you or a program, has the
+  tools that this box is connected to, and up to four such calls are answered at the same time. A server with `needs`
+  does not have these tools.
 
 ## slots
 
@@ -105,13 +112,14 @@ slots:
   open with a click: `{"verdict": "reject", "why": "The money has not come back.", "details": "…"}`. The verdict is
   `approve`, `reject` or `unsure`, and `details` can be left out. They are plain text. A program (`run`) prints this, and
   you can try it with a call that you make up: `echo '{"tool": …}' | node programs/check.mjs`.
-- It works in a copy of this box as it is at that moment, with the files of today, for ten minutes at most. The admin is
-  asked for nothing else meanwhile: use tools that need no approval, which `hub` tells you, and sites that are open
-  already.
+- It always works in a copy of this box, so `ephemeral` need not be said, and for ten minutes at most. The admin is asked
+  for nothing else meanwhile: use tools that need no approval, which `hub` tells you, and sites that are open already.
 - You are asked about what other boxes call, also through a slot of this box itself, and never about what this box calls:
   that takes another box, in whose chat people ask for the same.
 - After `hub publish` nobody asks you yet. Tell people what is left to do: the admin opens Connections of the box that
-  offers the slot with those calls, presses Advice at this slot, and chooses yours. No box is connected to it.
+  offers the slot with those calls, presses Advice at this slot, and chooses yours. Then you are asked about the calls of
+  every box that uses it. For the calls of one of them only, the admin does the same in Connections of the box that
+  calls, at its connection to the slot. No box is connected to yours.
 
 ### Trying a slot
 

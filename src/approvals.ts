@@ -21,9 +21,9 @@ export type Request = Call | More | Alike | Sites;
 
 // `boxId` is the box that asks, and `signal` tells that nobody waits any more. `always` keeps what is approved for good, and
 // `beyond` says which limit a call would go beyond if it was approved now. What `isPatient` waits for as long as it takes.
-// About a call of a slot others can give advice, for which `called` says what they are told besides.
+// About a call others can give advice, for which `called` says what they are told besides.
 export type Asked = { boxId?: number; signal?: AbortSignal; always?: (sites: string[]) => void; beyond?: () => string | undefined; isPatient?: boolean; called?: Called };
-export type Called = { slotId: number; description: string; depth: number };
+export type Called = { slotId: number | null; connectionId: number; description: string; depth: number };
 type Waiting = Asked & { request: Request; created_at: number; advice: Advice[]; end: (how: Ending) => void };
 
 // What an adviser says of a call (AP-12), or why it says nothing. Until one of them is there it is at work.

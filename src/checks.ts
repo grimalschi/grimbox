@@ -1,7 +1,7 @@
 // What every call has to pass before anything is started for it (SL-6), whoever answers it.
 import { isDeepStrictEqual } from 'node:util';
 import { isAllowed, limitBefore, pass } from './allowances.ts';
-import { ask, type Asked, type Call } from './approvals.ts';
+import { ask, type Asked, type Call, type Called } from './approvals.ts';
 import { limitText } from './box-file.ts';
 import type { Connection } from './db.ts';
 import { keepArguments, wentThrough, type Who } from './journal.ts';
@@ -65,8 +65,8 @@ export async function approved(caller: Caller, label: string, request: Call, jou
   if (how === 'cancelled') throw cancelled();
 }
 
-// What those are told who give advice about a call. Of the hub itself there is no slot with which they could be chosen.
-export const calledFor = ({ depth }: Caller, { slot_id: slotId }: Connection, description = ''): Asked['called'] => (slotId === null ? undefined : { slotId, description, depth });
+// Who is asked for advice about a call, and what they are told of it.
+export const calledFor = ({ depth }: Caller, { id: connectionId, slot_id: slotId }: Connection, description = ''): Called => ({ slotId, connectionId, description, depth });
 
 // A call that has come this far: the tool of the connection that is called, and the entry of the journal that it has.
 type Going = { ctx: CallContext; connection: Connection; tool: Shown; label: string; journalId: number };

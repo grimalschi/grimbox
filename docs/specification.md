@@ -351,8 +351,9 @@ webhook, and access to slots for applications outside the hub.
   second for each gigabyte. What a program of it has only in memory is not in the copy.
 
   A server that is given values always works in a copy, because in the box itself Claude could read
-  them (CN-3), and so does one that is signed in to at a terminal (CN-8). `ephemeral` need not be
-  said then.
+  them (CN-3), and so does one that is signed in to at a terminal (CN-8). Advice about approvals is
+  always given in a copy too (SL-7), so that it changes nothing, and the hub can keep whoever gives it
+  from asking for more (AP-12). `ephemeral` need not be said then, and cannot be `false`.
 - **SL-4 Claude in place of a server.** With `claude` in place of `mcp`, Claude answers and is told
   this text. For example:
 
@@ -462,8 +463,8 @@ webhook, and access to slots for applications outside the hub.
 
 - **CN-1 What a connection is.** A connection lets a box use a slot of another. It says which box,
   which slot, and the values that the server behind the slot needs. The hub keeps with it what the
-  admin has allowed the box when it asked (AP-11), and nothing else: what restricts the box is said
-  by the slot alone. The admin makes it. A box can be connected to a slot several times with
+  admin has allowed the box when it asked (AP-11), and who gives advice about its calls (AP-12), and
+  nothing else: what restricts the box is said by the slot alone. The admin makes it. A box can be connected to a slot several times with
   different values, for example to two databases.
 - **CN-2 What it brings.** Claude in the box has the tools that the slot shows. In Claude Code each
   connection is an MCP server with the name of the slot or another one that the admin has given it.
@@ -942,8 +943,11 @@ There is one mechanism.
 - **AP-11 Taken back.** What was allowed for good holds for this connection alone. It stands with
   the connection, where the admin can take it back, and goes with it. `hub` tells it the box.
 - **AP-12 Advice.** Boxes can give advice about calls that wait for approval, for whoever decides.
-  The admin chooses with a slot which advisers (SL-7) are asked about its calls: none, one or
-  several. That is known to the hub alone. Neither the box of the slot nor the one that calls hears
+  The admin chooses which advisers (SL-7) are asked, none, one or several, in two places: with a
+  slot, for the calls of every box that is connected to it, and with a connection, for the calls of
+  this one box. Both are asked then, and one that was chosen in both places is asked once. So a
+  slot that ten boxes use can have an adviser for all of them, and one of the ten another one
+  besides. That is known to the hub alone. Neither the box of the slot nor the one that calls hears
   that somebody was asked, or what was said.
   1. The request comes up at once. All advisers are asked at the same time, and what each says
      stands in the request as soon as it is there: the verdict and the reason, with the details a
@@ -955,12 +959,13 @@ There is one mechanism.
   4. When the request ends, so does what its advisers are still doing. One that fails, takes longer
      than ten minutes or is not offered any more says so in the request, which goes on without it.
      When its box is busy, it waits for as long as the request does.
-  5. A box is not asked about its own calls.
+  5. A box is not asked about its own calls, and cannot be chosen with its own connection.
   6. Whoever gives advice asks the admin for nothing meanwhile: what it calls and what needs
      approval or goes beyond a limit is refused, and so is `hub ask`. That holds as well for what
      another box does for it in a copy. So no request brings about another.
   7. Only calls and the steps of sessions are asked about: not more calls than a limit, calls of
-     one form, sites, or calls of the hub itself.
+     one form, or sites. The hub itself has no slot of a box, so about its calls (AD-9) advisers are
+     chosen with the connection; they see them with secret values masked, as the admin does.
 
 ## 20. Mail
 
@@ -1038,7 +1043,7 @@ There is one mechanism.
   folders; see what a box offers, and go back to the version before; connect a box to a slot, enter,
   see and change the values, sign in to a server, and remove the connection; try a tool; give a box
   a list of sites; list what waits for a decision, decide, take back what was allowed, and choose who
-  gives advice about the calls of a slot; open the terminal and the browser of a box; list tasks, do
+  gives advice about the calls of a slot or of one connection; open the terminal and the browser of a box; list tasks, do
   one and pause it; give a webhook another address; make and remove mailboxes; read the journal;
   read and change the settings; sign the hub in to Claude and out.
 - **AD-3 Password.** The admin's password is a deployment parameter (DEP-6). The hub does not start
@@ -1269,5 +1274,7 @@ remote servers.
   the other. What they say stands in the request one after the other, and the admin decides without
   waiting for the second, which is ended. An adviser that fails says so, and the call goes on. A box
   is not asked about its own call, and an adviser that needs an approval itself is refused. No box
-  can be connected to an adviser. In a real browser the admin chooses one, opens the details of its
+  can be connected to an adviser. Of two boxes that use a slot one has another adviser with its
+  connection, who is asked about the calls of this one alone, together with that of the slot. In a
+  real browser the admin chooses one with a slot and one with a connection, opens the details of the
   advice and finds them in the journal.

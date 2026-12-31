@@ -69,7 +69,11 @@ test('SL-7: a slot for approvals says who gives the advice and nothing else, and
   };
   const told = await publish(hub, bank, { slots: Object.fromEntries(Object.entries(wrong).map(([name, [slot]]) => [name, slot])) });
   for (const [name, [, why]] of Object.entries(wrong)) assert.match(told.split('\n').find((line) => line.startsWith(`slots.${name}:`))!, why);
-  assert.match(await publish(hub, bank, { slots: { 'refund-check': { ...CHECK, ephemeral: true } } }), /^slots\.refund-check, “Refund check”: gives advice about calls that wait for approval\n {2}nobody asks it yet\./m);
+  // It works in a copy whether that is said or not. From here on it is not.
+  for (const slot of [{ ...CHECK, ephemeral: true }, CHECK]) {
+    assert.match(await publish(hub, bank, { slots: { 'refund-check': slot } }), /^slots\.refund-check, “Refund check”: gives advice about calls that wait for approval, always in a copy of the box\n {2}nobody asks it yet\./m);
+    assert.equal((await slotOf(hub, bank, 'refund-check')).ephemeral, true);
+  }
 
   await assert.rejects(connect(hub, s.userId, refunds), /gives advice about approvals, so no box is connected to it/);
   await assert.rejects(advise({ id: s.slotId }), /Only a slot that says for: approvals/);
@@ -192,6 +196,57 @@ test('A-29: of a session it is told the steps before, and the advice stands with
   await client.close();
 });
 
+test('A-29: a connection has advisers of its own, besides those of the slot', async () => {
+  // Every box that uses the slot is looked at by the register, and one of them by the bank as well.
+  await advise(entries);
+  const clerk = await makeBox(hub, 'Clerk');
+  const { id: connection } = await connect(hub, clerk, { id: s.slotId });
+  const choose = (...advisers: { id: number }[]) => hub.op('connection_advisers_set', { id: connection, advisers: advisers.map(({ id }) => id) });
+  await assert.rejects(choose({ id: s.slotId }), /Only a slot that says for: approvals/);
+  const its = (await hub.op('box_get', { id: register })).connections.find((c: any) => c.slot.id === s.slotId);
+  await assert.rejects(hub.op('connection_advisers_set', { id: its.id, advisers: [entries.id] }), /A box gives no advice about its own calls/);
+  await choose(refunds);
+  const askedAbout = async (by: number) => {
+    const adding = add('payment 7', by);
+    const { id, advice } = await said();
+    await decide(id, 'reject');
+    await adding;
+    return advice.map((one: any) => one.title);
+  };
+  assert.deepEqual([await askedAbout(s.userId), await askedAbout(clerk)], [['Register'], ['Register', 'Refund check']]);
+  // Chosen in both places it is asked once.
+  await choose(refunds, entries);
+  assert.deepEqual(await askedAbout(clerk), ['Register', 'Refund check']);
+  // Without one of the slot it is asked about this box alone.
+  await advise();
+  await choose(refunds);
+  const other = add('nobody looks');
+  const { id, advice } = await waiting(hub);
+  assert.deepEqual(advice, []);
+  await decide(id, 'reject');
+  await other;
+  assert.deepEqual(await askedAbout(clerk), ['Refund check']);
+
+  const { connections } = await hub.op('box_get', { id: clerk });
+  assert.deepEqual([connections[0].has_approvals, connections[0].advisers.map((it: any) => it.title)], [true, ['Refund check']]);
+  assert.deepEqual((await slotOf(hub, bank, 'refund-check')).advises.map((it: any) => [it.name, it.caller?.name]), [['notes', 'Clerk']]);
+  assert.match((await inBox(hub, bank, ['hub'])).out, /is asked about Notes of User: notes, when Clerk calls it\./);
+  assert.doesNotMatch((await inBox(hub, clerk, ['hub'])).out, /Refund|advice/i);
+
+  // The hub itself has no slot, so what a box does there is looked at in this way only.
+  const { id: own } = await connect(hub, clerk, { id: 0 });
+  await hub.op('connection_operations_set', { id: own, on: ['folder_create'], approval: ['folder_create'] });
+  await hub.op('connection_advisers_set', { id: own, advisers: [entries.id] });
+  const making = inBox(hub, clerk, ['hub', 'call', 'grimbox.folder_create', '{"name":"Work"}']);
+  const it = await said();
+  assert.match(it.advice[0].details, /"slot":"grimbox","tool":"folder_create"/);
+  await decide(it.id, 'reject');
+  await making;
+  // With the connection the choice is gone.
+  await hub.op('connection_remove', { id: own });
+  assert.deepEqual((await slotOf(hub, register, 'look')).advises.filter((it: any) => it.caller), []);
+});
+
 test('A-29: in a browser the admin chooses who gives advice, and reads it', async () => {
   await advise();
   const browser = await startBrowser();
@@ -210,7 +265,27 @@ test('A-29: in a browser the admin chooses who gives advice, and reads it', asyn
     await dialog.getByText('Refund check').click();
     await dialog.getByRole('button', { name: 'Save' }).click();
     await from.getByRole('link', { name: 'Refund check, of Bank' }).click();
-    await page.getByTestId('advises').getByRole('link', { name: 'Notes, of Notes of User' }).waitFor();
+    await page.getByTestId('advises').getByRole('link', { name: 'Notes, of Notes of User', exact: true }).waitFor();
+    await page.locator('[data-entry="refund-check"]').getByText('In a copy').waitFor();
+    await page.screenshot({ path: path.join(ROOT, '.test-data', 'a29-adviser.png') });
+    // With the connection of one box another is chosen, and that of the slot is only seen.
+    const { id: clerk } = (await hub.op('box_list')).find((it: any) => it.name === 'Clerk');
+    await hub.op('connection_advisers_set', { id: (await hub.op('box_get', { id: clerk })).connections[0].id, advisers: [] });
+    await page.goto(`${hub.url}/boxes/${clerk}/connections`);
+    await from.getByRole('link', { name: 'Refund check, of Bank' }).getByText('For every box').waitFor();
+    await from.getByRole('button', { name: 'Choose who gives advice about notes' }).click();
+    await dialog.getByText('Advice about Notes, called by Clerk').waitFor();
+    const box = (name: string) => dialog.locator('label', { hasText: name }).getByRole('checkbox');
+    await box('Refund check').waitFor();
+    assert.deepEqual([await box('Refund check').isDisabled(), await box('Refund check').isChecked(), await box('Register').isChecked()], [true, true, false]);
+    await page.screenshot({ path: path.join(ROOT, '.test-data', 'a29-choice.png') });
+    await box('Register').click();
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await from.getByRole('link', { name: 'Register, of Office' }).waitFor();
+    await page.screenshot({ path: path.join(ROOT, '.test-data', 'a29-connection.png') });
+    assert.deepEqual((await hub.op('box_get', { id: clerk })).connections[0].advisers.map((it: any) => it.title), ['Register']);
+    await from.getByRole('link', { name: 'Register, of Office' }).click();
+    await page.getByTestId('advises').getByRole('link', { name: 'Notes, of Notes of User, called by Clerk' }).waitFor();
     // Another box is not offered to be connected to it.
     await page.goto(`${hub.url}/boxes/${s.userId}/connections`);
     await page.getByRole('button', { name: 'Connect', exact: true }).click();

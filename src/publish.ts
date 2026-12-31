@@ -14,6 +14,7 @@ import { journalEnd, journalStart, keepWork } from './journal.ts';
 import { pageInWords, renewPages } from './pages.ts';
 import { runners, serverAt } from './runtime.ts';
 import { endSessions } from './sessions.ts';
+import { HUB_SLOT } from './operations/registry.ts';
 import { advisedBy, connectedOf, connectedTo, connectedToBox, problemOf, shownBy } from './slots.ts';
 import { tellConnections } from './system.ts';
 import { beginAnew, taskInWords } from './tasks.ts';
@@ -156,7 +157,7 @@ function shown({ server, asks }: Slot): string {
     const marks = [approval && 'with approval', limit && limitText(limit), input && 'restricted'].filter(Boolean);
     return marks.length ? ` (${marks.join(', ')})` : '';
   };
-  if (asks?.isAdvice) return 'gives advice about calls that wait for approval';
+  if (asks?.isAdvice) return 'gives advice about calls that wait for approval, always in a copy of the box';
   if (asks) return `${asks.name}${about({ approval: asks.approval, limit: asks.limit })}`;
   return Object.entries(server!.tools).map(([name, rule]) => name + about(rule)).join(', ');
 }
@@ -164,8 +165,8 @@ function shown({ server, asks }: Slot): string {
 // How the connections to a slot stand: who has them, and what is wrong with one.
 function standingOf(slot: Entry<'slots'>): string[] {
   if (slot.says!.asks?.isAdvice) {
-    const about = advisedBy(slot.id).map(({ box_id, name }) => `${getBox(box_id)!.name}: ${name}`);
-    return [about.length ? `is asked about ${listed(about)}.` : 'nobody asks it yet. The admin chooses it under Connections of the box that offers the slot with the calls, with Advice at that slot.'];
+    const about = advisedBy(slot.id).map(({ slot: its, connection }) => `${its ? `${getBox(its.box_id)!.name}: ${its.name}` : HUB_SLOT}${connection ? `, when ${getBox(connection.box_id)!.name} calls it` : ''}`);
+    return [about.length ? `is asked about ${listed(about)}.` : 'nobody asks it yet. The admin chooses it under Connections of the box that offers the slot with the calls, with Advice at that slot, or for one box only at its connection to it.'];
   }
   const connections = connectedTo(slot.id);
   if (!connections.length) return ['nobody is connected. The admin connects a box on its page.'];

@@ -12,10 +12,12 @@ import { advisersOf } from './slots.ts';
 type About = Called & { boxId?: number; beyond?: string };
 const FAILED_MAX = 500;
 
-// Asks all advisers of a slot about a call at the same time, and returns what will be known of each. What a box calls itself
-// it is not asked about.
+// Asks all advisers about a call at the same time, those of its slot and those of its connection, and returns what will be
+// known of each. What a box calls itself it is not asked about.
 export function adviseOn(journalId: number, call: Call, about: About, over: AbortSignal): Advice[] {
-  return advisersOf(about.slotId).filter((adviser) => adviser.box_id !== about.boxId).map((adviser) => {
+  const chosen = [...(about.slotId === null ? [] : advisersOf('slot', about.slotId)), ...advisersOf('connection', about.connectionId)];
+  const once = new Map(chosen.map((adviser) => [adviser.id, adviser]));
+  return [...once.values()].filter((adviser) => adviser.box_id !== about.boxId).map((adviser) => {
     const advice: Advice = { box: getBox(adviser.box_id)!.name, title: adviser.says?.title ?? adviser.name };
     void askOne(adviser, advice, journalId, call, about, over);
     return advice;

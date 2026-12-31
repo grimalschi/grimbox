@@ -429,4 +429,13 @@ CREATE INDEX advisers_adviser ON advisers (adviser_id);
 -- What an adviser has said, as JSON, in an entry below the one of the call; '{}' as long as it has said nothing.
 ALTER TABLE journal ADD COLUMN advice TEXT;
 CREATE INDEX journal_advice ON journal (called_id) WHERE advice IS NOT NULL;
+`, `
+-- The same for the calls of one connection, besides those of its slot (AP-12).
+CREATE TABLE connection_advisers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  connection_id INTEGER NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+  adviser_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+  UNIQUE (connection_id, adviser_id)
+);
+CREATE INDEX connection_advisers_adviser ON connection_advisers (adviser_id);
 `];

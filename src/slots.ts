@@ -15,16 +15,25 @@ export const connectionsOf = (boxId: number): Connection[] => all('SELECT * FROM
 // The slot of a connection. The hub itself has none.
 export const slotOf = ({ slot_id }: Connection): Entry<'slots'> | undefined => (slot_id === null ? undefined : getEntry('slots', slot_id));
 
-// The slots that are asked for advice about the calls of a slot (AP-12), and those about whose calls one is asked. Neither is a
-// connection: no box has it, and only the one of the adviser is told.
-export const advisersOf = (slotId: number): Entry<'slots'>[] => all<{ id: number }>('SELECT adviser_id AS id FROM advisers WHERE slot_id = ? ORDER BY advisers.id', slotId).map(({ id }) => getEntry('slots', id)!);
-export const advisedBy = (adviserId: number): Entry<'slots'>[] => all<{ id: number }>('SELECT slot_id AS id FROM advisers WHERE adviser_id = ? ORDER BY advisers.id', adviserId).map(({ id }) => getEntry('slots', id)!);
-export function setAdvisers(slotId: number, adviserIds: number[]): void {
+// The slots that are asked for advice about calls (AP-12): about all those of a slot, and about those of one connection. Such a
+// slot is no connection: no box has it, and only the one of the adviser is told.
+const ADVISERS = { slot: ['advisers', 'slot_id'], connection: ['connection_advisers', 'connection_id'] } as const;
+export function advisersOf(what: keyof typeof ADVISERS, id: number): Entry<'slots'>[] {
+  const [table, of] = ADVISERS[what];
+  return all<{ adviser_id: number }>(`SELECT adviser_id FROM ${table} WHERE ${of} = ? ORDER BY id`, id).map(({ adviser_id }) => getEntry('slots', adviser_id)!);
+}
+export function setAdvisers(what: keyof typeof ADVISERS, id: number, adviserIds: number[]): void {
+  const [table, of] = ADVISERS[what];
   tx(() => {
-    run('DELETE FROM advisers WHERE slot_id = ?', slotId);
-    for (const id of new Set(adviserIds)) run('INSERT INTO advisers (slot_id, adviser_id) VALUES (?, ?)', slotId, id);
+    run(`DELETE FROM ${table} WHERE ${of} = ?`, id);
+    for (const adviser of new Set(adviserIds)) run(`INSERT INTO ${table} (${of}, adviser_id) VALUES (?, ?)`, id, adviser);
   });
 }
+// What one is asked about: a slot, or one connection to it. The hub itself has no slot.
+export const advisedBy = (adviserId: number): { slot?: Entry<'slots'>; connection?: Connection }[] => [
+  ...all<{ slot_id: number }>('SELECT slot_id FROM advisers WHERE adviser_id = ? ORDER BY id', adviserId).map(({ slot_id }) => ({ slot: getEntry('slots', slot_id) })),
+  ...all('SELECT c.* FROM connections c JOIN connection_advisers a ON a.connection_id = c.id WHERE a.adviser_id = ? ORDER BY a.id', adviserId).map(parseConnection).map((connection) => ({ slot: slotOf(connection), connection })),
+];
 
 // What is called over a connection, as the journal and whoever decides see it. A slot is called after itself and who has
 // it: the name of a connection says little to anybody but whoever uses it. Only of several to one slot, such as to a

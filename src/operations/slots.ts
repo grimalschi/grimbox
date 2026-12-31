@@ -45,6 +45,10 @@ const maskSecrets = (needs: Needs | undefined, values: Record<string, string> = 
 // ---------- how they are shown ----------
 
 const nameOnly = ({ id, name, box_id: boxId, says }: Entry<'slots'>) => ({ id, name, title: says?.title ?? null, box: named(boxId) });
+// What an adviser is asked about: a slot, and if it is so only for the calls of one box, which that is.
+const aboutWhat = (adviserId: number) => advisedBy(adviserId).map(({ slot, connection }) => ({
+  ...(slot ? nameOnly(slot) : { id: OWN.id, name: OWN.name, title: OWN.title, box: null }), caller: connection ? named(connection.box_id) : null,
+}));
 const named = (boxId: number) => { const { id, name } = getBox(boxId)!; return { id, name }; };
 
 // How a connection stands.
@@ -65,7 +69,7 @@ function shownOf(slot: Entry<'slots'>) {
     id: slot.id, name: slot.name, box: named(slot.box_id), title, description, ephemeral,
     behind: server ? server.url ?? server.command! : asks!.run ?? asks!.text, kind: server ? (server.url ? 'remote' : 'server') : asks!.run ? 'program' : 'claude',
     session: !!asks?.session, oauth: !!server?.hasOAuth, signin: !!server?.signin,
-    for_approvals: !!asks?.isAdvice, advisers: advisersOf(slot.id).map(nameOnly), advises: advisedBy(slot.id).map(nameOnly),
+    for_approvals: !!asks?.isAdvice, advisers: advisersOf('slot', slot.id).map(nameOnly), advises: aboutWhat(slot.id),
     fields: Object.entries(server?.needs ?? {}).map(([name, { kind, port, description }]) => ({ name, description, secret: kind === 'secret', port: port ?? null })),
     tools: server
       ? Object.entries(server.tools).map(([name, rule]) => ({
@@ -90,7 +94,12 @@ const slotShown = (c: Connection) => {
   const slot = slotOf(c);
   return !slot ? OWN : slot.says ? shownOf(slot) : { id: slot.id, name: slot.name, box: named(slot.box_id), title: null };
 };
-export const usedBy = (boxId: number) => connectionsOf(boxId).map((c) => ({ ...stateOf(c), slot: slotShown(c), allowed: allowedOf(c) }));
+// Whether a call of it can need approval, which a step of a session can say of itself.
+function hasApprovals(c: Connection): boolean {
+  const says = slotOf(c)?.says;
+  return c.slot_id === null ? c.operations.some(({ approval }) => approval) : !!says?.asks?.session || !!says?.asks?.approval || Object.values(says?.server?.tools ?? {}).some(({ approval }) => approval);
+}
+export const usedBy = (boxId: number) => connectionsOf(boxId).map((c) => ({ ...stateOf(c), slot: slotShown(c), allowed: allowedOf(c), has_approvals: hasApprovals(c), advisers: advisersOf('connection', c.id).map(nameOnly) }));
 
 // ---------- connecting (CN-1) ----------
 
@@ -120,19 +129,36 @@ export async function removeConnection(c: Connection): Promise<void> {
   tellConnections(c.box_id);
 }
 
+// Chooses the advisers of a slot or of a connection. One that is not offered any more can stay until it is taken out.
+function choose(what: 'slot' | 'connection', of: number, given: number[]): void {
+  const kept = advisersOf(what, of).map((adviser) => adviser.id);
+  if (given.some((one) => !kept.includes(one) && !getEntry('slots', one)?.says?.asks?.isAdvice)) throw invalid('Only a slot that says for: approvals in the file box.yaml of its box gives advice.');
+  setAdvisers(what, of, given);
+}
+const advisersInput = { type: 'array', items: { type: 'integer' }, maxItems: 20, description: 'The slots that are asked; none when it is empty' };
+
 operation({
   name: 'slot_advisers_set',
-  description: 'Chooses who gives advice about the calls of a slot that wait for approval: slots that are `for_approvals`, all others are not asked any more. Each is asked about every such call, sees its arguments, and says in the request what it thinks of it. That decides nothing.',
-  input: { id, advisers: { type: 'array', items: { type: 'integer' }, maxItems: 20, description: 'The slots that are asked; none when it is empty' } },
+  description: 'Chooses who gives advice about the calls of a slot that wait for approval, whichever box makes them: slots that are `for_approvals`, all others are not asked any more. Each is asked about every such call, sees its arguments, and says in the request what it thinks of it. That decides nothing. connection_advisers_set adds others for the calls of one box.',
+  input: { id, advisers: advisersInput },
   required: ['id', 'advisers'],
   run: (b) => {
     const slot = getEntry('slots', b.id);
     if (!slot?.says) throw missing('There is no such slot.');
     if (slot.says.asks?.isAdvice) throw conflict('This slot gives advice itself, and its answers need no approval.');
-    const kept = advisersOf(slot.id).map((adviser) => adviser.id);
-    // One that is not offered any more can stay until it is taken out.
-    if (b.advisers.some((one: number) => !kept.includes(one) && !getEntry('slots', one)?.says?.asks?.isAdvice)) throw invalid('Only a slot that says for: approvals in the file box.yaml of its box gives advice.');
-    setAdvisers(slot.id, b.advisers);
+    choose('slot', slot.id, b.advisers);
+  },
+});
+
+operation({
+  name: 'connection_advisers_set',
+  description: 'Chooses who gives advice about the calls of one connection that wait for approval, besides those who do so for its slot: slots that are `for_approvals`, of another box than the one that calls. All others are not asked any more, but for those of the slot.',
+  input: { id, advisers: advisersInput },
+  required: ['id', 'advisers'],
+  run: (b) => {
+    const c = existingConnection(b.id);
+    if (b.advisers.some((one: number) => getEntry('slots', one)?.box_id === c.box_id)) throw invalid('A box gives no advice about its own calls. Choose a slot of another box.');
+    choose('connection', c.id, b.advisers);
   },
 });
 
