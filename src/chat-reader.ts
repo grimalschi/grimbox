@@ -118,8 +118,8 @@ class Chat {
       const { id, no, answers } = answer;
       const item = this.items.get(id);
       if (this.asked.has(id)) this.settle(id, no !== undefined ? { behavior: 'deny', message: no || 'The user declined.' } : { behavior: 'allow', updatedInput: answers && { answers } });
-      // Claude has gone on without it, so that is said.
-      else if (item?.stopped) this.obey({ say: { id: crypto.randomUUID(), text: asAllowed(item) } });
+      // Claude has gone on without it, so a yes is said. A word against it changes nothing.
+      else if (item?.stopped) { if (no === undefined) this.obey({ say: { id: crypto.randomUUID(), text: asAllowed(item) } }); }
       else if (answers && !item?.answers) {
         // The box has slept since it asked, so nothing waits for the answer any more. It is said instead.
         this.put({ id, answers });

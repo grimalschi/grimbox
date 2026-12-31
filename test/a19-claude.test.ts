@@ -192,6 +192,16 @@ test('CH-9: what auto mode stops is not done and stands in the chat, and is done
     await browser.close();
   }
 
+  // A word against it that comes late, from a page that still shows the question, does not allow it.
+  const late = await openChat(hub, kept);
+  try {
+    const { id } = (await late.say(say(write('harm'), write('good')))).find((it) => it.stopped)!;
+    late.send({ to: late.id, answer: { id, no: '' } });
+    await late.say(say(write('good')));
+    const its = await late.items();
+    assert.deepEqual([its.find((it) => it.id === id)!.stopped, its.filter((it) => it.kind === 'note'), await written()], [WHY, [], 'good\ngood']);
+  } finally { late.close(); }
+
   // Nobody can be asked in a task, and it goes on to its end. An answer to others is one also when a step could not be looked at.
   const task = (...replies: object[][]) => ({ title: 'A task', when: '0 3 1 1 *', claude: say(...replies) });
   const answer = [{ type: 'tool_use', name: 'StructuredOutput', input: { result: 'It is written.' } }];
