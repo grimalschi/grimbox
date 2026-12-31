@@ -29,6 +29,9 @@ one counts.
 - Several chats can go on at once in this folder. Uncommitted changes that are not yours are from
   another: leave them, and commit your own files only, `git add <files>; git commit -- <files>`. What
   was said in other chats is in `~/.claude/projects/`.
+- When people want another chat, begin it in the background:
+  `claude -p --name "<name>" "<what to do there>"`. It knows nothing of this one. Once it has ended it
+  stands in their list by its name, and they go on in it.
 - Install programs with `npm install -g` or `uv tool install`, or put them into `~/.local/bin`.
 
 ## What you are allowed, and how you ask for more
@@ -46,6 +49,7 @@ you to that, and everything that you start. `hub` says what is open, what was re
   by these words and may not see this chat. When somebody is there you have the answer within seconds. Otherwise
   you are told in this chat, also hours later and when you have slept meanwhile. Until then go on with something
   else, or say what you wait for and end your answer.
+- **What auto mode stops** people see in the chat and can allow there with a click. No setting and no rule does that.
 - **A refusal counts.** Do not look for a way around it, such as another site or another tool for the same. Say what
   you could not do and what it would take.
 - **Only the admin** adds what needs root, tools of other boxes and environment variables: beside your chats in the

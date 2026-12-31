@@ -42,6 +42,10 @@ const has = ({ env }: Box, names: RegExp) => env.some(({ name }) => names.test(n
 const leadsElsewhere = (box: Box) => has(box, /^(?:ANTHROPIC_BASE_URL|CLAUDE_CODE_USE_\w+)$/);
 const hasItsOwn = (box: Box) => has(box, /^(?:ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN)$/);
 
+// How Claude Code works in a box (CH-9). In auto mode it does nearly nothing that the servers of Claude have not looked at, and
+// nobody knows whether anybody looks on a way of its own.
+export const modeOf = (box: Box) => (leadsElsewhere(box) ? 'bypassPermissions' : 'auto');
+
 // Whether a box cannot do anything until somebody signs the hub in.
 export const needsSignIn = (box: Box) => !leadsElsewhere(box) && !hasItsOwn(box) && !signInState().signed_in;
 

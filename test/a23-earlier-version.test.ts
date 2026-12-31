@@ -14,7 +14,7 @@ const EARLIER = 9;
 const dataDir = path.join(ROOT, '.test-data', `a23-${Date.now()}`);
 const at = (...names: string[]) => path.join(dataDir, ...names);
 const write = (name: string, content: string) => { fs.mkdirSync(path.dirname(at(name)), { recursive: true }); fs.writeFileSync(at(name), content); };
-const CHAT = crypto.randomUUID();
+const [CHAT, OTHER] = [crypto.randomUUID(), crypto.randomUUID()];
 const NOTES = exampleFiles('notes').map(({ path, content }) => ({ path, content: content.replaceAll('/data/variant', '/data/none') }));
 
 function makeEarlier(): void {
@@ -74,6 +74,7 @@ function makeEarlier(): void {
   write('agents/1/home/.config/tasks.json', JSON.stringify({ zone: 'Asia/Tokyo' }));
   const said = { parentUuid: null, sessionId: CHAT, type: 'user', uuid: crypto.randomUUID(), timestamp: '2026-12-01T10:00:00.000Z', cwd: '/workspace', version: '2.1.0', isSidechain: false, userType: 'external', message: { role: 'user', content: 'what was said long ago' } };
   write(`agents/1/home/.claude/projects/-workspace/${CHAT}.jsonl`, [{ type: 'tag', tag: 'chat', sessionId: CHAT }, said].map((line) => `${JSON.stringify(line)}\n`).join(''));
+  write(`agents/1/home/.claude/projects/-workspace/${OTHER}.jsonl`, `${JSON.stringify({ ...said, sessionId: OTHER, entrypoint: 'cli', message: { role: 'user', content: 'what was said at a console' } })}\n`);
   write('connections/1/notes.json', '["kept"]');
   write('functions/1/state.txt', 'of the function');
   write('mail/1/000001-2026-12-01-first/email.md', 'From: x\n\nFirst');
@@ -137,6 +138,8 @@ test('A-23: the hub starts on data of an earlier version, and has everything in 
   assert.equal((await inBox(hub, 1, ['sh', '-c', 'cat note.txt; ls /mail/orders'])).out, 'of the agent000001-2026-12-01-first');
   const chat = await openChat(hub, 1, CHAT);
   assert.equal((await chat.items())[0].text, 'what was said long ago');
+  // One that the interface of the agent did not call a chat is found as well.
+  await waitFor('the other chat', () => chat.heard.findLast((m) => m.chats).chats.some((it: any) => it.title === 'what was said at a console'));
   chat.close();
   assert.equal(fs.readFileSync(at('boxes', String(boxes.hello), 'files', 'data', 'state.txt'), 'utf8'), 'of the function');
   assert.deepEqual((await hub.op('journal_read', { q: 'long ago' })).map((e: any) => [e.caller, e.called]), [['Agent: Clerk', 'notes']]);

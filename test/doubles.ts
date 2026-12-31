@@ -217,7 +217,8 @@ export async function startOAuthServer(port: number, opts: { accessTtlS: number;
 // `tool: <name> <input>` it uses a tool, which it has to look up first, and to `replies: <JSON>` it
 // gives these replies, each a list of content blocks; to anything else it says what it was told,
 // `slowly <seconds>` over that time. `think` can give the replies in its place. A token or a key with
-// `expired`, `revoked`, `limited` or `misused` in it is refused.
+// `expired`, `revoked`, `limited` or `misused` in it is refused. When Claude Code works in auto mode, what has `harm` in it
+// is stopped; the model does it again when a person allows it, and then it is not. For what has `unseen` in it there is no answer.
 export async function startModel(host: string, port: number, think?: (said: string) => any[][] | undefined): Promise<{ url: string; asked: () => string[]; askedBy: () => string[]; last: () => string; close: () => void }> {
   // What a person said, without what Claude Code adds to it.
   const wordsOf = (content: any): string => (typeof content === 'string' ? content : content.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n'))
@@ -251,8 +252,9 @@ export async function startModel(host: string, port: number, think?: (said: stri
     const ran = Array.isArray(people.at(-1).content) && people.at(-1).content.some((b: any) => b.type === 'tool_result');
     const command = /^run: (.+)/m.exec(said)?.[1];
     const [, tool, input] = /^tool: (\S+) (.+)/m.exec(said) ?? [];
+    const [, allowed, again] = /^The user has seen what auto mode stopped, and allows it\. .+?: (\S+) (\{.+\})$/m.exec(said) ?? [];
     // Several replies in a row, the next one each time the tools have answered.
-    const replies: any[][] | undefined = think?.(said) ?? JSON.parse(/^replies: (.+)/m.exec(said)?.[1] ?? 'null') ?? undefined;
+    const replies: any[][] | undefined = think?.(said) ?? (allowed ? [[{ type: 'tool_use', name: allowed, input: JSON.parse(again) }]] : JSON.parse(/^replies: (.+)/m.exec(said)?.[1] ?? 'null') ?? undefined);
     // What the tools have answered since then: each time the model is asked again.
     const since = asked.messages.slice(asked.messages.findLastIndex((m: any) => m.role === 'user' && wordsOf(m.content)) + 1);
     const answered = since.filter((m: any) => m.role === 'user').flatMap((m: any) => m.content).filter((b: any) => b.type === 'tool_result');
@@ -269,9 +271,12 @@ export async function startModel(host: string, port: number, think?: (said: stri
       : (replies[since.filter((m: any) => m.role === 'user').length] ?? [{ type: 'text', text: 'Done.' }]).map((b) => (b.type === 'tool_use' ? { id: `toolu_${++answers}`, ...b } : b));
     const message = { id: `msg_${++answers}`, type: 'message', role: 'assistant', model: asked.model, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } };
     const stop_reason = blocks.some((b) => b.type === 'tool_use') ? 'tool_use' : 'end_turn';
+    // What the servers of Claude find when they are asked to look at what the model wants to do.
+    const found = (b: Block) => ({ type: 'evaluated', ...(!allowed && /harm/.test(JSON.stringify(b.input)) ? { outcome: 'flagged', explanation: '[Destructive or Unwanted Actions]' } : { outcome: 'not_flagged' }) });
+    const looked = asked.safeguards && { safeguard_results: [{ type: 'dangerous_tool_use', status: { type: 'available', tool_uses: Object.fromEntries(blocks.filter((b) => b.type === 'tool_use' && !/unseen/.test(JSON.stringify(b.input))).map((b) => [b.id, found(b)])) } }] };
     if (!asked.stream) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ...message, content: blocks, stop_reason }));
+      res.end(JSON.stringify({ ...message, content: blocks, stop_reason, ...looked }));
       return;
     }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -289,7 +294,7 @@ export async function startModel(host: string, port: number, think?: (said: stri
       }
       send('content_block_stop', { index });
     }
-    send('message_delta', { delta: { stop_reason, stop_sequence: null }, usage: { output_tokens: 20 } });
+    send('message_delta', { delta: { stop_reason, stop_sequence: null, ...looked }, usage: { output_tokens: 20 } });
     send('message_stop');
     res.end();
   });

@@ -9,9 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { FOLDERS } from './places.ts';
 import { startClaude, type Run } from './runs.ts';
 import { boxRunners } from './boxes.ts';
-import { isFile, readText, removeAt } from './box-files.ts';
+import { isFile, listFolder, readText, removeAt } from './box-files.ts';
 import { apply, type Change, type Item, type Items, type State } from './chat-item.ts';
-import { withFiles, withoutFiles } from './chat-messages.ts';
+import { beginningIn, withFiles, withoutFiles } from './chat-messages.ts';
 import type { FromReader, Order, ToReader } from './chat-reader.ts';
 import { all, get, getBox, run, tx } from './db.ts';
 import * as docker from './docker.ts';
@@ -88,18 +88,28 @@ function read(saved: string, upTo?: string): Promise<Item[]> {
 // ---------- what is kept of a chat ----------
 
 // What was said in it is kept by Claude Code in the home of the box, and the rest here. `said_at` is when
-// people said something last, and there is none where only the hub has spoken: in a chat for a task. A fork is
-// no more than where it goes on from, until something is said in it.
+// people said something last, and there is none where nobody has yet: in a chat for a task, and in one that was
+// begun inside. A fork is no more than where it goes on from, until something is said in it.
 type Row = {
   id: string; box_id: number; title: string; created_at: number; said_at: number | null; unseen: number;
   task: string | null; fork_of: string | null; fork_at: string | null;
 };
 
-const fileOf = (chat: string) => `${FOLDERS.home}/.claude/projects/-workspace/${chat}.jsonl`;
+const inFolder = (boxId: number, folder: string) => { try { return listFolder(boxId, folder); } catch { return []; } };
+// Claude Code has a folder here for each one in which it works. A chat moves when Claude goes into another, such as a worktree.
+const PROJECTS = `${FOLDERS.home}/.claude/projects`;
+const foldersOf = (boxId: number) => inFolder(boxId, PROJECTS).filter(({ isFolder }) => isFolder).map(({ name }) => `${PROJECTS}/${name}`);
+const fileOf = (boxId: number, chat: string) => foldersOf(boxId).map((folder) => `${folder}/${chat}.jsonl`).find((file) => isFile(boxId, file));
+const savedOf = (boxId: number, chat: string) => readText(boxId, fileOf(boxId, chat) ?? '');
+// Its notes of what goes on, and how much is read of a file to know what it is.
+const NOTES = `${FOLDERS.home}/.claude/sessions`;
+const START_MAX = 256 * 1024;
 export const UPLOADS = `${FOLDERS.home}/uploads`;
 
 export const titleOf = (text: string) => withoutFiles(text).split('\n')[0].trim().slice(0, 100) || 'New chat';
 const rowOf = (id: string) => get<Row>('SELECT * FROM chats WHERE id = ?', id);
+// Whether what is saved of it is needed: that of a deleted one is while a fork goes on from it.
+const isNeeded = (id: string) => !!get('SELECT 1 FROM chats WHERE id = ? OR fork_of = ?', id, id);
 
 // How many chats of each box hold something that nobody has seen.
 export const unseenOf = (boxId: number) => get<{ n: number }>('SELECT COUNT(*) AS n FROM chats WHERE box_id = ? AND unseen = 1', boxId)!.n;
@@ -134,18 +144,20 @@ class Live implements Shown {
   private unused: NodeJS.Timeout | undefined;
   private idleSince = Date.now();
 
-  constructor(box: BoxChats, id: string) {
+  constructor(box: BoxChats, id: string, isForTask = false) {
     this.box = box;
     this.id = id;
     this.known = new Promise((resolve) => { this.isKnown = resolve; });
     this.ended = new Promise((resolve) => { this.isOver = resolve; });
     owners.set(id, this);
     const { fork_of, fork_at } = rowOf(id) ?? {};
-    const own = readText(box.id, fileOf(id));
+    const own = savedOf(box.id, id);
     const from = own === undefined && fork_of ? fork_of : undefined;
-    toReader({ id, begin: { saved: own ?? (from ? readText(box.id, fileOf(from)) : undefined) ?? '', upTo: (from && fork_at) ?? undefined } });
+    toReader({ id, begin: { saved: own ?? (from ? savedOf(box.id, from) : undefined) ?? '', upTo: (from && fork_at) ?? undefined } });
     const session = own !== undefined ? [`--resume=${id}`]
       : from ? [`--resume=${from}`, '--fork-session', ...(fork_at ? [`--resume-session-at=${fork_at}`] : []), `--session-id=${id}`] : [`--session-id=${id}`];
+    // While a task is done nobody is there who could be asked.
+    if (isForTask) session.push('--permission-prompts=none');
     this.start(session).catch((e: any) => this.over(`Claude Code could not be started: ${e.message}`));
     this.rest();
   }
@@ -154,7 +166,7 @@ class Live implements Shown {
     const { model, effort } = getBox(this.box.id)!;
     const run = await startClaude(this.box.id, [
       '--output-format', 'stream-json', '--verbose', '--input-format', 'stream-json', '--include-partial-messages', '--replay-user-messages',
-      '--thinking=adaptive', '--thinking-display=summarized', '--permission-prompt-tool=stdio', '--permission-mode=bypassPermissions', '--allow-dangerously-skip-permissions',
+      '--thinking=adaptive', '--thinking-display=summarized', '--permission-prompt-tool=stdio',
       ...(model ? [`--model=${model}`] : []), ...(effort ? [`--effort=${effort}`] : []), ...session,
     ], ['CLAUDE_CODE_ENTRYPOINT=sdk-ts', `CHAT_ID=${this.id}`]);
     this.run = run;
@@ -287,6 +299,8 @@ export class BoxChats {
   private due = Infinity;
   private timer: NodeJS.Timeout | undefined;
   private quiet: NodeJS.Timeout | undefined;
+  // What Claude Code has saved and the hub has looked at.
+  private readonly seen = new Set<string>();
 
   constructor(id: number) {
     this.id = id;
@@ -318,11 +332,11 @@ export class BoxChats {
     (await this.started(chat)).order({ say: { id: crypto.randomUUID(), text } });
   }
 
-  // Begins a chat for a task, and says in it what is to be done.
-  async begin(title: string, text: string, task: string): Promise<string> {
+  // Begins a chat for a task, and says in it what is to be done. With the name of the task it is found with that.
+  async begin(title: string, text: string, task?: string): Promise<string> {
     const id = crypto.randomUUID();
     this.add(id, title, task);
-    await this.tell(id, text);
+    (await this.started(id, true)).order({ say: { id: crypto.randomUUID(), text } });
     this.refresh(100);
     return id;
   }
@@ -402,12 +416,12 @@ export class BoxChats {
   }
 
   // The chat with this identifier, going on. One that is about to end is started anew.
-  private async started(id: string): Promise<Live> {
+  private async started(id: string, isForTask = false): Promise<Live> {
     const old = this.live.get(id);
     if (old?.ending) await old.ended;
     let chat = this.live.get(id);
     if (!chat) {
-      chat = new Live(this, id);
+      chat = new Live(this, id, isForTask);
       this.live.set(id, chat);
     }
     await chat.known;
@@ -422,8 +436,8 @@ export class BoxChats {
       return chat;
     }
     const { fork_of, fork_at } = rowOf(id) ?? {};
-    const own = readText(this.id, fileOf(id));
-    const saved = own ?? (fork_of ? readText(this.id, fileOf(fork_of)) : undefined);
+    const own = savedOf(this.id, id);
+    const saved = own ?? (fork_of ? savedOf(this.id, fork_of) : undefined);
     const items = saved === undefined ? [] : await read(saved, own === undefined ? fork_at ?? undefined : undefined);
     return { id, items: new Map(items.map((item) => [item.id, this.named(item) as Item])), state: 'idle', since: 0, doing: '', tasks: [] };
   }
@@ -464,7 +478,7 @@ export class BoxChats {
     if (!from) throw new Error('There is no such chat.');
     const own = crypto.randomUUID();
     // Of a fork in which nothing was said yet the chat is what it goes on from.
-    const isSaved = isFile(this.id, fileOf(id));
+    const isSaved = !!fileOf(this.id, id);
     run('INSERT INTO chats (id, box_id, title, created_at, said_at, fork_of, fork_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
       own, this.id, `${from.title.replace(/( \(fork\))+$/, '')} (fork)`, Date.now(), Date.now(), isSaved ? id : from.fork_of, at ?? (isSaved ? null : from.fork_at));
     await this.open(viewer, own);
@@ -476,23 +490,40 @@ export class BoxChats {
   async remove(id: string): Promise<void> {
     await this.live.get(id)?.end();
     // A fork that begins with it needs what was said until then. It is said in it as well by now, or not yet.
-    const forks = all<Row>('SELECT * FROM chats WHERE fork_of = ?', id).filter((fork) => !isFile(this.id, fileOf(fork.id)));
+    const forks = all<Row>('SELECT * FROM chats WHERE fork_of = ?', id).filter((fork) => !fileOf(this.id, fork.id));
+    const source = rowOf(id)?.fork_of;
     const attached = [...(await this.found(id)).items.values()].flatMap((item) => (item.kind === 'user' ? item.files ?? [] : [])).filter((file) => file.startsWith(`${UPLOADS}/`));
-    if (!forks.length) for (const its of [fileOf(id), fileOf(id).replace(/\.jsonl$/, '')]) removeAt(this.id, its);
     tx(() => {
       run('DELETE FROM chats WHERE id = ?', id);
       // Nobody can go on from it any more once it is gone, and until then it is not in the list.
       if (!forks.length) run('UPDATE chats SET fork_of = NULL, fork_at = NULL WHERE fork_of = ?', id);
+      // What is saved goes too, also of a deleted one that was only kept for this one.
+      const gone = [id, source].filter((its) => its && !isNeeded(its));
+      for (const folder of foldersOf(this.id)) for (const its of gone) for (const file of [its, `${its}.jsonl`]) removeAt(this.id, `${folder}/${file}`);
     });
     for (const viewer of this.viewersOf(id)) this.turn(viewer);
     this.tellAll({ removed: id });
     this.sendList();
     if (!attached.length || forks.length) return;
-    const others = all<{ id: string }>('SELECT id FROM chats WHERE box_id = ?', this.id).map((other) => readText(this.id, fileOf(other.id)) ?? '');
+    const others = all<{ id: string }>('SELECT id FROM chats WHERE box_id = ?', this.id).map((other) => savedOf(this.id, other.id) ?? '');
     for (const file of attached) if (!others.some((text) => text.includes(path.posix.dirname(file)))) removeAt(this.id, path.posix.dirname(file));
   }
 
   // ---------- the list ----------
+
+  // Claude Code keeps every talk in the box, also one that Claude has begun with a command, or somebody at the terminal. Once it
+  // has ended it is a chat like the others (CH-16).
+  private takeOver(): void {
+    // It keeps a note of each that goes on. In a box that sleeps none does.
+    const notes = boxRunners.of(this.id).container ? inFolder(this.id, NOTES).map(({ name }) => readText(this.id, `${NOTES}/${name}`, START_MAX)).join() : '';
+    for (const folder of foldersOf(this.id)) for (const { name } of inFolder(this.id, folder)) {
+      const id = name.replace(/\.jsonl$/, '');
+      if (id === name || !IDENTIFIER.test(id) || this.seen.has(id) || notes.includes(id)) continue;
+      this.seen.add(id);
+      const its = isNeeded(id) ? undefined : beginningIn(readText(this.id, `${folder}/${name}`, START_MAX, true) ?? '');
+      if (its) run('INSERT INTO chats (id, box_id, title, created_at) VALUES (?, ?, ?, ?)', id, this.id, titleOf(its.name), its.at);
+    }
+  }
 
   // First the one in which something was said last.
   list(): object[] {
@@ -505,6 +536,7 @@ export class BoxChats {
 
   // The same with the pages of the box, which stand beside its chats.
   private lists(): object {
+    this.takeOver();
     return { pages: entriesOf(this.id, 'pages').flatMap(({ name, says }) => (says ? [{ name, title: says.title, isFirst: says.isFirst || undefined }] : [])), chats: this.list() };
   }
 

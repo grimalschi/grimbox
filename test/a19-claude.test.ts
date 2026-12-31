@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { ROOT, PASSWORD, SMALL, startHub, startBrowser, madeUpInternet, connect, inBox, isUp, publish, put, slotOf, waitFor, docker, dockerHostAddress, port, buildInterface } from './helpers.ts';
+import { ROOT, PASSWORD, SMALL, startHub, startBrowser, madeUpInternet, connect, inBox, isUp, openChat, publish, put, slotOf, waitFor, docker, dockerHostAddress, port, buildInterface } from './helpers.ts';
 import { startModel } from './doubles.ts';
 
 const model = await startModel(dockerHostAddress(), await port());
@@ -106,7 +106,7 @@ test('A-19: the hub signs in with the command that Claude Code has for it', asyn
 test('A-19: boxes talk to Claude through the hub and do not have its sign-in', async () => {
   // Claude Code of a new box, also when it is started by Claude itself.
   assert.equal(await inside(kept, 'claude', '-p', 'hello there'), 'You said: hello there');
-  assert.equal(await inside(kept, 'claude', '-p', '--dangerously-skip-permissions', 'run: claude -p "from within" > within.txt'), 'The command has finished.');
+  assert.equal(await inside(kept, 'claude', '-p', 'run: claude -p "from within" > within.txt'), 'The command has finished.');
   assert.equal(await inside(kept, 'cat', 'within.txt'), 'You said: from within');
   const status = JSON.parse(await inside(kept, 'claude', 'auth', 'status'));
   assert.deepEqual([status.loggedIn, status.authMethod], [true, 'oauth_token']);
@@ -147,6 +147,68 @@ test('A-19: boxes talk to Claude through the hub and do not have its sign-in', a
       const at = []; for await (const _ of r.body) at.push(Date.now() - from); console.log(JSON.stringify([r.headers.get('content-type'), at[0], at.at(-1), at.length])); })`));
   assert.equal(times[0], 'text/event-stream');
   assert.ok(times[1] < 1000 && times[2] >= 1900 && times[3] >= 5, String(times));
+});
+
+test('CH-9: what auto mode stops is not done and stands in the chat, and is done when a person allows it', async () => {
+  // A shell of its own, because Claude Code lets a plain change of a file in the folder pass by itself.
+  const write = (words: string) => [{ type: 'tool_use', name: 'Bash', input: { command: `sh -c 'echo ${words} >> it.txt'`, description: `Write ${words}` } }];
+  const harm = [1, 2, 3].flatMap((n) => write(`harm ${n}`));
+  const say = (...replies: object[][]) => `Do it.\nreplies: ${JSON.stringify(replies)}`;
+  const written = () => inside(kept, 'sh', '-c', 'cat it.txt; rm -f it.txt');
+  const WHY = 'Stopped by auto mode: Destructive or Unwanted Actions';
+
+  const browser = await startBrowser();
+  const page = await browser.newPage();
+  page.setDefaultTimeout(20_000);
+  const stopped = page.locator('.card', { hasText: WHY });
+  const send = async (text: string) => { await page.getByLabel('Message', { exact: true }).fill(text); await page.keyboard.press('Enter'); };
+  const answered = (n: number) => waitFor(`${n} answers`, async () => await page.getByText('Done.', { exact: true }).count() === n && !await page.locator('.work[role=status]').count());
+  try {
+    await page.goto(`${hub.url}/boxes/${kept}/chats/new`);
+    await page.getByLabel('Password').fill(PASSWORD);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    // Claude goes on without it. What nobody would see in it is written out.
+    await send(say(write('harm \u202e'), write('good')));
+    await answered(1);
+    await stopped.getByText('echo harm \\u202e >> it.txt').waitFor();
+    assert.equal(await written(), 'good');
+    // The chat is read again from what was saved of it.
+    await hub.op('box_restart', { id: kept });
+    await running(kept);
+    await page.reload();
+    await stopped.getByRole('button', { name: 'Allow' }).click();
+    await page.getByText('Allowed: Write harm').waitFor();
+    await answered(2);
+    assert.deepEqual([await written(), await stopped.count()], ['harm \u202e', 0]);
+    // When that comes again and again, Claude waits for an answer.
+    await send(say(harm));
+    await page.locator('.card.asks', { hasText: 'Write harm 3' }).getByRole('button', { name: 'Allow' }).click();
+    await answered(3);
+    assert.deepEqual([await written(), await stopped.count()], ['harm 3', 2]);
+  } catch (e) {
+    await page.screenshot({ path: path.join(ROOT, '.test-data', 'a19-auto.png') }).catch(() => {});
+    throw e;
+  } finally {
+    await browser.close();
+  }
+
+  // Nobody can be asked in a task, and it goes on to its end. An answer to others is one also when a step could not be looked at.
+  const task = (...replies: object[][]) => ({ title: 'A task', when: '0 3 1 1 *', claude: say(...replies) });
+  const answer = [{ type: 'tool_use', name: 'StructuredOutput', input: { result: 'It is written.' } }];
+  await publish(hub, kept, { tasks: { harm: task(harm, write('good')), once: { ...task(harm, write('good')), when: '2099-01-01 03:00' }, good: task(write('good')) }, slots: { ask: { title: 'Writes', claude: say(write('unseen'), write('seen'), answer) } } });
+  const did = async (name: string) => {
+    await hub.op('task_do', { box_id: kept, name });
+    const { runs } = await waitFor('the task to be done', async () => (await hub.op('task_list')).find((it: any) => it.name === name && it.runs.length && !it.isGoing));
+    const chat = await openChat(hub, kept, runs[0]);
+    try { return (await chat.items()).filter((it) => it.kind === 'tool' || it.kind === 'text').map(({ stopped, text }) => stopped ?? text); } finally { chat.close(); }
+  };
+  for (const name of ['harm', 'once']) assert.deepEqual([await did(name), await written()], [[WHY, WHY, WHY, undefined, 'Done.'], 'good'], name);
+  const { id } = await connect(hub, open, await slotOf(hub, kept, 'ask'));
+  assert.deepEqual([await hub.op('connection_call', { id, tool: 'ask', arguments: { question: 'Is it?' } }), await written()], [{ is_error: false, answer: 'It is written.' }, 'seen']);
+  // So it is as well when there is no auto mode, because Anthropic has switched it off.
+  await inside(kept, 'sh', '-c', `echo '{"permissions":{"disableAutoMode":"disable"}}' > ~/.claude/settings.json`);
+  assert.deepEqual(await did('good'), ['Permission for this tool use was denied.', 'Done.']);
+  await inside(kept, 'sh', '-c', 'rm ~/.claude/settings.json');
 });
 
 test('A-19: a box that is kept to a list leaves nothing with a stranger', async () => {
@@ -204,7 +266,8 @@ test('A-19: a box that is kept to a list leaves nothing with a stranger', async 
 });
 
 test('A-19: a box with a token or a key of its own signs in with that', async () => {
-  const variables = async (box: number) => JSON.parse(await inside(box, 'cat', '/etc/claude-code/managed-settings.json')).env;
+  const settings = async (box: number) => JSON.parse(await inside(box, 'cat', '/etc/claude-code/managed-settings.json'));
+  const variables = async (box: number) => (await settings(box)).env;
   const env = [{ name: 'ANTHROPIC_API_KEY', value: 'sk-ant-its-own', secret: true }];
   const start = async (box: number, changes: object) => { await hub.op('box_update', { id: box, ...changes }); await running(box); };
   await start(open, { env });
@@ -217,6 +280,7 @@ test('A-19: a box with a token or a key of its own signs in with that', async ()
   assert.equal((await say(open, message(), { credential: 'sk-ant-of-a-stranger' })).status, 403);
   await start(open, { env: [{ name: 'ANTHROPIC_BASE_URL', value: 'https://other.test' }], sites: null });
   assert.deepEqual(await variables(open), ALWAYS);
+  assert.equal((await settings(open)).permissions.defaultMode, 'bypassPermissions', 'nobody knows whether anything is looked at on that way');
   await start(open, { env: [] });
   const { ANTHROPIC_BASE_URL, CLAUDE_CODE_OAUTH_TOKEN, ...others } = await variables(open);
   assert.match(ANTHROPIC_BASE_URL, /^http:\/\/[\d.]+:\d+\/claude$/);

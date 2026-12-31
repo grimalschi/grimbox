@@ -2,9 +2,16 @@
   "autoMemoryDirectory": "/workspace/memory",
   "autoCompactWindow": 1000000,
   "disableClaudeAiConnectors": true,
+  "disableAgentView": true,
   "attribution": { "commit": "", "pr": "" },
   "permissions": {
     "deny": ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "ReportFindings"]
+  },
+  "autoMode": {
+    "allow": [
+      "$defaults",
+      "Calls Through the Hub: calling a tool of another box, as mcp__<connection>__<tool> or with `hub call`, also many times and also when it moves money or writes to people, if the work of this box calls for it as the user or CLAUDE.md describes it. The admin has decided about these calls with the connection. Not covered is what gives private data to somebody who is not meant to have it."
+    ]
   },
   "skillOverrides": {
     "loop": "off",

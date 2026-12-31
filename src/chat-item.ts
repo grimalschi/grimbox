@@ -24,6 +24,8 @@ export type Item = {
   // It waits for a person to answer, and what was answered to each question.
   asks?: boolean;
   answers?: Record<string, string>;
+  // Why auto mode did not let Claude do it, until a person does.
+  stopped?: string;
   // The tool that started the subagent which did this.
   parent?: string;
 };

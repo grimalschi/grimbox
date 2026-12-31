@@ -12,7 +12,6 @@ import { boxData, connectionData } from './places.ts';
 import { mailboxData, makeFolder } from './mail.ts';
 import { fillFolders } from './boxes.ts';
 import { readText } from './box-files.ts';
-import { titleOf } from './chats.ts';
 import { dataFolder, ensureImage, removeImagesOf, requireGvisor } from './containers.ts';
 import { all, db, get, getBox, run, useZone, type FileEntry } from './db.ts';
 import { configOf } from './docker.ts';
@@ -143,12 +142,8 @@ async function convertAgent({ id, files }: { id: number; files: string }): Promi
   await removeImagesOf(`agent-${id}`);
   say(`the agent ${box.name} is a box now${given ? '' : ', with a container of its own'}.`);
 
-  // Its chats, and what the interface knew of them.
+  // What was chosen in its interface. Its chats are found when somebody opens the box.
   const memory = JSON.parse(readText(id, '~/.config/interface.json') || '{}');
-  const folder = path.join(dataFolder(boxData(id)), 'home', '.claude/projects/-workspace');
-  const chats = fs.existsSync(folder) ? fs.readdirSync(folder).map((name) => /^([\da-f-]{36})\.jsonl$/.exec(name)?.[1]).filter((chat) => chat !== undefined) : [];
-  for (const chat of chats) convertChat(id, chat, Math.round(memory.said?.[chat] ?? fs.statSync(path.join(folder, `${chat}.jsonl`)).mtimeMs));
-  for (const chat of memory.unseen ?? []) run('UPDATE chats SET unseen = 1 WHERE id = ?', chat);
   run('UPDATE boxes SET model = ?, effort = ? WHERE id = ?', memory.model ?? '', memory.effort ?? '', id);
 
   const file: Required<File> = { slots: {}, webhooks: {}, tasks: {} };
@@ -177,21 +172,6 @@ async function convertAgent({ id, files }: { id: number; files: string }): Promi
   for (const name of paused) keepState('tasks', entryNamed(id, 'tasks', name)?.id ?? 0, { isPaused: true });
   const { zone } = JSON.parse(readText(id, '~/.config/tasks.json') || '{}');
   if (zone) useZone(zone);
-}
-
-// Takes over a chat of people that Claude Code has in the home of a box. What it has of others is not marked as one.
-function convertChat(boxId: number, id: string, at: number): void {
-  let [title, first, isChat] = ['', '', false];
-  for (const line of (readText(boxId, `~/.claude/projects/-workspace/${id}.jsonl`, 4 * 1024 * 1024) ?? '').split('\n')) {
-    let entry: any;
-    try { entry = JSON.parse(line); } catch { continue; }
-    if (entry.type === 'custom-title') title = String(entry.customTitle ?? '');
-    if (entry.type === 'tag') isChat = entry.tag === 'chat';
-    const content = entry.type === 'user' && !entry.isMeta && !entry.parentUuid ? entry.message?.content : undefined;
-    if (!first && content) first = typeof content === 'string' ? content : (content.find((b: any) => b.type === 'text')?.text ?? '');
-  }
-  // One that was copied from another agent is of the first of them.
-  if (isChat) run('INSERT OR IGNORE INTO chats (id, box_id, title, created_at, said_at) VALUES (?, ?, ?, ?, ?)', id, boxId, title || titleOf(first), at, at);
 }
 
 // A schema of a trigger in the form that a webhook has: as the fields of an object, each text with a limit. One

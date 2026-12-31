@@ -127,7 +127,7 @@ export function readOutcome({ output }: Answering, { printed, isCut, code }: Out
 
 export const claudeCommand = (tool: Answering, chat: string): string[] => [
   'claude', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--json-schema', JSON.stringify(form(tool)),
-  '--session-id', chat, '--dangerously-skip-permissions',
+  '--session-id', chat,
 ];
 
 // What the caller gives comes from a box that strangers may have taken over, or from a stranger.
@@ -277,7 +277,7 @@ export class Talk {
       return isAnswer(message) ? this.answer(message, line) : this.note(line);
     }
     if (message?.type === 'result') {
-      if (message.structured_output && !message.is_error) return this.answer(message.structured_output, line);
+      if (message.structured_output) return this.answer(message.structured_output, line);
       const { listening } = this;
       this.listening = undefined;
       return listening?.failed(new Broken(`Claude Code: ${short(String(message.result || message.errors?.join('\n') || message.subtype || 'it ended without an answer'), 2000)}`));

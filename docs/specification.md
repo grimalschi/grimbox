@@ -166,10 +166,11 @@ webhook, and access to slots for applications outside the hub.
      chat, so it is brief and says only what could not be found out otherwise. What the `CLAUDE.md`
      of the box says comes before it. Notes on `box.yaml` lie beside it and are read when they are
      needed. In a container of the admin's own they also say with which command its image starts.
-  2. The settings tell Claude Code to reach Claude through the hub (section 16). They keep its
-     memory in the folder of the box, in `memory`, where people can read it and git has its history.
-     They turn off the connectors of an account of Claude, which would pass by the hub with its
-     rules and its journal, the timers of Claude Code, which would not go off while the box sleeps,
+  2. The settings tell Claude Code to reach Claude through the hub (section 16). They keep its memory
+     in the folder of the box, in `memory`, where people can read it and git has its history. They
+     turn off the connectors of an account of Claude, which would pass by the hub with its rules and
+     its journal, the timers of Claude Code, which would not go off while the box sleeps, its
+     sessions in the background, which would end with the container without the hub knowing of them,
      and the line about Claude under every commit. They hide from the model what is meant for
      developers. They let a chat grow to a million tokens before Claude Code summarizes it; the
      variable `CLAUDE_CODE_AUTO_COMPACT_WINDOW` of a box sets another size.
@@ -535,9 +536,10 @@ webhook, and access to slots for applications outside the hub.
   box (section 20): then the task is done whenever emails have come.
 - **TK-3 Claude does it.** The text in `claude` is said to Claude in a new chat, which counts as not
   seen until somebody opens it, unless Claude answers that there is nothing to report. With `chat`
-  it is said in the chat that is named, as for a reminder. The chat of a task stands among the other
-  chats only until it was seen or somebody says something in it; after that it is found with the
-  task. Of each task the last 50 are kept.
+  it is said in the chat that is named, as for a reminder. The chat of a task that comes again and
+  again stands among the other chats only until it was seen or somebody says something in it; after
+  that it is found with the task, of which the last 50 are kept. The chat of one that is done once
+  stays among the others, also when the task is taken out.
 - **TK-4 A program does it.** With `run` the command is started in the box (OF-4). For emails it is
   given the folders of the new ones as `emails`. What it prints is kept with the task, and so is why
   it failed if it did.
@@ -566,11 +568,14 @@ webhook, and access to slots for applications outside the hub.
 - **CH-3 Where chats are.** What was said in a chat is kept by Claude Code in the home of the box;
   the hub keeps the list. It reads the chats and the files of a box from its folders, so they are
   shown while the box sleeps. It follows no links in them, neither to read nor to write or delete.
-- **CH-4 The list.** The list of a box has the chats people held with it, the last used first, under
-  the day on which each was used, and under the month once that is more than a week ago. It marks
-  those in which Claude is working, those in which it waits for an answer, and those with something
-  new that nobody has seen. A chat can be renamed, searched for by its title, forked and deleted,
-  with the files attached in it. A box opens with the chat used last.
+  When Claude goes into another folder, such as a worktree, Claude Code takes the chat along, and
+  the hub finds it there.
+- **CH-4 The list.** The list of a box has the chats people held with it and those that were begun
+  inside (CH-16), the last used first, under the day on which each was used, and under the month
+  once that is more than a week ago. It marks those in which Claude is working, those in which it
+  waits for an answer, and those with something new that nobody has seen. A chat can be renamed,
+  searched for by its title, forked and deleted, with the files attached in it. A box opens with the
+  chat used last.
 - **CH-5 Answers.** Answers appear while they are written, with Markdown shown as it is meant. What
   Claude did in between is one line, such as “Ran 3 commands, read 2 files”, which can be opened
   down to each command and its output. While it goes on, the line counts the steps, as Claude Code
@@ -590,9 +595,25 @@ webhook, and access to slots for applications outside the hub.
   is open, and a chat can be open in several browsers at once. What Claude started in the background
   keeps the chat and the box running for up to an hour after Claude has ended its work, and the chat
   says what goes on.
-- **CH-9 No questions about permissions.** Claude Code does not ask for permissions. What keeps it
-  from doing harm to the machine is the container, and what keeps it from doing harm elsewhere are
-  the connections and the sites of the box.
+- **CH-9 Auto mode.** Claude Code does not ask for permissions. Before it does something, the
+  servers of Claude look at it, and what could do harm and nobody has asked for is stopped, such as
+  deleting for good what was there before or giving away something private. That is so wherever
+  Claude works in a box, also for a task, in an answer to others and in the terminal. It is a second
+  look and not a border, and it can be wrong both ways. What keeps Claude from doing harm to the
+  machine is the container, and what keeps it from doing harm elsewhere are the connections and the
+  sites of the box.
+  1. What was stopped does not hold up the work: Claude takes another way, or says what it could not
+     do. In the chat it stands by itself, with the reason and with what was to be done, also when the
+     chat is opened later. “Allow” tells Claude in the chat that the person allows just this.
+  2. After three in a row, or twenty in a chat, Claude asks and waits for an answer. It asks before
+     each step when there is no auto mode, because Anthropic has switched it off. Where nobody is
+     there to be asked anything, as in the chat that a task has begun and in an answer to others, it
+     goes on without that.
+  3. To call a tool of another box is no harm if the work of the box calls for it: the admin has
+     decided about that with the connection. To give away something private with it is.
+  4. What could not be looked at is not done.
+  5. A box that goes a way of its own to Claude (AI-3) works without it, because nobody knows whether
+     anything is looked at on that way.
 - **CH-10 Model.** The model and its effort are chosen for all chats of a box. The commands and
   skills of Claude Code are offered after `/`.
 - **CH-11 Seen or not.** A chat in which Claude ended its work, or asked something, while nobody had
@@ -610,6 +631,13 @@ webhook, and access to slots for applications outside the hub.
   is woken.
 - **CH-15 When the hub stops.** Work that goes on in a chat ends with the hub. What was said and
   done until then is kept, and the chat goes on when somebody says something in it.
+- **CH-16 Chats begun inside.** Claude Code can also be started inside, without the hub: by Claude
+  with a command, which it is told to use when people want another chat, or by somebody at the
+  terminal (BX-10). It keeps such a talk like any other. So the hub looks for new ones whenever
+  somebody opens the box, and while something goes on in one of its chats. Once a talk has ended it
+  is a chat like any other, under the name that it was given. It does not count as not seen: whoever
+  began it has had the answer. What a program asks Claude is no chat, and neither is what Claude
+  answers over a slot or a webhook.
 
 ## 13. Pages
 
@@ -716,7 +744,8 @@ webhook, and access to slots for applications outside the hub.
   more is asked for again. All boxes have a new one at once.
 - **AI-2 No box has it.** Claude Code in a container takes the hub for Claude. The hub recognises
   the box (CN-2) and signs in for it. It passes on what is said to Claude and nothing else that an
-  account offers, and the answer while it is written. It keeps none of it.
+  account offers, and the answer while it is written, both as they are: what auto mode asks for and
+  what is found are in them (CH-9). It keeps none of it.
 - **AI-3 Another way.** A box that has a token or a key among its variables, in
   `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`, signs in with that. One whose variables name
   another way to Claude, as `ANTHROPIC_BASE_URL` does, goes that way.
@@ -1152,8 +1181,10 @@ remote servers.
   data of the hub. Three sessions of a slot at a time have a browser each.
 - **A-19 Claude.** Before anybody has signed in, a chat says where that is done. The hub signs in
   with the command of Claude Code. From then on Claude Code talks to Claude through the hub, while
-  its answers arrive as they are written, and nothing in a container holds the sign-in. A box with a
-  list of sites is refused everything that would leave something with a stranger.
+  its answers arrive as they are written, and nothing in a container holds the sign-in. What auto
+  mode stops is not done and stands in the chat, also when that is read again, and is done once a
+  person allows it. A task goes on without it. A box with a list of sites is refused everything that
+  would leave something with a stranger.
 - **A-20 Mail.** An email to a mailbox is taken over an encrypted connection and kept with its text
   and its files, whatever names these have. One to any other address is refused, and one that is too
   large. One that is made to hold up the hub does not. One whose sender is forged does not count as
@@ -1187,3 +1218,9 @@ remote servers.
   another box does not get to it. Whoever comes back to the box finds the page open. It sleeps with its box,
   also when it goes on asking in a tab that nobody looks at, and a click wakes both. A new version is
   there at once for whoever looks at it, and a program that ends is told.
+- **A-28 Chats begun inside.** What Claude has begun with a command, also in the background and in
+  another folder, is in the list once it has ended, under its name, and goes on like any other. So
+  is what was said at the terminal, and what was cut off when the box fell asleep. What a program
+  has asked is not, and neither is the answer to a webhook. A chat that Claude has taken into a
+  worktree is there and goes on. One that was deleted does not come back, also when a fork still
+  needs it.

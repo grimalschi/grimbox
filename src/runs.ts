@@ -211,7 +211,7 @@ export const startProgram = (boxId: number, line: string): Promise<Run> => start
 
 // What the terminal of a box runs: a shell that begins with Claude Code. So Claude Code can be ended, and put
 // into the background and brought back, as in any terminal.
-const TERMINAL = `PS1='\\w \\$ ' PROMPT_COMMAND="unset PROMPT_COMMAND; claude --dangerously-skip-permissions" exec bash`;
+const TERMINAL = `PS1='\\w \\$ ' PROMPT_COMMAND="unset PROMPT_COMMAND; claude" exec bash`;
 const IN_TERMINAL = ['TERM=xterm-256color', 'COLORTERM=truecolor'];
 
 // The terminal of each box, which runs beside everything else that goes on there (BX-10).

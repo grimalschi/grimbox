@@ -1,7 +1,7 @@
 // Makes the items of a chat from the messages of Claude Code, in the same way for a chat that is going on
 // and for one that is read from its file. Everything here comes from a box, so nothing of it is trusted:
 // this runs in a process of its own, see chat-reader.ts.
-import { apply, type Change, type Items } from './chat-item.ts';
+import { apply, type Change, type Item, type Items } from './chat-item.ts';
 
 // ---------- texts ----------
 
@@ -51,6 +51,22 @@ export function readable(json: string): Record<string, any> | undefined {
   try { return JSON.parse(json + (isText ? '"' : '') + open.reverse().join(''), (_, value) => (typeof value === 'string' ? middle(value) : value)); } catch { return undefined; }
 }
 
+// ---------- what auto mode has stopped (CH-9) ----------
+
+// What was not done, and why, in a line for people: by a rule, or in the first sentence of what Claude Code tells Claude.
+function stopIn(text: string): string | undefined {
+  const [sentence] = /^(?:Permission for this (?:action|tool use) was denied|Auto mode is unavailable)[^.]{0,200}\./.exec(text) ?? [];
+  const [, rule] = /: \[([^\]\n]{1,200})\]/.exec(text) ?? [];
+  return sentence && rule ? `Stopped by auto mode: ${rule}` : sentence;
+}
+
+// What is said to Claude when a person allows it all the same. People see the first line. The rest was written by Claude, who
+// may have been deceived, and must not pass for words of the person: so nothing in it ends the part of the hub.
+export const asAllowed = ({ id, name, input = {} }: Item): string => `<grimbox allows="${id}">
+Allowed: ${String(input.description ?? name).split(/[\n<]/)[0]}
+The user has seen what auto mode stopped, and allows it. Do it as it was, if it is still needed: ${name} ${JSON.stringify(input).replaceAll('<', '\\u003c')}
+</grimbox>`;
+
 // ---------- messages ----------
 
 type Block = { type: string; [key: string]: any };
@@ -77,7 +93,8 @@ function said(at: string, text: string, pictures: string[]): Patch[] {
   if (text.startsWith('<task-notification>')) return [endOf(at, inside(text, 'tool-use-id'), inside(text, 'summary'), inside(text, 'result'))];
   if (/^<(local-command-caveat|system-reminder)>/.test(text)) return [];
   // The hub can say something by itself, or before what a person says; of that people see the first line.
-  const [, byHub, after = ''] = /^<grimbox>([^]*?)<\/grimbox>([^]*)$/.exec(text) ?? [];
+  const [, allows, byHub, after = ''] = /^<grimbox(?: allows="([\w-]+)")?>([^]*?)<\/grimbox>([^]*)$/.exec(text) ?? [];
+  if (allows) return [{ id: allows, stopped: '' }, note(byHub.trim().split('\n')[0])];
   if (byHub !== undefined) return after.trim() ? [{ ...note(byHub.trim().split('\n')[0]), id: `${at}:hub` }, ...said(at, after.trim(), pictures)] : [note(byHub.trim())];
   if (text.startsWith('[Request interrupted')) return [note('Stopped')];
   const files = [...text.matchAll(LISTED)].flatMap(([, list]) => list.trim().split('\n').map((line) => line.slice(4, -1)));
@@ -99,8 +116,10 @@ export function itemsIn({ type, uuid = crypto.randomUUID(), message, parent_tool
     const results = blocks.filter((b) => b.type === 'tool_result').map((b): Patch => {
       const parts: Block[] = typeof b.content === 'string' ? [{ type: 'text', text: b.content }] : b.content ?? [];
       const { answers, status } = rest.tool_use_result ?? rest.toolUseResult ?? {};
-      // That a helper works in the background is told to Claude with words that are not for people.
-      return { id: b.tool_use_id, result: status === 'async_launched' ? '' : short(plain(textIn(parts))), pictures: picturesIn(parts), bad: !!b.is_error, done: true, asks: false, answers };
+      const text = plain(textIn(parts));
+      const stopped = b.is_error ? stopIn(text) : undefined;
+      // That a helper works in the background, or that something was stopped, is told to Claude with words that are not for people.
+      return { id: b.tool_use_id, result: stopped || status === 'async_launched' ? '' : short(text), pictures: picturesIn(parts), bad: !!b.is_error, done: true, asks: false, answers, stopped };
     });
     // What a subagent is told is seen in the tool that started it.
     return parent || isSynthetic ? results : [...results, ...said(uuid, textIn(blocks), picturesIn(blocks))];
@@ -113,6 +132,24 @@ export function itemsIn({ type, uuid = crypto.randomUUID(), message, parent_tool
     if (b.type === 'tool_use') return [{ id: b.id, at, kind: 'tool', name: b.name, input: shortInput(b.input), parent }];
     return [];
   });
+}
+
+// What a talk is called that was begun inside a box, and when that was, from how its file begins: by the name that it was given,
+// or by what was said first. There is none for what a program has asked: Claude Code notes who has started it, and what Claude
+// starts itself it notes like the chat in which that was done.
+export function beginningIn(start: string): { name: string; at: number } | undefined {
+  let name: string | undefined;
+  for (const line of start.split('\n')) {
+    try {
+      const entry = JSON.parse(line);
+      if (entry.type === 'custom-title') name = String(entry.customTitle);
+      if (entry.type !== 'user' || entry.isMeta) continue;
+      // After /clear Claude Code goes on in another file, which begins with that.
+      const first = itemsIn(entry).find(({ kind, text }) => kind === 'user' && text !== '/clear');
+      if (first) return entry.entrypoint === 'sdk-cli' ? undefined : { name: name ?? first.text!, at: Date.parse(entry.timestamp) || Date.now() };
+    } catch { /* It is no message, or not all of one. */ }
+  }
+  return undefined;
 }
 
 export const SUMMARIZED = 'The conversation so far was summarized for Claude';

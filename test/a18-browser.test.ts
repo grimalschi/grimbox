@@ -322,7 +322,7 @@ test('BR-2: only the admin reaches it, and it leaves nothing behind', async () =
   await assert.rejects(fetch(`http://${address}:5905/`));
   // It can read the home of the box, where the session is, and has nothing else of it.
   const { Env, Mounts } = JSON.parse(docker('inspect', windows()[0], '--format', '{"Env": {{json .Config.Env}}, "Mounts": {{json .Mounts}}}'));
-  assert.deepEqual(Mounts.map((m: any) => [m.Destination, m.RW]), [['/box', false], ['/opt/grimbox', false]]);
+  assert.deepEqual(Mounts.map((m: any) => [m.Destination, m.RW]).sort(), [['/box', false], ['/opt/grimbox', false]]);
   assert.ok(!Env.some((e: string) => /SECRET|TOKEN/.test(e)));
 
   // Another one takes its place.

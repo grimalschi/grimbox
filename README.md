@@ -139,8 +139,19 @@ Everything that belongs to a box is in its folder, `/workspace` in the container
 in its first conversation what it is for and writes it there. The folder is a git repository, so a change
 can be taken back.
 
+Claude does its work without asking for permissions. Before it does something, the servers of Claude look at
+it: this is the *auto mode* of Claude Code. What could do harm and nobody has asked for is stopped, such as
+deleting for good what was there before or giving away something private. Claude then takes another way, or
+says what it could not do, and in the chat you see what was stopped and can allow it. This look can be wrong
+both ways, so do not rely on it alone: what a box can reach is decided by its [sites](#sites), and what it can
+use by its connections. A box with a way of its own to Claude, such as the variable `ANTHROPIC_BASE_URL`,
+works without it.
+
 A box can have pages of its own: a list of cases with their states, a report with filters, a form. Tell Claude in
 a chat what you want to see, and it makes the page. It then stands above the chats in the panel.
+
+Several chats of a box can go on at once, and Claude can begin some of them: ask it for one about each contract,
+for example, and each stands in the list once it is ready, for you to go on in.
 
 In its panel a box has its chats, and below them:
 

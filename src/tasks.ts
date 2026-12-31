@@ -151,7 +151,8 @@ async function perform(task: Task, emails: Email[], started: number): Promise<vo
   const chats = chatsOf(boxId);
   const chat = says!.chat && chats.has(says!.chat) ? says!.chat : undefined;
   if (chat) await chats.tell(chat, text);
-  const its = chat ?? await chats.begin(says!.title, text, name);
+  // The chat of one that is done once stands among the others for good.
+  const its = chat ?? await chats.begin(says!.title, text, when.isOnce ? undefined : name);
   const runs = [its, ...(state.runs ?? []).filter((it) => it !== its)];
   keepState('tasks', id, { runs: runs.slice(0, RUNS_MAX) });
   for (const old of runs.slice(RUNS_MAX)) await chats.forget(old);

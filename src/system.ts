@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import type http from 'node:http';
 import path from 'node:path';
 import { MAIL, boxData, mailData, ofBox } from './places.ts';
-import { claudeVariables } from './claude.ts';
+import { claudeVariables, modeOf } from './claude.ts';
 import { config } from './config.ts';
 import { builtImageName, dataFolder, type ContainerSpec } from './containers.ts';
 import { configOf } from './docker.ts';
@@ -89,8 +89,9 @@ export async function fillSystem(box: Box, sub = `${boxData(box.id)}/system`, to
   ].join(''));
   fs.writeFileSync(path.join(folder, 'hub'), note('system/hub', { token, address: hub }));
   const settings = path.join(folder, 'managed-settings.json');
+  const { permissions, ...others } = JSON.parse(fs.readFileSync(settings, 'utf8'));
   fs.writeFileSync(settings, JSON.stringify({
-    ...JSON.parse(fs.readFileSync(settings, 'utf8')), env: { DISABLE_AUTOUPDATER: '1', ...claudeVariables(box, hub, token) },
+    ...others, permissions: { defaultMode: modeOf(box), ...permissions }, env: { DISABLE_AUTOUPDATER: '1', ...claudeVariables(box, hub, token) },
     // Before it opens a site Claude Code asks Anthropic about it, whose site may not be on the list.
     ...(box.sites && { skipWebFetchPreflight: true }),
   }, null, 2));

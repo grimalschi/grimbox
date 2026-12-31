@@ -53,14 +53,14 @@ export function openFile(boxId: number, name: string): { fd: number; size: numbe
   });
 }
 
-// The text of a file, or undefined when there is none; of a longer one than `most` only its end.
-export function readText(boxId: number, name: string, most = Infinity): string | undefined {
+// The text of a file, or undefined when there is none; of a longer one than `most` only its end, or how it begins.
+export function readText(boxId: number, name: string, most = Infinity, isStart = false): string | undefined {
   let file: ReturnType<typeof openFile>;
   try { file = openFile(boxId, name); } catch { return undefined; }
   try {
     if (file.size <= most) return fs.readFileSync(file.fd, 'utf8');
     const read = Buffer.alloc(most);
-    return read.toString('utf8', 0, fs.readSync(file.fd, read, 0, most, file.size - most));
+    return read.toString('utf8', 0, fs.readSync(file.fd, read, 0, most, isStart ? 0 : file.size - most));
   } finally {
     fs.closeSync(file.fd);
   }

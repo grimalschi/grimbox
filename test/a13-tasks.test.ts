@@ -42,6 +42,13 @@ const chat = async (id: string) => {
   its.close();
   return items as { kind: string; text: string }[];
 };
+// Whether a chat is found with its task only, once it was seen.
+const isWithTask = async (id: string): Promise<boolean> => {
+  const its = await openChat(hub, box);
+  await its.items();
+  its.close();
+  return !!its.heard.findLast((m) => m.chats).chats.find((it: any) => it.id === id).isRun;
+};
 
 const quiet = `replies: ${JSON.stringify([[{ type: 'text', text: 'Nothing to report.' }]])}`;
 const OFFER: { tasks: Record<string, any> } = { tasks: {
@@ -116,7 +123,7 @@ test('A-13: a program does another, and says so when it fails', async () => {
 test('A-13: a task that is due once wakes the box, is told in the chat that it names, and is done once', async () => {
   const { runs: [its] } = await task('report');
   const at = new Date(Date.now() + 14_000).toISOString().slice(0, 19).replace('T', ' ');
-  const said = await offer({ bank: { title: 'Call the bank', when: at, zone: 'UTC', chat: its, claude: 'the bank is open now' } });
+  const said = await offer({ bank: { title: 'Call the bank', when: at, zone: 'UTC', chat: its, claude: 'the bank is open now' }, visit: { title: 'Visit', when: at, zone: 'UTC', claude: 'they are here' } });
   assert.match(said, /^tasks\.bank, “Call the bank”: Once, next /m);
   await asleep();
   const { runs } = await done('bank');
@@ -124,6 +131,7 @@ test('A-13: a task that is due once wakes the box, is told in the chat that it n
   const items = await chat(its);
   assert.match(items.at(-2)!.text, /It is done once: when you are done, take tasks\.bank out of box\.yaml[^]*the bank is open now/);
   assert.deepEqual([(await task('bank')).when, (await task('bank')).next], ['Once, and it is done', null]);
+  const { runs: [visit] } = await done('visit');
   // Published once more as it is, it is not done again, also when it was taken out meanwhile.
   await awake(hub, box);
   await offer();
@@ -131,6 +139,9 @@ test('A-13: a task that is due once wakes the box, is told in the chat that it n
   await sleep(11_000);
   assert.equal((await chat(its)).length, items.length);
   await offer();
+  // Nothing comes after it, so its chat stands among the others, also now that the task is gone.
+  assert.equal(await task('visit'), undefined);
+  assert.deepEqual([await isWithTask(visit), await isWithTask(its)], [false, true]);
 });
 
 test('A-13: what was due while the hub did not run is done once when it runs again', async () => {

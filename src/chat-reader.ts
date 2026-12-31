@@ -2,14 +2,14 @@
 // containers, so it is read by this process of its own, which can open no file, start no program and has no
 // keys (CH-2). The hub starts it and talks to it in lines of JSON over its input and output.
 import { apply, type Change, type Item, type Items, type State } from './chat-item.ts';
-import { endOf, itemsIn, readable, saved, shortInput, SUMMARIZED, type Message } from './chat-messages.ts';
+import { asAllowed, endOf, itemsIn, readable, saved, shortInput, SUMMARIZED, type Message } from './chat-messages.ts';
 import { Lines } from './lines.ts';
 
 // What people do in a chat.
 export type Order = {
   say?: { id: string; text: string };
   stop?: true;
-  // The answer to what Claude asks: the choices, or a word against it, or neither, which is a yes.
+  // The answer to what Claude asks or auto mode has stopped: the choices, or a word against it, or neither, which is a yes.
   answer?: { id: string; answers?: Record<string, string>; no?: string };
   model?: string;
   effort?: string;
@@ -107,7 +107,7 @@ class Chat {
     if (say) {
       // Whoever writes in place of choosing has answered as well.
       for (const id of [...this.asked.keys()]) this.settle(id, { behavior: 'deny', message: 'The user did not choose. What they say instead follows.' });
-      for (const item of itemsIn({ type: 'user', uuid: say.id, message: { content: say.text } })) this.put({ ...item, waits: this.now.state !== 'idle' });
+      for (const item of itemsIn({ type: 'user', uuid: say.id, message: { content: say.text } })) this.put({ ...item, ...(item.kind && { waits: this.now.state !== 'idle' }) });
       this.become('working', this.now.doing);
       send({ id: this.id, line: { type: 'user', message: { role: 'user', content: say.text }, parent_tool_use_id: null, uuid: say.id } });
     }
@@ -116,8 +116,11 @@ class Chat {
     else if (stop) this.isStopped = this.now.state === 'working';
     if (answer) {
       const { id, no, answers } = answer;
+      const item = this.items.get(id);
       if (this.asked.has(id)) this.settle(id, no !== undefined ? { behavior: 'deny', message: no || 'The user declined.' } : { behavior: 'allow', updatedInput: answers && { answers } });
-      else if (answers && !this.items.get(id)?.answers) {
+      // Claude has gone on without it, so that is said.
+      else if (item?.stopped) this.obey({ say: { id: crypto.randomUUID(), text: asAllowed(item) } });
+      else if (answers && !item?.answers) {
         // The box has slept since it asked, so nothing waits for the answer any more. It is said instead.
         this.put({ id, answers });
         this.obey({ say: { id: crypto.randomUUID(), text: Object.entries(answers).map(([question, given]) => `${question} ${given}`).join('\n') } });
@@ -189,7 +192,7 @@ class Chat {
       if (request_id === this.initialize && response) send({ id: this.id, choices: { models: response.models ?? [], commands: response.commands ?? [] } });
       return;
     }
-    // Nothing needs a permission, so this is asked only for what is a question itself.
+    // This is asked for what is a question itself, and when auto mode has stopped something again and again.
     if (m.type === 'control_request' && m.request?.subtype === 'can_use_tool') {
       const { tool_name: name, input = {}, tool_use_id: id } = m.request;
       this.asked.set(id, { request: m.request_id, input });

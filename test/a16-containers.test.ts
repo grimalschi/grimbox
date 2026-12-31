@@ -185,7 +185,7 @@ test('BX-10: a terminal in the box, beside everything else that goes on there', 
   await hub.op('box_terminal_end', first);
   await waitFor('the second terminal', async () => (await hub.op('box_terminal_read', second)).output);
   // Whoever closes it ends it, with what runs in it. So does the box when it is started again.
-  const terminals = () => inBox(hub, id, ['sh', '-c', 'ps -o args | grep -c "[d]angerously-skip-permissions$"']).then(({ out }) => Number(out));
+  const terminals = () => inBox(hub, id, ['sh', '-c', 'ps -o args | grep -cE "^([^ ]*/)?claude$"']).then(({ out }) => Number(out));
   await waitFor('Claude Code', async () => (await terminals()) === 1);
   await hub.op('box_terminal_end', second);
   await waitFor('nothing to be left of it', async () => (await terminals()) === 0);

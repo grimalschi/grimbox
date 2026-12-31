@@ -412,4 +412,9 @@ CREATE TABLE new_entries (
 INSERT INTO new_entries SELECT id, box_id, section, name, says, state FROM entries;
 DROP TABLE entries;
 ALTER TABLE new_entries RENAME TO entries;
+`, `
+-- The chat of a task that was done once stands among the others for good (TK-3).
+UPDATE chats SET task = NULL WHERE EXISTS (
+  SELECT 1 FROM entries e WHERE e.box_id = chats.box_id AND e.section = 'tasks' AND e.name = chats.task AND json_extract(e.state, '$.done') IS NOT NULL
+);
 `];

@@ -3,6 +3,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import { ArrowDown, BookOpen, Bot, Brain, CircleAlert, File, FileText, Globe, ListChecks, Pencil, Search, Split, Terminal, Wrench, type LucideIcon } from 'lucide-react';
 import type { Item, Items } from '../../../src/chat-item.ts';
 import { CopyButton } from '@/components/fields.tsx';
+import { Json } from '@/components/json.tsx';
 import { Button } from '@/components/ui/button.tsx';
 import type { Chat } from './live.ts';
 import { Text, useHere } from './text.tsx';
@@ -140,7 +141,7 @@ function Steps({ steps, items, isLast }: { steps: Item[]; items: Items; isLast: 
 // ---------- what Claude asks ----------
 
 function Question({ item }: { item: Item }) {
-  const { id, name = '', input = {}, asks, answers, bad } = item;
+  const { id, name = '', input = {}, asks, stopped, answers, bad } = item;
   const { chats } = useHere();
   const questions: any[] = name === 'AskUserQuestion' && Array.isArray(input.questions) ? input.questions : [];
   const [chosen, setChosen] = useState<Record<string, string[]>>({});
@@ -150,8 +151,8 @@ function Question({ item }: { item: Item }) {
   const send = (given: Parameters<typeof chats.answer>[1]) => { setSent(true); setTimeout(() => setSent(false), 8000); chats.answer(id, given); };
   const given = (q: any) => [...chosen[q.question] ?? [], own[q.question]?.trim()].filter(Boolean).join(', ');
 
-  if (!asks && !questions.length) return <div className="card"><Text text={input.plan ?? ''} /><p className="dim">{bad ? 'Declined' : 'Accepted'}</p></div>;
-  if (!asks) return <dl className="card">{questions.map((q) => <div key={q.question}><dt>{q.question}</dt><dd>{answers?.[q.question] ?? 'Nothing chosen'}</dd></div>)}</dl>;
+  if (!asks && questions.length) return <dl className="card">{questions.map((q) => <div key={q.question}><dt>{q.question}</dt><dd>{answers?.[q.question] ?? 'Nothing chosen'}</dd></div>)}</dl>;
+  if (!asks && !stopped) return <div className="card"><Text text={input.plan ?? ''} /><p className="dim">{bad ? 'Declined' : 'Accepted'}</p></div>;
   if (questions.length) {
     return (
       <form className="card asks" onSubmit={(e) => { e.preventDefault(); send({ answers: Object.fromEntries(questions.map((q) => [q.question, given(q)])) }); }}>
@@ -178,10 +179,12 @@ function Question({ item }: { item: Item }) {
       </form>
     );
   }
+  // Without what auto mode has stopped Claude has gone on, but a person can still allow it.
   return (
-    <div className="card asks">
-      {name === 'ExitPlanMode' ? <Text text={input.plan ?? ''} /> : <><b>{labelOf(item)}</b><pre>{JSON.stringify(input, null, 2)}</pre></>}
-      <div className="flex gap-2"><Button type="button" size="sm" disabled={isSent} onClick={() => send({})}>{name === 'ExitPlanMode' ? 'Do it' : 'Allow'}</Button><Button type="button" size="sm" variant="outline" disabled={isSent} onClick={() => send({ no: '' })}>Decline</Button></div>
+    <div className={`card${asks ? ' asks' : ''}`}>
+      {stopped && <p className="dim">{stopped}</p>}
+      {name === 'ExitPlanMode' ? <Text text={input.plan ?? ''} /> : <><b>{input.description ?? name}</b><Json value={input} /></>}
+      <div className="flex gap-2"><Button type="button" size="sm" variant={asks ? 'default' : 'outline'} disabled={isSent} onClick={() => send({})}>{name === 'ExitPlanMode' ? 'Do it' : 'Allow'}</Button>{asks && <Button type="button" size="sm" variant="outline" disabled={isSent} onClick={() => send({ no: '' })}>Decline</Button>}</div>
     </div>
   );
 }
@@ -215,12 +218,12 @@ const Said = memo(function Said({ item, before, chat }: { item: Item; before?: s
   );
 });
 
-const isStep = ({ kind, name, asks }: Item) => kind === 'thinking' || (kind === 'tool' && !asks && name !== 'AskUserQuestion' && name !== 'ExitPlanMode');
+const isStep = ({ kind, name, asks, stopped }: Item) => kind === 'thinking' || (kind === 'tool' && !asks && !stopped && name !== 'AskUserQuestion' && name !== 'ExitPlanMode');
 
 export function Talk({ chat }: { chat: Chat }) {
   const { id, items, state } = chat;
   const { chats } = useHere();
-  const all = useMemo(() => [...items.values()].filter((item) => !item.parent), [items]);
+  const all = useMemo(() => [...items.values()].filter((item) => !item.parent || item.stopped), [items]);
   // Steps in a row are taken together.
   const parts: (Item | Item[])[] = [];
   for (const item of all) {
