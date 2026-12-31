@@ -211,6 +211,25 @@ test('A-14: a person works with Claude in a box', async (t) => {
     await page.getByLabel('Name of the chat').fill('The letter');
     await page.keyboard.press('Enter');
     await waitFor('the other name', async () => (await chats())[0] === 'The letter');
+    // Something takes the keyboard right after that was chosen. The name can be written all the same.
+    for (const [open, name] of [[() => choose(inList().first(), 'Rename'), 'Taken away'], [async () => {
+      await page.getByRole('heading', { level: 1 }).getByRole('button', { name: 'Taken away' }).click();
+      await page.getByRole('menuitem', { name: 'Rename' }).click();
+    }, 'The letter']] as const) {
+      await page.evaluate(() => {
+        const take = ({ target }: FocusEvent) => {
+          if ((target as HTMLElement).ariaLabel !== 'Name of the chat') return;
+          document.removeEventListener('focusin', take);
+          setTimeout(() => document.querySelector<HTMLElement>('[aria-label=Message]')!.focus(), 60);
+        };
+        document.addEventListener('focusin', take);
+      });
+      await open();
+      await page.waitForTimeout(300);
+      await page.keyboard.type(name);
+      await page.keyboard.press('Enter');
+      await waitFor(`the name ${name}`, async () => (await chats())[0] === name);
+    }
     // They stand by their days, and old ones by their months. Of very many the others come when one gets near them.
     const db = new DatabaseSync(path.join(hub.dataDir, 'grimbox.db'));
     for (let n = 1; n <= 120; n++) db.prepare('INSERT INTO chats (id, box_id, title, created_at, said_at) VALUES (?, ?, ?, 1, ?)').run(`old-${n}`, id, `Letter ${n} of long ago`, 1000 - n);

@@ -5,6 +5,7 @@ import { AppWindow, Ellipsis, Pencil, Plus, Search, Split, Trash2 } from 'lucide
 import { spanOf } from '@/lib/format.ts';
 import { cn } from '@/lib/utils.ts';
 import { useConfirm } from '@/components/confirm.tsx';
+import { NameInput } from '@/components/fields.tsx';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu.tsx';
 import { addressOf, chatsOf, pageAddressOf, useChats, type Row } from './live.ts';
 
@@ -31,23 +32,10 @@ export function ChatMenu({ box, chat: { id, title }, button, align, onRename }: 
   );
 }
 
-// The name of a chat while it is changed. It counts as soon as one goes on, and Escape leaves it as it was.
-export function ChatName({ box, chat: { id, title }, onDone }: { box: number; chat: Row; onDone: () => void }) {
-  const finish = (name: string) => {
-    if (name.trim() && name.trim() !== title) chatsOf(box).rename(id, name.trim());
-    onDone();
-  };
-  return (
-    <input
-      autoFocus aria-label="Name of the chat" defaultValue={title} className="h-6 w-full min-w-0 rounded-[5px] bg-background px-1.5 ring-2 ring-ring/60 outline-none ring-inset max-md:h-8 max-md:text-base"
-      onFocus={(e) => e.target.select()} onBlur={(e) => finish(e.target.value)}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') finish(e.currentTarget.value);
-        if (e.key === 'Escape') { e.preventDefault(); onDone(); }
-      }}
-    />
-  );
-}
+// The name of a chat while it is changed.
+export const ChatName = ({ box, chat: { id, title }, onDone }: { box: number; chat: Row; onDone: () => void }) => (
+  <NameInput name={title} label="Name of the chat" className="h-6 w-full rounded-[5px] px-1.5 ring-inset max-md:h-8 max-md:text-base" onDone={(name) => { if (name) chatsOf(box).rename(id, name); onDone(); }} />
+);
 
 // The pages of the box, above its chats.
 function Pages({ box }: { box: number }) {

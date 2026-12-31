@@ -8,6 +8,7 @@ import { INDENT, isIn, isSame, keyOf, moved, placeAt, rowsOf, type Entry, type M
 import { plural } from '@/lib/format.ts';
 import { cn } from '@/lib/utils.ts';
 import { useConfirm } from '@/components/confirm.tsx';
+import { NameInput } from '@/components/fields.tsx';
 import { RunDot } from '@/components/tag.tsx';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
@@ -266,32 +267,12 @@ function Menu({ row, folders, isHidden, onMove, onNewBox, onNewFolder, onFolderA
   );
 }
 
-// The name of a folder while it is changed. It counts as soon as the admin goes on, and Escape leaves it as it was.
+// The name of a folder while it is changed.
 function Rename({ folder: { id, name }, icon, style, onDone }: { folder: Entry; icon: ReactNode; style: CSSProperties; onDone: () => void }) {
-  const isLeft = useRef(false);
-  const finish = async (given: string) => {
-    if (!isLeft.current && given.trim() && given.trim() !== name) await change('folder_rename', { id, name: given });
-    onDone();
-  };
   return (
-    <form style={style} className={cn(ROW, 'pr-1')} onSubmit={(e) => { e.preventDefault(); e.currentTarget.querySelector('input')!.blur(); }}>
+    <div style={style} className={cn(ROW, 'pr-1')}>
       {icon}
-      <input
-        name="folder-name"
-        aria-label="Name of the folder"
-        autoFocus
-        defaultValue={name}
-        className="-ml-1 h-6 min-w-0 flex-1 rounded-[5px] bg-background px-1 text-foreground ring-2 ring-ring/60 outline-none select-text"
-        onFocus={(e) => e.currentTarget.select()}
-        onBlur={(e) => finish(e.currentTarget.value)}
-        onKeyDown={(e) => {
-          if (e.key !== 'Escape') return;
-          // It is not meant for Claude, whose work it would stop.
-          e.preventDefault();
-          isLeft.current = true;
-          e.currentTarget.blur();
-        }}
-      />
-    </form>
+      <NameInput name={name} field="folder-name" label="Name of the folder" className="-ml-1 h-6 flex-1 rounded-[5px] px-1 text-foreground select-text" onDone={async (given) => { if (given) await change('folder_rename', { id, name: given }); onDone(); }} />
+    </div>
   );
 }

@@ -1,5 +1,5 @@
 // What forms are made of.
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { Check, Copy, Eye, EyeOff } from 'lucide-react';
 import { copy, MASK } from '@/lib/api.ts';
 import { cn } from '@/lib/utils.ts';
@@ -44,6 +44,37 @@ export function SecretInput({ value, onChange, name, reveal }: {
         {shown ? <EyeOff /> : <Eye />}
       </Button>
     </div>
+  );
+}
+
+// A name while it is changed, in the place where it stands. It counts as soon as one goes on, and Escape leaves it as it was.
+// Something else can take the keyboard right after it was asked for: the menu that closes, or what a page or an extension of the
+// browser does. That is nobody who goes on, and without this the name could never be changed there.
+const SETTLES_MS = 800;
+export function NameInput({ name, label, field, className, onDone }: { name: string; label: string; field?: string; className?: string; onDone: (given?: string) => void }) {
+  const since = useRef(Date.now());
+  const isTouched = useRef(false);
+  const isOver = useRef(false);
+  const end = (given?: string) => {
+    if (isOver.current) return;
+    isOver.current = true;
+    onDone(given?.trim() && given.trim() !== name ? given.trim() : undefined);
+  };
+  return (
+    <input
+      autoFocus name={field} aria-label={label} defaultValue={name} className={cn('min-w-0 bg-background ring-2 ring-ring/60 outline-none', className)}
+      onFocus={(e) => { if (!isTouched.current) e.currentTarget.select(); }} onInput={() => { isTouched.current = true; }} onPointerDown={() => { isTouched.current = true; }}
+      onBlur={({ currentTarget: input }) => {
+        if (isTouched.current || Date.now() - since.current > SETTLES_MS) return end(input.value);
+        setTimeout(() => { if (input.isConnected) input.focus(); });
+      }}
+      onKeyDown={(e) => {
+        isTouched.current = true;
+        if (e.key === 'Enter') { e.preventDefault(); end(e.currentTarget.value); }
+        // It is not meant for Claude, whose work it would stop.
+        if (e.key === 'Escape') { e.preventDefault(); end(); }
+      }}
+    />
   );
 }
 
