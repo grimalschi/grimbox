@@ -152,6 +152,19 @@ export function beginningIn(start: string): { name: string; at: number } | undef
   return undefined;
 }
 
+// The name that a talk was given last, with the command /rename for example, in what Claude Code has saved of it.
+export function nameIn(text: string): string | undefined {
+  let name: string | undefined;
+  for (const line of text.split('\n')) {
+    if (!line.includes('"custom-title"')) continue;
+    try {
+      const { type, customTitle } = JSON.parse(line);
+      if (type === 'custom-title' && typeof customTitle === 'string' && customTitle.trim()) name = customTitle;
+    } catch { /* It is not all of a line. */ }
+  }
+  return name;
+}
+
 export const SUMMARIZED = 'The conversation so far was summarized for Claude';
 
 // A chat as Claude Code has saved it, line by line, or only what was said up to a message of it.

@@ -11,7 +11,7 @@ import { startClaude, type Run } from './runs.ts';
 import { boxRunners } from './boxes.ts';
 import { isFile, listFolder, readText, removeAt } from './box-files.ts';
 import { apply, type Change, type Item, type Items, type State } from './chat-item.ts';
-import { beginningIn, withFiles, withoutFiles } from './chat-messages.ts';
+import { beginningIn, nameIn, withFiles, withoutFiles } from './chat-messages.ts';
 import type { FromReader, Order, ToReader } from './chat-reader.ts';
 import { all, get, getBox, run, tx } from './db.ts';
 import * as docker from './docker.ts';
@@ -132,6 +132,8 @@ class Live implements Shown {
   ending = false;
   // Something was said in it, and Claude has not ended its work on that. Whoever waits for the end.
   isAwaited = false;
+  // Somebody gives it another name with a command of Claude Code, which had saved this much of it before.
+  isNamedAfter: number | undefined;
   private readonly waiting: (() => void)[] = [];
   readonly ended: Promise<void>;
   // Resolves once everything that was saved is known.
@@ -229,6 +231,8 @@ class Live implements Shown {
     if (change.state === 'idle' && before !== 'idle') this.idleSince = Date.now();
     if (change.state !== 'working' && before === 'working') {
       this.isAwaited = false;
+      if (this.isNamedAfter !== undefined) this.box.takeName(this.id, this.isNamedAfter);
+      this.isNamedAfter = undefined;
       for (const settle of this.waiting.splice(0)) settle();
       this.box.stopped(this, change.state);
     }
@@ -468,6 +472,7 @@ export class BoxChats {
       this.turn(viewer, id);
       show(viewer, chat);
     }
+    if (/^\s*\/rename(?:\s|$)/.test(text)) chat.isNamedAfter ??= savedOf(this.id, id)?.length ?? 0;
     chat.order({ say: { id: said, text: withFiles(text, files ?? []) } });
     run('UPDATE chats SET said_at = ? WHERE id = ?', Date.now(), id);
   }
@@ -521,8 +526,17 @@ export class BoxChats {
       if (id === name || !IDENTIFIER.test(id) || this.seen.has(id) || notes.includes(id)) continue;
       this.seen.add(id);
       const its = isNeeded(id) ? undefined : beginningIn(readText(this.id, `${folder}/${name}`, START_MAX, true) ?? '');
-      if (its) run('INSERT INTO chats (id, box_id, title, created_at) VALUES (?, ?, ?, ?)', id, this.id, titleOf(its.name), its.at);
+      // It can have been given a name later than at its beginning.
+      if (its) run('INSERT INTO chats (id, box_id, title, created_at) VALUES (?, ?, ?, ?)', id, this.id, titleOf(nameIn(readText(this.id, `${folder}/${name}`, START_MAX) ?? '') ?? its.name), its.at);
     }
+  }
+
+  // Claude Code keeps the name that a chat was given with its command /rename where it saves the chat. One that was there
+  // before does not count: people may have given it another one here since.
+  takeName(id: string, after: number): void {
+    const name = nameIn((savedOf(this.id, id) ?? '').slice(after));
+    if (name) run('UPDATE chats SET title = ? WHERE id = ?', titleOf(name), id);
+    this.sendList();
   }
 
   // First the one in which something was said last.

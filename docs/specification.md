@@ -573,9 +573,9 @@ webhook, and access to slots for applications outside the hub.
 - **CH-4 The list.** The list of a box has the chats people held with it and those that were begun
   inside (CH-16), the last used first, under the day on which each was used, and under the month
   once that is more than a week ago. It marks those in which Claude is working, those in which it
-  waits for an answer, and those with something new that nobody has seen. A chat can be renamed,
-  searched for by its title, forked and deleted, with the files attached in it. A box opens with the
-  chat used last.
+  waits for an answer, and those with something new that nobody has seen. A chat can be renamed, also
+  with the command `/rename` of Claude Code, searched for by its title, forked and deleted, with the
+  files attached in it. A box opens with the chat used last.
 - **CH-5 Answers.** Answers appear while they are written, with Markdown shown as it is meant. What
   Claude did in between is one line, such as “Ran 3 commands, read 2 files”, which can be opened
   down to each command and its output. While it goes on, the line counts the steps, as Claude Code
@@ -635,8 +635,8 @@ webhook, and access to slots for applications outside the hub.
   with a command, which it is told to use when people want another chat, or by somebody at the
   terminal (BX-10). It keeps such a talk like any other. So the hub looks for new ones whenever
   somebody opens the box, and while something goes on in one of its chats. Once a talk has ended it
-  is a chat like any other, under the name that it was given. It does not count as not seen: whoever
-  began it has had the answer. What a program asks Claude is no chat, and neither is what Claude
+  is a chat like any other, under the name that it was given last. It does not count as not seen:
+  whoever began it has had the answer. What a program asks Claude is no chat, and neither is what Claude
   answers over a slot or a webhook.
 
 ## 13. Pages

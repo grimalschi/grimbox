@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { startHub, askingModel, awake, dockerHostAddress, makeBox, openChat, port, waitFor } from './helpers.ts';
-import { beginningIn } from '../src/chat-messages.ts';
+import { beginningIn, nameIn } from '../src/chat-messages.ts';
 import { startModel } from './doubles.ts';
 
 const model = await startModel(dockerHostAddress(), await port());
@@ -77,10 +77,15 @@ test('CH-16: what was said at the terminal is there when the box is opened', asy
   await shows(/terminal-talk/);
   await hub.op('box_terminal_write', { id: box, input: '\r' });
   await waitFor('the answer', () => saved().some((name) => name.endsWith('.jsonl') && fs.readFileSync(path.join(projects(), name), 'utf8').includes('"You said: terminal-talk"')));
+  // It is given a name after something was said in it.
+  await hub.op('box_terminal_write', { id: box, input: '/rename named-there' });
+  await shows(/named-there/);
+  await hub.op('box_terminal_write', { id: box, input: '\r' });
+  await waitFor('the name', () => saved().some((name) => name.endsWith('.jsonl') && nameIn(fs.readFileSync(path.join(projects(), name), 'utf8')) === 'named-there'));
   await hub.op('box_terminal_end', { id: box });
   // It takes a moment to end.
-  const { id } = await waitFor('it to be there', async () => { await open(); return named('terminal-talk'); });
-  assert.deepEqual(await goesOn(id), [[['user', 'terminal-talk'], ['text', 'You said: terminal-talk']], 'You said: and from outside']);
+  const { id } = await waitFor('it to be there', async () => { await open(); return named('named-there'); });
+  assert.deepEqual(await goesOn(id), [[['user', 'terminal-talk'], ['text', 'You said: terminal-talk'], ['user', '/rename named-there'], ['note', 'Session renamed to: named-there']], 'You said: and from outside']);
 });
 
 test('CH-16: one that was cut off when the box fell asleep is there too', async () => {
@@ -92,6 +97,23 @@ test('CH-16: one that was cut off when the box fell asleep is there too', async 
   const { id } = await inList('Cut off');
   await awake(hub, box);
   assert.equal((await goesOn(id))[1], 'You said: and from outside');
+});
+
+test('CH-4: the command /rename gives a chat its name here too', async () => {
+  await open();
+  await chat.say('what is said first');
+  const name = async () => { await open(chat.id); return list().find(({ id }) => id === chat.id)!.title; };
+  await chat.say('/rename By a command');
+  assert.equal(await name(), 'By a command');
+  // The last name counts, wherever it was given, and one that Claude Code has kept from before does not come back.
+  chat.send({ rename: chat.id, title: 'By the menu' });
+  await inList('By the menu');
+  await chat.say('/rename');
+  assert.equal(await name(), 'By the menu', 'it has found no name by itself');
+  await chat.say('and on');
+  assert.equal(await name(), 'By the menu');
+  await chat.say('/rename By a command');
+  assert.equal(await name(), 'By a command');
 });
 
 test('CH-3: a chat is found where Claude has taken it, and a deleted one does not come back', async () => {
@@ -130,5 +152,6 @@ test('CH-16: a chat has the name that it was given, or one after what was said f
   // After /clear Claude Code goes on in another file.
   assert.equal(begins(said('<command-name>/clear</command-name>'), said('and now'))?.name, 'and now');
   // What a program asks is none, and what a box has put there itself does no harm.
+  assert.deepEqual([nameIn(['{"type":"custom-title","customTitle":"One"}', '{"type":"custom-title","customTitle":"Two"}', '{"type":"custom-title","customTitle":5}', '"custom-title"', '{"type":"custom-title","cust'].join('\n')), nameIn('')], ['Two', undefined]);
   for (const none of [[said('hello', { entrypoint: 'sdk-cli' })], [given], [null, 5, said([null]), said(5)], []]) assert.equal(begins(...none), undefined);
 });
